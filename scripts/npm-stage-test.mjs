@@ -256,6 +256,83 @@ function main() {
     assert.equal(mismatch.status, 1);
     assert.match(mismatch.stderr, /is 0\.0\.1 .* but @kindlingai\/cli is 1\.2\.3/);
 
+    // 10. Single-platform staging (--only @kindlingai/cli-linux-x64) needs only that tarball.
+    const singlePlatDist = path.join(tmpRoot, "single-plat-dist");
+    const singlePlatOut = path.join(tmpRoot, "single-plat-out");
+    fs.mkdirSync(singlePlatDist, { recursive: true });
+    createTarball(singlePlatDist, TEST_VERSION, "linux-x64");
+    const singlePlat = spawnSync(
+      process.execPath,
+      [
+        STAGE_SCRIPT,
+        "--version",
+        TEST_VERSION,
+        "--dist",
+        singlePlatDist,
+        "--out",
+        singlePlatOut,
+        "--only",
+        "@kindlingai/cli-linux-x64",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(singlePlat.status, 0, `single platform stage failed:\n${singlePlat.stderr}`);
+    assert.equal(
+      fs.existsSync(path.join(singlePlatOut, "@kindlingai", "cli-linux-x64", "bin", "kindling")),
+      true,
+    );
+    assert.equal(
+      fs.existsSync(path.join(singlePlatOut, "@kindlingai", "cli-darwin-arm64")),
+      false,
+    );
+    assert.equal(fs.existsSync(path.join(singlePlatOut, "@kindlingai", "cli")), false);
+    assert.equal(fs.existsSync(path.join(singlePlatOut, "kindlingai")), false);
+
+    // 11. Single-wrapper staging (--only @kindlingai/cli and kindlingai) requires no --dist.
+    for (const [pkgName, relDir] of [
+      ["@kindlingai/cli", path.join("@kindlingai", "cli")],
+      ["kindlingai", "kindlingai"],
+    ]) {
+      const wrapperOut = path.join(tmpRoot, `wrapper-${pkgName.replace(/[^a-z0-9]/gi, "_")}`);
+      const wrapperRes = spawnSync(
+        process.execPath,
+        [STAGE_SCRIPT, "--version", TEST_VERSION, "--out", wrapperOut, "--only", pkgName],
+        { encoding: "utf8" },
+      );
+      assert.equal(
+        wrapperRes.status,
+        0,
+        `wrapper stage for ${pkgName} failed:\n${wrapperRes.stderr}`,
+      );
+      const stagedPkg = JSON.parse(
+        fs.readFileSync(path.join(wrapperOut, relDir, "package.json"), "utf8"),
+      );
+      assert.equal(stagedPkg.name, pkgName);
+      assert.equal(stagedPkg.version, TEST_VERSION);
+      assert.deepEqual(stagedPkg.optionalDependencies, cliPkg.optionalDependencies);
+      assert.equal(
+        fs.existsSync(path.join(wrapperOut, "@kindlingai", "cli-linux-x64")),
+        false,
+      );
+    }
+
+    // 12. Invalid --only and missing --dist for platform package fail cleanly.
+    const badOnly = spawnSync(
+      process.execPath,
+      [STAGE_SCRIPT, "--version", TEST_VERSION, "--dist", distDir, "--out", singlePlatOut, "--only", "bogus"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(badOnly.status, 0);
+    assert.match(badOnly.stderr, /unknown package for --only: bogus/);
+
+    const missingDist = spawnSync(
+      process.execPath,
+      [STAGE_SCRIPT, "--version", TEST_VERSION, "--out", singlePlatOut, "--only", "@kindlingai/cli-linux-x64"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(missingDist.status, 0);
+    assert.match(missingDist.stderr, /--dist is also required/);
+
     console.log("PASS: npm-stage and launcher self-tests succeeded.");
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -16,6 +16,16 @@ export const PLATFORMS = [
   { key: "linux-arm64", os: "linux", cpu: "arm64" },
 ];
 
+export const META_PACKAGES = [
+  { name: "@kindlingai/cli", templateRelDir: "npm/cli", outRelDir: path.join("@kindlingai", "cli") },
+  { name: "kindlingai", templateRelDir: "npm/kindlingai", outRelDir: "kindlingai" },
+];
+
+export const ALL_PACKAGES = [
+  ...PLATFORMS.map((platform) => `@kindlingai/cli-${platform.key}`),
+  ...META_PACKAGES.map((pkg) => pkg.name),
+];
+
 export const REPOSITORY_URL = "git+https://github.com/kindlingai/cli.git";
 export const HOMEPAGE_URL = "https://kindlingai.dev";
 export const LICENSE = "MIT OR Apache-2.0";
@@ -27,7 +37,12 @@ function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === "--version" || token === "--dist" || token === "--out") {
+    if (
+      token === "--version" ||
+      token === "--dist" ||
+      token === "--out" ||
+      token === "--only"
+    ) {
       const value = argv[i + 1];
       if (!value || value.startsWith("--")) {
         throw new Error(`missing value for ${token}`);
@@ -45,11 +60,14 @@ function parseArgs(argv) {
 
 function usage() {
   return [
-    "Usage: node scripts/npm-stage.mjs --version <semver> --dist <dir> --out <dir>",
+    "Usage: node scripts/npm-stage.mjs --version <semver> [--dist <dir>] --out <dir> [--only <pkg>]",
     "",
     "Stages @kindlingai/cli-{darwin-arm64,linux-x64,linux-arm64}, @kindlingai/cli,",
     "and kindlingai into <out> from kindling-<version>-<platform>.tar.gz archives",
     "(or pre-extracted kindling-<platform> / <platform>/kindling binaries) in <dist>.",
+    "",
+    "When --only <pkg> is passed, only that package is staged. --dist is required",
+    "unless --only selects a wrapper package (@kindlingai/cli or kindlingai).",
   ].join("\n");
 }
 
@@ -227,23 +245,42 @@ function stageMetaPackage(templateRelDir, outRelDir, version, outDir) {
   return { name: pkgJson.name, dir: pkgDir };
 }
 
-export function stageAll({ version, distDir, outDir }) {
+export function stageAll({ version, distDir, outDir, only } = {}) {
   const normalizedVersion = version.startsWith("v") ? version.slice(1) : version;
   if (!SEMVER_RE.test(normalizedVersion)) {
     throw new Error(`invalid semver version: ${version}`);
   }
-  if (!fs.existsSync(distDir) || !fs.statSync(distDir).isDirectory()) {
-    throw new Error(`dist directory does not exist: ${distDir}`);
+
+  let selectedPlatforms = PLATFORMS;
+  let selectedMeta = META_PACKAGES;
+
+  if (only) {
+    const matchedPlatform = PLATFORMS.find((p) => `@kindlingai/cli-${p.key}` === only);
+    const matchedMeta = META_PACKAGES.find((m) => m.name === only);
+    if (!matchedPlatform && !matchedMeta) {
+      throw new Error(
+        `unknown package for --only: ${only} (expected one of: ${ALL_PACKAGES.join(", ")})`,
+      );
+    }
+    selectedPlatforms = matchedPlatform ? [matchedPlatform] : [];
+    selectedMeta = matchedMeta ? [matchedMeta] : [];
+  }
+
+  if (selectedPlatforms.length > 0) {
+    if (!distDir || !fs.existsSync(distDir) || !fs.statSync(distDir).isDirectory()) {
+      throw new Error(`dist directory does not exist: ${distDir || "(unset)"}`);
+    }
   }
 
   fs.mkdirSync(outDir, { recursive: true });
 
   const staged = [];
-  for (const platform of PLATFORMS) {
+  for (const platform of selectedPlatforms) {
     staged.push(stagePlatformPackage(platform, normalizedVersion, distDir, outDir));
   }
-  staged.push(stageMetaPackage("npm/cli", path.join("@kindlingai", "cli"), normalizedVersion, outDir));
-  staged.push(stageMetaPackage("npm/kindlingai", "kindlingai", normalizedVersion, outDir));
+  for (const meta of selectedMeta) {
+    staged.push(stageMetaPackage(meta.templateRelDir, meta.outRelDir, normalizedVersion, outDir));
+  }
 
   return { version: normalizedVersion, packages: staged };
 }
@@ -263,19 +300,23 @@ function main() {
     process.exit(0);
   }
 
-  if (!args.version || !args.dist || !args.out) {
-    console.error("npm-stage: --version, --dist, and --out are all required");
+  const isWrapperOnly = Boolean(args.only && META_PACKAGES.some((m) => m.name === args.only));
+  if (!args.version || !args.out || (!args.dist && !isWrapperOnly)) {
+    console.error(
+      "npm-stage: --version and --out are required (--dist is also required unless --only selects a wrapper package)",
+    );
     console.error(usage());
     process.exit(1);
   }
 
   const result = stageAll({
     version: args.version,
-    distDir: path.resolve(args.dist),
+    distDir: args.dist ? path.resolve(args.dist) : undefined,
     outDir: path.resolve(args.out),
+    only: args.only,
   });
 
-  console.log(`Staged ${result.packages.length} npm packages for kindling ${result.version}:`);
+  console.log(`Staged ${result.packages.length} npm package(s) for kindling ${result.version}:`);
   for (const pkg of result.packages) {
     console.log(`  - ${pkg.name} -> ${pkg.dir}`);
   }
