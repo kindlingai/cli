@@ -1,0 +1,226 @@
+name: npm-publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish to npm (e.g. v0.2.0)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Stage packages and run npm publish --dry-run without publishing'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish npm packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve release tag and version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_TAG"
+            dry_run="false"
+          else
+            tag="$INPUT_TAG"
+            dry_run="${INPUT_DRY_RUN:-false}"
+          fi
+
+          case "$tag" in
+            v*) ;;
+            *)
+              echo "::error::Release tag must start with 'v' (got: $tag)."
+              exit 1
+              ;;
+          esac
+
+          ver="${tag#v}"
+          if ! printf '%s' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$'; then
+            echo "::error::Invalid release semver from tag: $tag"
+            exit 1
+          fi
+
+          dist_tag="latest"
+          case "$ver" in
+            *-*) dist_tag="next" ;;
+          esac
+
+          {
+            echo "tag=$tag"
+            echo "version=$ver"
+            echo "dist_tag=$dist_tag"
+            echo "dry_run=$dry_run"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download release tarballs and verify SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist_dir="$RUNNER_TEMP/dist"
+          rm -rf "$dist_dir"
+          mkdir -p "$dist_dir"
+
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$dist_dir" \
+            --pattern "kindling-${VERSION}-darwin-arm64.tar.gz" \
+            --pattern "kindling-${VERSION}-linux-x64.tar.gz" \
+            --pattern "kindling-${VERSION}-linux-arm64.tar.gz" \
+            --pattern "SHA256SUMS"
+
+          expected="$dist_dir/expected.sha256"
+          : > "$expected"
+          for plat in darwin-arm64 linux-x64 linux-arm64; do
+            file="kindling-${VERSION}-${plat}.tar.gz"
+            if [ ! -f "$dist_dir/$file" ]; then
+              echo "::error::Missing release asset: $file"
+              exit 1
+            fi
+            line=$(awk -v f="$file" '$2 == f || $2 == ("*" f) { print $1 "  " f; exit }' "$dist_dir/SHA256SUMS")
+            if [ -z "$line" ]; then
+              echo "::error::Missing SHA256SUMS entry for $file"
+              exit 1
+            fi
+            printf '%s\n' "$line" >> "$expected"
+          done
+
+          (cd "$dist_dir" && sha256sum -c expected.sha256)
+
+      - name: Stage npm packages
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/npm-stage.mjs \
+            --version "$VERSION" \
+            --dist "$RUNNER_TEMP/dist" \
+            --out "$RUNNER_TEMP/npm-stage"
+
+      - name: Publish npm packages
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          set -euo pipefail
+          stage_dir="$RUNNER_TEMP/npm-stage"
+          registry="https://registry.npmjs.org"
+
+          has_auth="false"
+          npmrc=""
+          cleanup() {
+            if [ -n "$npmrc" ]; then
+              rm -f "$npmrc"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ -n "$NPM_TOKEN" ]; then
+            has_auth="true"
+            npmrc="$RUNNER_TEMP/npm-publish.npmrc"
+            (
+              umask 077
+              printf 'registry=%s/\n//registry.npmjs.org/:_authToken=%s\n' "$registry" "$NPM_TOKEN" > "$npmrc"
+            )
+            export NPM_CONFIG_USERCONFIG="$npmrc"
+          elif [ "$NPM_TRUSTED_PUBLISHING" = "true" ]; then
+            has_auth="true"
+            # npm Trusted Publishing (OIDC) requires npm >= 11.5.1.
+            npm install -g npm@latest
+          fi
+
+          if [ "$DRY_RUN" != "true" ] && [ "$has_auth" != "true" ]; then
+            if [ "$EVENT_NAME" = "release" ]; then
+              echo "::notice::Skipping npm publish: configure NPM_TOKEN secret or set repository variable NPM_TRUSTED_PUBLISHING=true."
+              exit 0
+            fi
+            echo "::error::npm publish requires NPM_TOKEN secret or repository variable NPM_TRUSTED_PUBLISHING=true (or run with dry_run=true)."
+            exit 1
+          fi
+
+          base_flags=(--access public --tag "$DIST_TAG")
+          if [ "$DRY_RUN" = "true" ]; then
+            base_flags+=(--dry-run)
+          elif [ "$REPO_VISIBILITY" = "public" ]; then
+            base_flags+=(--provenance)
+          fi
+
+          publish_pkg() {
+            local pkg="$1"
+            local dir="$stage_dir/$pkg"
+            if [ "$DRY_RUN" != "true" ]; then
+              if [ "$(npm view "$pkg@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+                echo "$pkg@$VERSION is already published on npm, skipping."
+                return 0
+              fi
+            fi
+            echo "Publishing $pkg@$VERSION (tag=$DIST_TAG, dry_run=$DRY_RUN)..."
+            (cd "$dir" && npm publish "${base_flags[@]}")
+          }
+
+          wait_served() {
+            local pkg="$1"
+            local short="${pkg#*/}"
+            local url="$registry/$pkg/-/${short}-${VERSION}.tgz"
+            for _ in $(seq 1 30); do
+              if curl -sfI --max-time 15 -H 'Cache-Control: no-cache' "${url}?t=$(date +%s)" >/dev/null; then
+                echo "$pkg@$VERSION tarball is live on npm."
+                return 0
+              fi
+              sleep 10
+            done
+            echo "::error::Timed out waiting for $url to be served by npm."
+            exit 1
+          }
+
+          platform_pkgs=(
+            "@kindlingai/cli-darwin-arm64"
+            "@kindlingai/cli-linux-x64"
+            "@kindlingai/cli-linux-arm64"
+          )
+
+          for pkg in "${platform_pkgs[@]}"; do
+            publish_pkg "$pkg"
+          done
+
+          if [ "$DRY_RUN" != "true" ]; then
+            for pkg in "${platform_pkgs[@]}"; do
+              wait_served "$pkg"
+            done
+          fi
+
+          publish_pkg "@kindlingai/cli"
+          publish_pkg "kindlingai"

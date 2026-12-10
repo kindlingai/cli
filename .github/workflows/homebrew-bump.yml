@@ -1,0 +1,170 @@
+name: homebrew-bump
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to bump in kindlingai/homebrew-tap (e.g. v0.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Update kindlingai/homebrew-tap
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Resolve release tag and version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_TAG"
+          else
+            tag="$INPUT_TAG"
+          fi
+
+          case "$tag" in
+            v*) ;;
+            *)
+              echo "::error::Release tag must start with 'v' (got: $tag)."
+              exit 1
+              ;;
+          esac
+
+          ver="${tag#v}"
+          if ! printf '%s' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$'; then
+            echo "::error::Invalid release semver from tag: $tag"
+            exit 1
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "version=$ver"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download SHA256SUMS and render Formula/kindling.rb
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist_dir="$RUNNER_TEMP/homebrew-dist"
+          rm -rf "$dist_dir"
+          mkdir -p "$dist_dir"
+
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$dist_dir" \
+            --pattern "SHA256SUMS"
+
+          extract_sha() {
+            local file="$1"
+            local digest
+            digest=$(awk -v f="$file" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "$dist_dir/SHA256SUMS")
+            if ! printf '%s' "$digest" | grep -qE '^[0-9a-f]{64}$'; then
+              echo "::error::Missing or invalid SHA-256 digest for $file in SHA256SUMS."
+              exit 1
+            fi
+            printf '%s' "$digest"
+          }
+
+          sha_darwin_arm64=$(extract_sha "kindling-${VERSION}-darwin-arm64.tar.gz")
+          sha_linux_arm64=$(extract_sha "kindling-${VERSION}-linux-arm64.tar.gz")
+          sha_linux_x64=$(extract_sha "kindling-${VERSION}-linux-x64.tar.gz")
+
+          formula="$RUNNER_TEMP/kindling.rb"
+          cat > "$formula" <<EOF
+          # frozen_string_literal: true
+
+          class Kindling < Formula
+            desc "CLI and local inference host daemon for tesserax"
+            homepage "https://kindlingai.dev"
+            version "${VERSION}"
+            license any_of: ["MIT", "Apache-2.0"]
+
+            # Release automation updates version and sha256 digests when a stable v* tag is published.
+            on_macos do
+              on_arm do
+                url "https://github.com/kindlingai/cli/releases/download/v#{version}/kindling-#{version}-darwin-arm64.tar.gz"
+                sha256 "${sha_darwin_arm64}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/kindlingai/cli/releases/download/v#{version}/kindling-#{version}-linux-arm64.tar.gz"
+                sha256 "${sha_linux_arm64}"
+              end
+
+              on_intel do
+                url "https://github.com/kindlingai/cli/releases/download/v#{version}/kindling-#{version}-linux-x64.tar.gz"
+                sha256 "${sha_linux_x64}"
+              end
+            end
+
+            def install
+              bin.install "kindling"
+            end
+
+            service do
+              run [opt_bin/"kindling", "daemon", "run"]
+              keep_alive true
+              log_path var/"log/kindling.log"
+              error_log_path var/"log/kindling.log"
+            end
+
+            test do
+              system bin/"kindling", "--version"
+            end
+          end
+          EOF
+
+          ruby -c "$formula"
+
+      - name: Push updated formula to kindlingai/homebrew-tap
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::notice::Skipping Homebrew tap update: HOMEBREW_TAP_TOKEN secret is not configured."
+            exit 0
+          fi
+
+          tap_dir="$RUNNER_TEMP/homebrew-tap"
+          rm -rf "$tap_dir"
+
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=${auth_header}" \
+            clone --depth 1 https://github.com/kindlingai/homebrew-tap.git "$tap_dir"
+
+          mkdir -p "$tap_dir/Formula"
+          cp "$RUNNER_TEMP/kindling.rb" "$tap_dir/Formula/kindling.rb"
+
+          if git -C "$tap_dir" diff --quiet -- Formula/kindling.rb && [ -z "$(git -C "$tap_dir" ls-files --others --exclude-standard -- Formula/kindling.rb)" ]; then
+            echo "Formula/kindling.rb is already up to date for kindling ${VERSION}."
+            exit 0
+          fi
+
+          git -C "$tap_dir" config user.name "github-actions[bot]"
+          git -C "$tap_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$tap_dir" add Formula/kindling.rb
+          git -C "$tap_dir" commit -m "kindling ${VERSION}"
+          git -C "$tap_dir" -c "http.https://github.com/.extraheader=${auth_header}" push origin HEAD:main
