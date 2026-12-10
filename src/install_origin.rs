@@ -20,7 +20,7 @@ pub enum InstallOrigin {
 impl InstallOrigin {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::SelfManaged => "self",
+            Self::SelfManaged => "self_managed",
             Self::Homebrew => "homebrew",
             Self::Npm => "npm",
             Self::External => "external",
@@ -202,6 +202,7 @@ mod tests {
 
         let origin = detect_install_origin_with(Some(&exe), &paths, None);
         assert_eq!(origin, InstallOrigin::SelfManaged);
+        assert_eq!(origin.as_str(), "self_managed");
         assert!(origin.is_self_managed());
         assert_eq!(origin.upgrade_command(), None);
 

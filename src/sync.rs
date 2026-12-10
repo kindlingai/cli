@@ -301,7 +301,15 @@ pub async fn run_control_loop_with_local(
                     }
                 }
                 Ok(resp) => {
-                    eprintln!("kindling: sync returned HTTP {}", resp.status().as_u16());
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.unwrap_or_default();
+                    let snippet = body.trim();
+                    if snippet.is_empty() {
+                        eprintln!("kindling: sync returned HTTP {status}");
+                    } else {
+                        let truncated: String = snippet.chars().take(200).collect();
+                        eprintln!("kindling: sync returned HTTP {status}: {truncated}");
+                    }
                     let delay = BACKOFF_SECS[fail_streak.min(BACKOFF_SECS.len() - 1)];
                     fail_streak = fail_streak.saturating_add(1);
                     if sleep_or_shutdown_multi(
