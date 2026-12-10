@@ -11,6 +11,7 @@ pub mod loader;
 pub mod local_state;
 pub mod logs;
 pub mod machine;
+pub mod mentat;
 pub mod metrics;
 pub mod models_cli;
 pub mod net;

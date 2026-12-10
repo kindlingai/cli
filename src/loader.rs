@@ -1,15 +1,21 @@
-use crate::components::{COMPONENT_MODEL_LOADER, ComponentError};
+use crate::components::{COMPONENT_MODEL_LOADER, ComponentError, latest_installed_component_bin};
 use crate::donate::{ComponentResolver, DefaultComponentResolver};
+use crate::mentat::{
+    MentatManager, detect_running_standalone_mentat, fetch_mentat_live_status, read_live_pid,
+};
 use crate::net::{Interface, interfaces, is_ip_in_local_networks};
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{DesiredInstance, DesiredModelLoader, LoaderState, LoaderStatus};
 use crate::recipe::validate_recipe;
 use crate::supervisor::{open_truncated_log, terminate_child_with_grace};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::SocketAddrV4;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,6 +26,10 @@ use tokio::net::UnixStream;
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
+
+pub const DEFAULT_LOADER_VERSION: &str = "0.2.0";
+pub const DEFAULT_LOADER_PORT: u16 = 7762;
+pub const LOADER_BIN_ENV: &str = "KINDLING_LOADER_BIN";
 
 const LOADER_STOP_GRACE: Duration = Duration::from_secs(10);
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
@@ -217,11 +227,73 @@ async fn check_loader_catalog_ready(sock_path: &Path) -> bool {
     matches!(parse_http_response(&raw), Some((200, _)))
 }
 
+/// Builds the `model-loader serve` argument list matching `model-loader` v0.2.0.
+/// Uses `--discovery mentat --mentat-url <url>` when Mentat is running, falling back to
+/// `--discovery static [--peers <csv>]` when Mentat is not active.
+pub fn build_loader_serve_args(
+    store_dir: &Path,
+    catalog_path: &Path,
+    listen: SocketAddrV4,
+    peers: &[String],
+    mentat_http_url: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "serve".to_string(),
+        "--mode".to_string(),
+        "both".to_string(),
+        "--store".to_string(),
+        store_dir.display().to_string(),
+        "--catalog".to_string(),
+        catalog_path.display().to_string(),
+        "--listen".to_string(),
+        listen.to_string(),
+        "--local-listen".to_string(),
+        format!("unix:{SOCKET_NAME}"),
+    ];
+
+    if let Some(url) = mentat_http_url.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--discovery".to_string());
+        args.push("mentat".to_string());
+        args.push("--mentat-url".to_string());
+        args.push(url.to_string());
+        if listen.port() != DEFAULT_LOADER_PORT {
+            args.push("--mentat-port".to_string());
+            args.push(listen.port().to_string());
+        }
+    } else {
+        args.push("--discovery".to_string());
+        args.push("static".to_string());
+        if !peers.is_empty() {
+            args.push("--peers".to_string());
+            args.push(peers.join(","));
+        }
+    }
+
+    args
+}
+
+/// Queries `GET /catalog` on the local `model-loader` Unix socket.
+pub fn query_loader_catalog_sync(sock_path: &Path) -> Option<Value> {
+    let (200, body) = unix_http_request_sync(sock_path, "GET", "/catalog")? else {
+        return None;
+    };
+    serde_json::from_slice(&body).ok()
+}
+
+/// Queries `GET /requests` on the local `model-loader` Unix socket.
+pub fn query_loader_requests_sync(sock_path: &Path) -> Option<Value> {
+    let (200, body) = unix_http_request_sync(sock_path, "GET", "/requests")? else {
+        return None;
+    };
+    serde_json::from_slice(&body).ok()
+}
+
 pub type IfaceProvider = Arc<dyn Fn() -> Vec<Interface> + Send + Sync>;
 
 struct ActiveLoader {
     spec: DesiredModelLoader,
     catalog_toml: String,
+    mentat_url: Option<String>,
     stop_tx: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -233,6 +305,7 @@ pub struct LoaderManager {
     components: Arc<dyn ComponentResolver>,
     allow_loopback: bool,
     iface_provider: IfaceProvider,
+    mentat: RwLock<Option<Arc<MentatManager>>>,
     state: Arc<RwLock<LoaderState>>,
     ever_configured: RwLock<bool>,
     active: Mutex<Option<ActiveLoader>>,
@@ -265,10 +338,20 @@ impl LoaderManager {
             components,
             allow_loopback,
             iface_provider,
+            mentat: RwLock::new(None),
             state: Arc::new(RwLock::new(LoaderState::Off)),
             ever_configured: RwLock::new(false),
             active: Mutex::new(None),
         })
+    }
+
+    pub async fn attach_mentat(&self, mentat: Arc<MentatManager>) {
+        *self.mentat.write().await = Some(mentat);
+    }
+
+    async fn active_mentat_http_url(&self) -> Option<String> {
+        let mgr = self.mentat.read().await.clone()?;
+        mgr.http_url().await
     }
 
     pub fn loader_dir(&self) -> PathBuf {
@@ -320,12 +403,15 @@ impl LoaderManager {
             }
         };
 
-        // Skip restart if spec and catalog are unchanged and task is still active.
+        let mentat_url = self.active_mentat_http_url().await;
+
+        // Skip restart if spec, catalog, and discovery target are unchanged and task is still active.
         {
             let guard = self.active.lock().await;
             if let Some(ref active) = *guard
                 && active.spec == spec
                 && active.catalog_toml == catalog_toml
+                && active.mentat_url == mentat_url
                 && !active.task.is_finished()
             {
                 return;
@@ -369,15 +455,24 @@ impl LoaderManager {
         let (stop_tx, stop_rx) = watch::channel(false);
         let mgr = Arc::clone(self);
         let spec_clone = spec.clone();
+        let mentat_url_clone = mentat_url.clone();
         let task = tokio::spawn(async move {
-            mgr.supervise_loader(spec_clone, listen, filtered_peers, catalog_path, stop_rx)
-                .await;
+            mgr.supervise_loader(
+                spec_clone,
+                listen,
+                filtered_peers,
+                mentat_url_clone,
+                catalog_path,
+                stop_rx,
+            )
+            .await;
         });
 
         let mut guard = self.active.lock().await;
         *guard = Some(ActiveLoader {
             spec,
             catalog_toml,
+            mentat_url,
             stop_tx,
             task,
         });
@@ -407,6 +502,7 @@ impl LoaderManager {
         spec: DesiredModelLoader,
         listen: SocketAddrV4,
         peers: Vec<String>,
+        mentat_url: Option<String>,
         catalog_path: PathBuf,
         mut stop_rx: watch::Receiver<bool>,
     ) {
@@ -458,24 +554,19 @@ impl LoaderManager {
 
             let _ = fs::remove_file(&sock_path);
 
+            let effective_mentat_url = self
+                .active_mentat_http_url()
+                .await
+                .or_else(|| mentat_url.clone());
+            let args = build_loader_serve_args(
+                &store_dir,
+                &catalog_path,
+                listen,
+                &peers,
+                effective_mentat_url.as_deref(),
+            );
             let mut cmd = Command::new(&bin_path);
-            cmd.arg("serve")
-                .arg("--mode")
-                .arg("both")
-                .arg("--store")
-                .arg(&store_dir)
-                .arg("--catalog")
-                .arg(&catalog_path)
-                .arg("--listen")
-                .arg(listen.to_string())
-                .arg("--local-listen")
-                .arg(format!("unix:{SOCKET_NAME}"))
-                .arg("--discovery")
-                .arg("static");
-
-            if !peers.is_empty() {
-                cmd.arg("--peers").arg(peers.join(","));
-            }
+            cmd.args(&args);
 
             // Cleared env: PATH and HOME only. NEVER pass HF_TOKEN.
             cmd.env_clear();
@@ -580,6 +671,254 @@ impl LoaderManager {
             _ = stop_rx.changed() => !*stop_rx.borrow(),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Standalone loader configuration (`<state>/loader/loader.toml`) and CLI helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StandaloneLoaderConfig {
+    pub version: String,
+    pub listen: String,
+    #[serde(default)]
+    pub peers: Vec<String>,
+    pub discovery: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentat_url: Option<String>,
+}
+
+pub fn load_standalone_loader_config(paths: &Paths) -> Result<Option<StandaloneLoaderConfig>> {
+    let path = paths.loader_config_file();
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read {}", path.display()));
+        }
+    };
+    let parsed: StandaloneLoaderConfig =
+        toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
+    Ok(Some(parsed))
+}
+
+pub fn save_standalone_loader_config(paths: &Paths, cfg: &StandaloneLoaderConfig) -> Result<()> {
+    let serialized = toml::to_string_pretty(cfg).context("failed to serialize loader.toml")?;
+    write_atomic(&paths.loader_config_file(), serialized.as_bytes(), false)
+}
+
+pub fn resolve_loader_bin(paths: &Paths, explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit
+        && !p.as_os_str().is_empty()
+    {
+        return Some(p.to_path_buf());
+    }
+    if let Ok(val) = std::env::var(LOADER_BIN_ENV)
+        && !val.trim().is_empty()
+    {
+        return Some(PathBuf::from(val.trim()));
+    }
+    let current = paths
+        .component_current_link(COMPONENT_MODEL_LOADER)
+        .join("model-loader");
+    if current.is_file() {
+        return Some(current);
+    }
+    if let Some(latest) = latest_installed_component_bin(paths, COMPONENT_MODEL_LOADER) {
+        return Some(latest);
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("model-loader");
+            if let Ok(meta) = fs::metadata(&candidate)
+                && meta.is_file()
+                && (meta.permissions().mode() & 0o111 != 0)
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandaloneLoaderStatus {
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+    pub discovery: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentat_url: Option<String>,
+    pub socket_path: PathBuf,
+    pub socket_ready: bool,
+    pub catalog_models: usize,
+    pub active_requests: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Value>,
+}
+
+pub fn query_standalone_loader_status(paths: &Paths) -> Result<StandaloneLoaderStatus> {
+    let cfg = load_standalone_loader_config(paths)?;
+    let pid = read_live_pid(&paths.loader_pid_file());
+    let sock_path = paths.loader_dir().join(SOCKET_NAME);
+    let catalog = if sock_path.exists() {
+        query_loader_catalog_sync(&sock_path)
+    } else {
+        None
+    };
+    let requests = if sock_path.exists() {
+        query_loader_requests_sync(&sock_path)
+    } else {
+        None
+    };
+    let socket_ready = catalog.is_some();
+
+    let catalog_models = catalog
+        .as_ref()
+        .and_then(|v| v.get("models").and_then(Value::as_array))
+        .map(Vec::len)
+        .unwrap_or(0);
+    let active_requests = requests
+        .as_ref()
+        .and_then(|v| {
+            v.as_array()
+                .or_else(|| v.get("requests").and_then(Value::as_array))
+        })
+        .map(Vec::len)
+        .unwrap_or(0);
+
+    let state = if socket_ready {
+        "running"
+    } else if pid.is_some() {
+        "starting"
+    } else {
+        "off"
+    };
+
+    Ok(StandaloneLoaderStatus {
+        state: state.to_string(),
+        pid,
+        listen: cfg.as_ref().map(|c| c.listen.clone()),
+        discovery: cfg
+            .as_ref()
+            .map(|c| c.discovery.clone())
+            .unwrap_or_else(|| "static".to_string()),
+        mentat_url: cfg.and_then(|c| c.mentat_url),
+        socket_path: sock_path,
+        socket_ready,
+        catalog_models,
+        active_requests,
+        catalog,
+        requests,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredLoaderPeer {
+    pub addr: String,
+    pub source: String,
+    pub alive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holdings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoaderPeersReport {
+    pub discovery: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentat_url: Option<String>,
+    pub peers: Vec<DiscoveredLoaderPeer>,
+}
+
+/// Discovers LAN model-loader peers from Mentat `/status` (when running) plus configured static peers.
+pub async fn query_loader_peers(paths: &Paths) -> Result<LoaderPeersReport> {
+    let cfg = load_standalone_loader_config(paths)?;
+    let configured_port = cfg
+        .as_ref()
+        .and_then(|c| c.listen.parse::<SocketAddrV4>().ok())
+        .map(|a| a.port())
+        .unwrap_or(DEFAULT_LOADER_PORT);
+
+    let mentat_url = match cfg.as_ref().and_then(|c| c.mentat_url.clone()) {
+        Some(url) => Some(url),
+        None => detect_running_standalone_mentat(paths)
+            .await
+            .map(|ep| ep.http_url()),
+    };
+
+    let mut peers = Vec::new();
+    let mut discovery = cfg
+        .as_ref()
+        .map(|c| c.discovery.clone())
+        .unwrap_or_else(|| "static".to_string());
+
+    if let Some(ref url) = mentat_url
+        && let Some(status) = fetch_mentat_live_status(url).await
+    {
+        discovery = "mentat".to_string();
+        if let Some(map) = status.get("peers").and_then(Value::as_object) {
+            for (node_id, row) in map {
+                let alive = row.get("alive").and_then(Value::as_bool).unwrap_or(true);
+                let ip = row
+                    .get("link_ip")
+                    .and_then(Value::as_str)
+                    .or_else(|| row.get("node_ip").and_then(Value::as_str))
+                    .unwrap_or("");
+                if ip.is_empty() {
+                    continue;
+                }
+                let rec = row.get("records").and_then(|r| r.get("model-loader"));
+                let port = rec
+                    .and_then(|r| r.get("port"))
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .unwrap_or(configured_port);
+                let holdings = rec
+                    .and_then(|r| r.get("holdings"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                peers.push(DiscoveredLoaderPeer {
+                    addr: format!("{ip}:{port}"),
+                    source: "mentat".to_string(),
+                    alive,
+                    node_id: Some(node_id.clone()),
+                    holdings,
+                });
+            }
+        }
+    }
+
+    if let Some(cfg) = cfg {
+        for static_peer in cfg.peers {
+            if !peers.iter().any(|p| p.addr == static_peer) {
+                peers.push(DiscoveredLoaderPeer {
+                    addr: static_peer,
+                    source: "static".to_string(),
+                    alive: true,
+                    node_id: None,
+                    holdings: Vec::new(),
+                });
+            }
+        }
+    }
+
+    Ok(LoaderPeersReport {
+        discovery,
+        mentat_url,
+        peers,
+    })
 }
 
 #[cfg(test)]

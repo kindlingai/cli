@@ -207,6 +207,38 @@ impl Paths {
         self.root.join("loader")
     }
 
+    pub fn loader_pid_file(&self) -> PathBuf {
+        self.loader_dir().join("loader.pid")
+    }
+
+    pub fn loader_config_file(&self) -> PathBuf {
+        self.loader_dir().join("loader.toml")
+    }
+
+    pub fn mentat_dir(&self) -> PathBuf {
+        self.root.join("mentat")
+    }
+
+    pub fn mentat_secret_file(&self) -> PathBuf {
+        self.mentat_dir().join("secret")
+    }
+
+    pub fn mentat_mesh_config_file(&self) -> PathBuf {
+        self.mentat_dir().join("mesh.toml")
+    }
+
+    pub fn mentat_head_json_file(&self) -> PathBuf {
+        self.mentat_dir().join("head.json")
+    }
+
+    pub fn mentat_pid_file(&self) -> PathBuf {
+        self.mentat_dir().join("mentatd.pid")
+    }
+
+    pub fn mentat_router_pid_file(&self) -> PathBuf {
+        self.mentat_dir().join("router.pid")
+    }
+
     pub fn ensure_layout(&self) -> Result<()> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("failed to create state dir {}", self.root.display()))?;
