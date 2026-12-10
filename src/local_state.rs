@@ -1,0 +1,538 @@
+use crate::paths::{Paths, read_trimmed_secret, write_atomic};
+use crate::proto::{
+    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, default_headroom_bytes,
+};
+use crate::recipe::{is_valid_instance_id, is_valid_model_name, parse_pinned_hf_parts};
+use anyhow::{Context, Result, bail};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+pub const LOCAL_STATE_VERSION: u32 = 1;
+
+fn default_local_version() -> u32 {
+    LOCAL_STATE_VERSION
+}
+
+fn default_bind() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn default_port() -> u16 {
+    8080
+}
+
+fn default_workload() -> String {
+    "llm".to_string()
+}
+
+fn default_start_seq() -> u64 {
+    1
+}
+
+/// Declarative local desired state persisted at `<state>/local.toml` when the machine
+/// runs in unlinked standalone mode (no `<state>/token`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalConfig {
+    #[serde(default = "default_local_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub settings: LocalSettings,
+    #[serde(default)]
+    pub instances: Vec<LocalInstance>,
+}
+
+impl Default for LocalConfig {
+    fn default() -> Self {
+        Self {
+            version: LOCAL_STATE_VERSION,
+            settings: LocalSettings::default(),
+            instances: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalSettings {
+    #[serde(default = "default_bind")]
+    pub bind: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headroom_bytes: Option<u64>,
+}
+
+impl Default for LocalSettings {
+    fn default() -> Self {
+        Self {
+            bind: default_bind(),
+            port: default_port(),
+            headroom_bytes: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalInstance {
+    pub id: String,
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_source: Option<String>,
+    pub recipe_toml: String,
+    #[serde(default = "default_workload")]
+    pub workload: String,
+    #[serde(default)]
+    pub budget_bytes: u64,
+    #[serde(default)]
+    pub disk_bytes: u64,
+    #[serde(default)]
+    pub gated: bool,
+    #[serde(default = "default_start_seq")]
+    pub start_seq: u64,
+    #[serde(default)]
+    pub knobs: InstanceKnobs,
+}
+
+/// Generates a random 12-character lowercase alphanumeric instance ID matching
+/// `recipe::is_valid_instance_id`.
+pub fn generate_instance_id() -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut raw = [0u8; 12];
+    rand::rng().fill_bytes(&mut raw);
+    let mut out = String::with_capacity(12);
+    for b in raw {
+        out.push(ALPHABET[(b as usize) % ALPHABET.len()] as char);
+    }
+    debug_assert!(is_valid_instance_id(&out));
+    out
+}
+
+/// Returns true when `<state>/token` exists and is non-empty (Portal-linked mode).
+pub fn is_linked(paths: &Paths) -> bool {
+    read_trimmed_secret(&paths.token_file()).is_some()
+}
+
+/// Loads `<state>/local.toml` if present; returns `Ok(None)` when absent.
+pub fn load_local_config(paths: &Paths) -> Result<Option<LocalConfig>> {
+    let path = paths.local_state_file();
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read {}", path.display()));
+        }
+    };
+    let parsed: LocalConfig =
+        toml::from_str(&raw).with_context(|| format!("failed to parse {}", path.display()))?;
+    Ok(Some(parsed))
+}
+
+/// Loads `<state>/local.toml`, or returns `LocalConfig::default()` if the file does not exist.
+pub fn load_or_default_local_config(paths: &Paths) -> Result<LocalConfig> {
+    Ok(load_local_config(paths)?.unwrap_or_default())
+}
+
+/// Atomically writes `cfg` to `<state>/local.toml`.
+pub fn save_local_config(paths: &Paths, cfg: &LocalConfig) -> Result<()> {
+    let serialized = toml::to_string_pretty(cfg).context("failed to serialize local.toml")?;
+    write_atomic(&paths.local_state_file(), serialized.as_bytes(), false)
+}
+
+impl LocalConfig {
+    /// Compiles standalone `LocalConfig` into the runtime `DesiredState` consumed by `Supervisor`.
+    pub fn to_desired_state(
+        &self,
+        device_memory_bytes: u64,
+        shares_host_memory: bool,
+    ) -> DesiredState {
+        let headroom_bytes = self
+            .settings
+            .headroom_bytes
+            .unwrap_or_else(|| default_headroom_bytes(device_memory_bytes, shares_host_memory));
+
+        let settings = DesiredSettings {
+            bind: if self.settings.bind.trim().is_empty() {
+                default_bind()
+            } else {
+                self.settings.bind.clone()
+            },
+            port: if self.settings.port == 0 {
+                default_port()
+            } else {
+                self.settings.port
+            },
+            headroom_bytes,
+            auto_update: false,
+            realtime: false,
+            playground: false,
+        };
+
+        // Compute default budget for instances that set budget_bytes == 0 so they fit
+        // within available device memory alongside any explicitly budgeted instances.
+        let explicit_sum: u64 = self
+            .instances
+            .iter()
+            .filter(|i| i.budget_bytes > 0)
+            .fold(0u64, |acc, i| acc.saturating_add(i.budget_bytes));
+        let auto_count = self
+            .instances
+            .iter()
+            .filter(|i| i.budget_bytes == 0)
+            .count() as u64;
+        let auto_budget = if auto_count > 0 && device_memory_bytes > 0 {
+            device_memory_bytes
+                .saturating_sub(headroom_bytes)
+                .saturating_sub(explicit_sum)
+                / auto_count
+        } else {
+            0
+        };
+
+        let instances = self
+            .instances
+            .iter()
+            .map(|inst| {
+                let mut knobs = inst.knobs.clone();
+                if knobs.served_model_name.is_none() && is_valid_model_name(&inst.model_name) {
+                    knobs.served_model_name = Some(inst.model_name.clone());
+                }
+                let budget_bytes = if inst.budget_bytes > 0 {
+                    inst.budget_bytes
+                } else {
+                    auto_budget
+                };
+                DesiredInstance {
+                    instance_id: inst.id.clone(),
+                    start_seq: inst.start_seq.max(1),
+                    catalog_id: inst
+                        .recipe_source
+                        .clone()
+                        .unwrap_or_else(|| inst.model_name.clone()),
+                    revision: 1,
+                    workload: if inst.workload.trim().is_empty() {
+                        default_workload()
+                    } else {
+                        inst.workload.clone()
+                    },
+                    gated: inst.gated,
+                    recipe_toml: inst.recipe_toml.clone(),
+                    budget_bytes,
+                    disk_bytes: inst.disk_bytes,
+                    min_tesserax: None,
+                    knobs,
+                    cluster: None,
+                }
+            })
+            .collect();
+
+        DesiredState {
+            settings,
+            keys: Vec::new(),
+            instances,
+            remove_weights: Vec::new(),
+            local_network: None,
+            router: None,
+            donate: None,
+            model_loader: None,
+        }
+    }
+
+    /// Inserts or replaces an instance by matching `id` (or matching `model_name` when
+    /// `id` is newly generated). Increments `start_seq` on replacement so `Supervisor`
+    /// restarts it cleanly.
+    pub fn upsert_instance(&mut self, mut inst: LocalInstance) -> LocalInstance {
+        if !is_valid_instance_id(&inst.id) {
+            inst.id = generate_instance_id();
+        }
+        if inst.start_seq == 0 {
+            inst.start_seq = 1;
+        }
+        if let Some(existing) = self
+            .instances
+            .iter_mut()
+            .find(|e| e.id == inst.id || e.model_name.eq_ignore_ascii_case(&inst.model_name))
+        {
+            inst.id = existing.id.clone();
+            inst.start_seq = existing.start_seq.saturating_add(1);
+            *existing = inst.clone();
+            return inst;
+        }
+        self.instances.push(inst.clone());
+        inst
+    }
+
+    /// Removes instances matching `target` (exact ID, exact model_name case-insensitive,
+    /// exact recipe_source case-insensitive, or unique ID prefix).
+    pub fn remove_matching(&mut self, target: &str) -> Result<Vec<LocalInstance>> {
+        let needle = target.trim();
+        if needle.is_empty() {
+            bail!("stop target must not be empty");
+        }
+        let needle_lower = needle.to_ascii_lowercase();
+
+        // 1. Exact ID match
+        if let Some(pos) = self.instances.iter().position(|i| i.id == needle) {
+            return Ok(vec![self.instances.remove(pos)]);
+        }
+
+        // 2. Exact model_name match (case-insensitive)
+        let model_indices: Vec<usize> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.model_name.to_ascii_lowercase() == needle_lower)
+            .map(|(idx, _)| idx)
+            .collect();
+        if !model_indices.is_empty() {
+            let mut removed = Vec::with_capacity(model_indices.len());
+            for idx in model_indices.into_iter().rev() {
+                removed.push(self.instances.remove(idx));
+            }
+            removed.reverse();
+            return Ok(removed);
+        }
+
+        // 3. Exact recipe_source match (case-insensitive)
+        let source_indices: Vec<usize> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                i.recipe_source
+                    .as_deref()
+                    .is_some_and(|s| s.to_ascii_lowercase() == needle_lower)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        if !source_indices.is_empty() {
+            let mut removed = Vec::with_capacity(source_indices.len());
+            for idx in source_indices.into_iter().rev() {
+                removed.push(self.instances.remove(idx));
+            }
+            removed.reverse();
+            return Ok(removed);
+        }
+
+        // 4. Unique ID prefix match
+        let prefix_indices: Vec<usize> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.id.starts_with(needle))
+            .map(|(idx, _)| idx)
+            .collect();
+        match prefix_indices.len() {
+            0 => Ok(Vec::new()),
+            1 => Ok(vec![self.instances.remove(prefix_indices[0])]),
+            _ => {
+                let ids: Vec<&str> = prefix_indices
+                    .iter()
+                    .map(|&idx| self.instances[idx].id.as_str())
+                    .collect();
+                bail!(
+                    "ambiguous target '{needle}'; matches multiple instances: {}",
+                    ids.join(", ")
+                );
+            }
+        }
+    }
+
+    pub fn clear_instances(&mut self) -> usize {
+        let count = self.instances.len();
+        self.instances.clear();
+        count
+    }
+}
+
+/// Sanitizes an arbitrary model/repo string into a valid `served_model_name`
+/// matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
+pub fn sanitize_model_name(raw: &str) -> String {
+    let base = raw
+        .split('@')
+        .next()
+        .unwrap_or(raw)
+        .rsplit('/')
+        .next()
+        .unwrap_or(raw);
+    let mut out = String::new();
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            if out.is_empty() && !ch.is_ascii_alphanumeric() {
+                continue;
+            }
+            out.push(ch);
+            if out.len() == 64 {
+                break;
+            }
+        } else if !out.is_empty() && !out.ends_with('-') && out.len() < 64 {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_end_matches('-').to_string();
+    if trimmed.is_empty() {
+        "model".to_string()
+    } else {
+        trimmed
+    }
+}
+
+/// Synthesizes a minimal valid `recipe.toml` from a pinned Hugging Face spec
+/// (`owner/name@<40-hex-commit>`).
+pub fn synthesize_pinned_hf_recipe(
+    pinned_spec: &str,
+    served_model_name: Option<&str>,
+) -> Result<(String, String)> {
+    let (repo, _commit) = parse_pinned_hf_parts(pinned_spec).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Hugging Face repo `{pinned_spec}` must be pinned to a 40-char commit SHA (`owner/name@<sha>`)"
+        )
+    })?;
+    let model_name = match served_model_name {
+        Some(name) if is_valid_model_name(name) => name.to_string(),
+        Some(name) => {
+            bail!("invalid model name `{name}` (must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$)")
+        }
+        None => sanitize_model_name(repo),
+    };
+    let toml_str = format!(
+        "name = \"{model_name}\"\n\n[weights]\nhf = \"{pinned_spec}\"\n\n[serve]\ntask = \"generate\"\nserved_model_name = \"{model_name}\"\n"
+    );
+    Ok((model_name, toml_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::InstallMode;
+    use crate::proto::GIB;
+    use crate::recipe::validate_recipe;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_paths(label: &str) -> (PathBuf, Paths) {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "kindling-local-state-test-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = Paths::with_root(dir.clone(), InstallMode::User);
+        paths.ensure_layout().unwrap();
+        (dir, paths)
+    }
+
+    fn sample_recipe(name: &str) -> String {
+        format!(
+            "name = \"{name}\"\n\n[weights]\nhf = \"kindlingai/{name}@0123456789abcdef0123456789abcdef01234567\"\n\n[serve]\ntask = \"generate\"\nserved_model_name = \"{name}\"\n"
+        )
+    }
+
+    #[test]
+    fn local_toml_round_trip_and_desired_state_reconciliation() {
+        let (dir, paths) = temp_paths("roundtrip");
+        assert!(load_local_config(&paths).unwrap().is_none());
+        assert!(!is_linked(&paths));
+
+        let mut cfg = LocalConfig::default();
+        cfg.settings.bind = "0.0.0.0".to_string();
+        cfg.settings.port = 9090;
+        cfg.settings.headroom_bytes = Some(4 * GIB);
+
+        let inst1 = cfg.upsert_instance(LocalInstance {
+            id: "aaaa1111bbbb".to_string(),
+            model_name: "alpha".to_string(),
+            recipe_source: Some("alpha-1x-spark".to_string()),
+            recipe_toml: sample_recipe("alpha"),
+            workload: "llm".to_string(),
+            budget_bytes: 0,
+            disk_bytes: 1024,
+            gated: false,
+            start_seq: 1,
+            knobs: InstanceKnobs {
+                max_model_len: Some(8192),
+                slots: Some(4),
+                served_model_name: None,
+                kv_cache_tokens: None,
+            },
+        });
+        assert_eq!(inst1.id, "aaaa1111bbbb");
+
+        let inst2 = cfg.upsert_instance(LocalInstance {
+            id: "cccc2222dddd".to_string(),
+            model_name: "beta".to_string(),
+            recipe_source: Some("beta-1x-spark".to_string()),
+            recipe_toml: sample_recipe("beta"),
+            workload: "llm".to_string(),
+            budget_bytes: 20 * GIB,
+            disk_bytes: 2048,
+            gated: true,
+            start_seq: 1,
+            knobs: InstanceKnobs::default(),
+        });
+        assert_eq!(inst2.id, "cccc2222dddd");
+
+        save_local_config(&paths, &cfg).unwrap();
+        let reloaded = load_local_config(&paths).unwrap().unwrap();
+        assert_eq!(reloaded, cfg);
+
+        let desired = reloaded.to_desired_state(64 * GIB, true);
+        assert_eq!(desired.settings.bind, "0.0.0.0");
+        assert_eq!(desired.settings.port, 9090);
+        assert_eq!(desired.settings.headroom_bytes, 4 * GIB);
+        assert!(!desired.settings.auto_update);
+        assert_eq!(desired.instances.len(), 2);
+
+        // inst1 has auto budget: 64 GiB - 4 GiB headroom - 20 GiB explicit = 40 GiB.
+        assert_eq!(desired.instances[0].instance_id, "aaaa1111bbbb");
+        assert_eq!(desired.instances[0].budget_bytes, 40 * GIB);
+        assert_eq!(
+            desired.instances[0].knobs.served_model_name.as_deref(),
+            Some("alpha")
+        );
+        // inst2 keeps its explicit 20 GiB budget.
+        assert_eq!(desired.instances[1].instance_id, "cccc2222dddd");
+        assert_eq!(desired.instances[1].budget_bytes, 20 * GIB);
+        assert!(desired.instances[1].gated);
+
+        // Upserting same model name bumps start_seq and keeps id.
+        let updated = cfg.upsert_instance(LocalInstance {
+            id: generate_instance_id(),
+            model_name: "ALPHA".to_string(),
+            recipe_source: Some("alpha-1x-spark".to_string()),
+            recipe_toml: sample_recipe("alpha"),
+            workload: "llm".to_string(),
+            budget_bytes: 0,
+            disk_bytes: 1024,
+            gated: false,
+            start_seq: 1,
+            knobs: InstanceKnobs::default(),
+        });
+        assert_eq!(updated.id, "aaaa1111bbbb");
+        assert_eq!(updated.start_seq, 2);
+        assert_eq!(cfg.instances.len(), 2);
+
+        // Removing by prefix, model name, and clear_instances.
+        let removed = cfg.remove_matching("aaaa").unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].id, "aaaa1111bbbb");
+        assert_eq!(cfg.instances.len(), 1);
+
+        let removed_by_source = cfg.remove_matching("beta-1x-spark").unwrap();
+        assert_eq!(removed_by_source.len(), 1);
+        assert!(cfg.instances.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synthesize_pinned_hf_recipe_passes_validation() {
+        let spec = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
+        let (name, toml_str) = synthesize_pinned_hf_recipe(spec, None).unwrap();
+        assert_eq!(name, "demo-model");
+        let validated = validate_recipe(&toml_str).unwrap();
+        assert_eq!(validated.repos, vec!["kindlingai/demo-model".to_string()]);
+        assert_eq!(validated.served_model_name.as_deref(), Some("demo-model"));
+    }
+}

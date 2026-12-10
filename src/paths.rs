@@ -87,6 +87,18 @@ impl Paths {
         self.root.join("desired.json")
     }
 
+    pub fn local_state_file(&self) -> PathBuf {
+        self.root.join("local.toml")
+    }
+
+    pub fn control_sock_file(&self) -> PathBuf {
+        self.root.join("control.sock")
+    }
+
+    pub fn daemon_pid_file(&self) -> PathBuf {
+        self.root.join("daemon.pid")
+    }
+
     pub fn halted_file(&self) -> PathBuf {
         self.root.join("halted.json")
     }
@@ -113,6 +125,14 @@ impl Paths {
 
     pub fn recipes_hf_headers_dir(&self) -> PathBuf {
         self.recipes_dir().join("hf-headers")
+    }
+
+    pub fn weights_dir(&self) -> PathBuf {
+        self.root.join("weights")
+    }
+
+    pub fn recipes_cache_dir(&self) -> PathBuf {
+        self.root.join("cache").join("recipes")
     }
 
     pub fn instances_dir(&self) -> PathBuf {
@@ -283,7 +303,11 @@ pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
 }
 
 fn has_user_cli_state(dir: &Path) -> bool {
-    if dir.join("port").is_file() || dir.join("daemon.log").is_file() {
+    if dir.join("port").is_file()
+        || dir.join("daemon.log").is_file()
+        || dir.join("control.sock").exists()
+        || dir.join("local.toml").is_file()
+    {
         return true;
     }
     fs::read_dir(dir.join("instances"))
@@ -293,7 +317,9 @@ fn has_user_cli_state(dir: &Path) -> bool {
 }
 
 fn has_system_cli_state(dir: &Path) -> bool {
-    dir.join("port").is_file() || dir.join("daemon.log").is_file()
+    dir.join("port").is_file()
+        || dir.join("daemon.log").is_file()
+        || dir.join("control.sock").exists()
 }
 
 pub fn resolve_client_paths(

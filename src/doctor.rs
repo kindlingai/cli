@@ -1,0 +1,480 @@
+use crate::components::{ComponentStatus, components_status};
+use crate::control::{client_get_status, is_socket_reachable};
+use crate::install_origin::detect_install_origin;
+use crate::local_state::is_linked;
+use crate::machine::{
+    detect_backend_native, disk_free_bytes, get_hostname, host_available_bytes,
+    is_supported_backend, probe_machine,
+};
+use crate::models_cli::hf_token_status;
+use crate::net::{self, to_net_inventory};
+use crate::paths::Paths;
+use crate::proto::{GIB, LocalStatus, MachineInventory, NetInterface};
+use crate::{DAEMON_VERSION, resolve_tesserax_bin_with_override, tesserax_version};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorDaemonReport {
+    pub running: bool,
+    pub mode: String,
+    pub linked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    pub instances: usize,
+    pub control_socket: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorTip {
+    pub severity: String,
+    pub check: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoctorReport {
+    pub daemon_version: String,
+    pub expected_tesserax_version: String,
+    pub install_origin: String,
+    pub install_mode: String,
+    pub state_dir: PathBuf,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub native_backend: String,
+    pub gpu_supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<MachineInventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_free_bytes: Option<u64>,
+    pub host_memory_bytes: u64,
+    pub host_available_bytes: u64,
+    pub disk_free_bytes: u64,
+    pub memlock_unlimited: bool,
+    pub interfaces: Vec<NetInterface>,
+    pub rdma_devices: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tesserax_bin: Option<PathBuf>,
+    pub components: Vec<ComponentStatus>,
+    pub hf_token_configured: bool,
+    pub daemon: DoctorDaemonReport,
+    pub tips: Vec<DoctorTip>,
+}
+
+pub async fn collect_doctor_report(
+    paths: &Paths,
+    tesserax_override: Option<&Path>,
+) -> DoctorReport {
+    let origin = detect_install_origin(paths);
+    let native_backend = detect_backend_native().to_string();
+    let tesserax_bin = resolve_tesserax_bin_with_override(paths, tesserax_override);
+
+    let probe = match tesserax_bin.as_deref() {
+        Some(bin) => tokio::time::timeout(Duration::from_secs(5), probe_machine(bin, paths))
+            .await
+            .ok()
+            .and_then(|r| r.ok()),
+        None => None,
+    };
+
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    let host_memory_bytes = probe
+        .as_ref()
+        .map(|p| p.inventory.host_memory_bytes)
+        .filter(|&v| v > 0)
+        .unwrap_or_else(|| sys.total_memory());
+    let host_available = probe
+        .as_ref()
+        .map(|p| p.host_available_bytes)
+        .filter(|&v| v > 0)
+        .unwrap_or_else(host_available_bytes);
+
+    let disk_probe_path = if paths.root().exists() {
+        paths.root()
+    } else {
+        paths.root().parent().unwrap_or_else(|| Path::new("/"))
+    };
+    let disk_free = disk_free_bytes(disk_probe_path);
+
+    let net_inv = to_net_inventory();
+    let mut rdma_devices: Vec<String> = net_inv
+        .interfaces
+        .iter()
+        .flat_map(|i| i.rdma.iter().cloned())
+        .collect();
+    rdma_devices.sort();
+    rdma_devices.dedup();
+
+    let components = components_status(paths);
+    let hf_configured = hf_token_status(paths).configured;
+    let daemon = probe_daemon_status(paths).await;
+
+    let effective_backend = probe
+        .as_ref()
+        .map(|p| p.inventory.backend.as_str())
+        .unwrap_or(native_backend.as_str());
+    let gpu_supported = probe
+        .as_ref()
+        .map(|p| p.supported)
+        .unwrap_or_else(|| is_supported_backend(effective_backend));
+
+    let mut tips = Vec::new();
+    if tesserax_bin.is_none() {
+        tips.push(DoctorTip {
+            severity: "warn".to_string(),
+            check: "tesserax".to_string(),
+            message: "tesserax inference runtime is not installed yet.".to_string(),
+            remediation: Some("Run: kindling components install tesserax".to_string()),
+        });
+    }
+    if !gpu_supported {
+        tips.push(DoctorTip {
+            severity: "warn".to_string(),
+            check: "gpu".to_string(),
+            message: format!(
+                "No supported GPU backend detected (backend={effective_backend}). Local inference requires CUDA, ROCm, Metal, or Intel GPU support."
+            ),
+            remediation: Some(
+                "Verify GPU drivers (nvidia-smi / /dev/kfd / Intel DRM) or pass --backend if overriding."
+                    .to_string(),
+            ),
+        });
+    }
+    if cfg!(target_os = "linux") && !net_inv.memlock_unlimited {
+        tips.push(DoctorTip {
+            severity: "warn".to_string(),
+            check: "memlock".to_string(),
+            message: "RLIMIT_MEMLOCK is not unlimited (required for RDMA and large pinned buffers)."
+                .to_string(),
+            remediation: Some(
+                "Set `memlock unlimited` in /etc/security/limits.conf or `LimitMEMLOCK=infinity` in systemd."
+                    .to_string(),
+            ),
+        });
+    }
+    if disk_free > 0 && disk_free < 10 * GIB {
+        tips.push(DoctorTip {
+            severity: "warn".to_string(),
+            check: "disk".to_string(),
+            message: format!(
+                "Low free disk space ({}) in {}.",
+                format_bytes(disk_free),
+                paths.root().display()
+            ),
+            remediation: Some(
+                "Free space or remove unused cached models with `kindling models ls` and `kindling models rm <repo>`."
+                    .to_string(),
+            ),
+        });
+    }
+    if !hf_configured {
+        tips.push(DoctorTip {
+            severity: "info".to_string(),
+            check: "hf_token".to_string(),
+            message: "No Hugging Face token configured (only needed for gated models).".to_string(),
+            remediation: Some("Run: kindling models hf-token set".to_string()),
+        });
+    }
+    if !daemon.running {
+        tips.push(DoctorTip {
+            severity: "info".to_string(),
+            check: "daemon".to_string(),
+            message: "Kindling background daemon is not running.".to_string(),
+            remediation: Some(
+                "Run `kindling serve <model> -d` or `kindling daemon run` to start local serving."
+                    .to_string(),
+            ),
+        });
+    }
+
+    DoctorReport {
+        daemon_version: DAEMON_VERSION.to_string(),
+        expected_tesserax_version: tesserax_version().to_string(),
+        install_origin: origin.as_str().to_string(),
+        install_mode: paths.install_mode().as_str().to_string(),
+        state_dir: paths.root().to_path_buf(),
+        hostname: get_hostname(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        native_backend,
+        gpu_supported,
+        device: probe.as_ref().map(|p| p.inventory.clone()),
+        device_free_bytes: probe.as_ref().and_then(|p| p.device_free_bytes),
+        host_memory_bytes,
+        host_available_bytes: host_available,
+        disk_free_bytes: disk_free,
+        memlock_unlimited: net::memlock_unlimited(),
+        interfaces: net_inv.interfaces,
+        rdma_devices,
+        tesserax_bin,
+        components,
+        hf_token_configured: hf_configured,
+        daemon,
+        tips,
+    }
+}
+
+async fn probe_daemon_status(paths: &Paths) -> DoctorDaemonReport {
+    let sock = paths.control_sock_file();
+    if is_socket_reachable(&sock).await
+        && let Ok(st) = client_get_status(&sock).await
+    {
+        return DoctorDaemonReport {
+            running: true,
+            mode: st.mode,
+            linked: st.linked,
+            pid: Some(st.pid),
+            proxy: Some(format!("{}:{}", st.settings.bind, st.settings.port)),
+            instances: st.instances.len(),
+            control_socket: sock,
+        };
+    }
+
+    // Fallback to TCP /kindling/status if port file exists.
+    if let Ok(raw_port) = fs::read_to_string(paths.port_file())
+        && let Ok(port) = raw_port.trim().parse::<u16>()
+        && let Ok(client) = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+        && let Ok(resp) = client
+            .get(format!("http://127.0.0.1:{port}/kindling/status"))
+            .send()
+            .await
+        && resp.status().is_success()
+        && let Ok(st) = resp.json::<LocalStatus>().await
+    {
+        return DoctorDaemonReport {
+            running: true,
+            mode: if st.linked {
+                "portal".to_string()
+            } else {
+                "standalone".to_string()
+            },
+            linked: st.linked,
+            pid: None,
+            proxy: Some(format!("{}:{}", st.settings.bind, st.settings.port)),
+            instances: st.instances.len(),
+            control_socket: sock,
+        };
+    }
+
+    let linked = is_linked(paths);
+    DoctorDaemonReport {
+        running: false,
+        mode: if linked {
+            "portal".to_string()
+        } else {
+            "standalone".to_string()
+        },
+        linked,
+        pid: None,
+        proxy: None,
+        instances: 0,
+        control_socket: sock,
+    }
+}
+
+pub fn format_doctor_report(report: &DoctorReport) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "Kindling {} (origin: {}, mode: {})",
+        report.daemon_version, report.install_origin, report.install_mode
+    ));
+    lines.push(format!("State dir: {}", report.state_dir.display()));
+    lines.push(format!(
+        "Host: {} ({} / {})",
+        report.hostname, report.os, report.arch
+    ));
+    lines.push(format!(
+        "Backend: {} (supported: {})",
+        report.native_backend,
+        if report.gpu_supported { "yes" } else { "no" }
+    ));
+
+    if let Some(ref dev) = report.device {
+        let free_str = report
+            .device_free_bytes
+            .map(|b| format!(", {} free", format_bytes(b)))
+            .unwrap_or_default();
+        let driver = if dev.driver.is_empty() {
+            String::new()
+        } else {
+            format!(", driver {}", dev.driver)
+        };
+        let arch = if dev.device_arch.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", dev.device_arch)
+        };
+        lines.push(format!(
+            "Device: {}{} ({}{free_str}{driver}, unified: {})",
+            dev.device,
+            arch,
+            format_bytes(dev.device_memory_bytes),
+            if dev.shares_host_memory { "yes" } else { "no" }
+        ));
+    }
+
+    lines.push(format!(
+        "Memory: {} total, {} available",
+        format_bytes(report.host_memory_bytes),
+        format_bytes(report.host_available_bytes)
+    ));
+    lines.push(format!(
+        "Disk free: {}",
+        format_bytes(report.disk_free_bytes)
+    ));
+    lines.push(format!(
+        "Memlock unlimited: {}",
+        if report.memlock_unlimited {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+
+    if report.rdma_devices.is_empty() {
+        lines.push("RDMA devices: none".to_string());
+    } else {
+        lines.push(format!("RDMA devices: {}", report.rdma_devices.join(", ")));
+    }
+
+    if !report.interfaces.is_empty() {
+        let iface_summary: Vec<String> = report
+            .interfaces
+            .iter()
+            .map(|i| {
+                let rdma = if i.rdma.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [rdma: {}]", i.rdma.join(","))
+                };
+                format!("{} ({}){}", i.name, i.addrs.join(", "), rdma)
+            })
+            .collect();
+        lines.push(format!("Network: {}", iface_summary.join("; ")));
+    }
+
+    lines.push(format!(
+        "Tesserax: {}",
+        report
+            .tesserax_bin
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not installed".to_string())
+    ));
+
+    let installed_components: Vec<String> = report
+        .components
+        .iter()
+        .filter(|c| c.active_version.is_some())
+        .map(|c| format!("{}@{}", c.name, c.active_version.as_deref().unwrap_or("-")))
+        .collect();
+    if installed_components.is_empty() {
+        lines.push("Components: none cached".to_string());
+    } else {
+        lines.push(format!("Components: {}", installed_components.join(", ")));
+    }
+
+    lines.push(format!(
+        "HF token: {}",
+        if report.hf_token_configured {
+            "configured"
+        } else {
+            "not set"
+        }
+    ));
+
+    if report.daemon.running {
+        lines.push(format!(
+            "Daemon: running (mode: {}, proxy: {}, instances: {})",
+            report.daemon.mode,
+            report.daemon.proxy.as_deref().unwrap_or("-"),
+            report.daemon.instances
+        ));
+    } else {
+        lines.push(format!("Daemon: stopped (mode: {})", report.daemon.mode));
+    }
+
+    if !report.tips.is_empty() {
+        lines.push(String::new());
+        lines.push("Checks and recommendations:".to_string());
+        for tip in &report.tips {
+            lines.push(format!(
+                "  [{}] {}: {}",
+                tip.severity.to_uppercase(),
+                tip.check,
+                tip.message
+            ));
+            if let Some(ref rem) = tip.remediation {
+                lines.push(format!("         -> {rem}"));
+            }
+        }
+    }
+
+    lines.join("\n")
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB_F {
+        format!("{:.2} GiB", b / GIB_F)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::InstallMode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[tokio::test]
+    async fn doctor_collects_structured_report_without_tesserax() {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("kindling-doctor-test-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = Paths::with_root(dir.clone(), InstallMode::User);
+        paths.ensure_layout().unwrap();
+
+        let report = collect_doctor_report(&paths, Some(Path::new("/nonexistent/tesserax"))).await;
+        assert_eq!(report.os, std::env::consts::OS);
+        assert_eq!(report.arch, std::env::consts::ARCH);
+        assert!(!report.daemon.running);
+        assert_eq!(report.daemon.mode, "standalone");
+
+        let json_str = serde_json::to_string_pretty(&report).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed["os"], std::env::consts::OS);
+        assert_eq!(parsed["daemon"]["running"], false);
+
+        let text = format_doctor_report(&report);
+        assert!(text.contains("Backend:"));
+        assert!(text.contains("Daemon: stopped"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

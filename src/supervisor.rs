@@ -106,6 +106,15 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 #[derive(Debug, Clone)]
+pub struct DetailedInstanceStatus {
+    pub status: InstanceStatus,
+    pub model_name: String,
+    pub catalog_id: String,
+    pub workload: String,
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone)]
 pub struct RunningEndpoint {
     pub instance_id: String,
     pub model_name: String,
@@ -396,6 +405,19 @@ impl Supervisor {
     pub async fn statuses(&self) -> Vec<InstanceStatus> {
         let map = self.instances.read().await;
         map.values().map(ManagedInstance::status).collect()
+    }
+
+    pub async fn detailed_statuses(&self) -> Vec<DetailedInstanceStatus> {
+        let map = self.instances.read().await;
+        map.values()
+            .map(|inst| DetailedInstanceStatus {
+                status: inst.status(),
+                model_name: inst.model_name.clone(),
+                catalog_id: inst.desired.catalog_id.clone(),
+                workload: inst.desired.workload.clone(),
+                port: inst.port,
+            })
+            .collect()
     }
 
     pub async fn health_instances(&self) -> Vec<HealthInstance> {
