@@ -3,7 +3,8 @@
 #
 # Publishes a single staged npm package idempotently with either NPM_TOKEN or
 # npm Trusted Publishing (OIDC). When DRY_RUN=true, runs `npm publish --dry-run`
-# without skipping already-published versions or waiting on the registry.
+# for unpublished versions or `npm pack --dry-run` if the version is already
+# published on npm (npm >= 12 rejects `npm publish --dry-run` on existing versions).
 # When WAIT_SERVED=true (and DRY_RUN!=true), polls npm until the published
 # version metadata and tarball are served.
 set -eu
@@ -82,14 +83,20 @@ if [ "$dry_run" != "true" ] && [ "$has_auth" != "true" ]; then
 fi
 
 already_published="false"
-if [ "$dry_run" != "true" ]; then
-  if [ "$(npm view "$pkg@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
-    echo "$pkg@$VERSION is already published on npm, skipping."
-    already_published="true"
-  fi
+if [ "$(npm view "$pkg@$VERSION" version 2>/dev/null || true)" = "$VERSION" ]; then
+  already_published="true"
 fi
 
-if [ "$already_published" != "true" ]; then
+if [ "$already_published" = "true" ]; then
+  if [ "$dry_run" = "true" ]; then
+    # npm >= 12 rejects `npm publish --dry-run` for an already-published version;
+    # validate tarball packing instead.
+    echo "$pkg@$VERSION is already published on npm (dry_run=true: validating tarball with npm pack --dry-run)."
+    (cd "$pkg_dir" && npm pack --dry-run)
+  else
+    echo "$pkg@$VERSION is already published on npm, skipping."
+  fi
+else
   if [ -z "${NPM_TOKEN:-}" ] && [ "${NPM_TRUSTED_PUBLISHING:-}" = "true" ]; then
     # npm Trusted Publishing (OIDC) requires npm >= 11.5.1.
     npm install -g npm@latest
