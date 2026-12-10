@@ -330,6 +330,103 @@ pub fn live_free_fits_for_admission(
     (fits, eff_free, eff_headroom)
 }
 
+/// Returns true when any numeric sizing knob is explicitly overridden by the user.
+pub fn has_numeric_knob_override(knobs: &InstanceKnobs) -> bool {
+    knobs.max_model_len.is_some() || knobs.slots.is_some() || knobs.kv_cache_tokens.is_some()
+}
+
+/// Evaluates admission rules (b) and (c) against a probed `tesserax size` result.
+/// When a numeric knob is explicitly overridden and `size_out.need > budget_bytes`,
+/// admission checks whether `size_out.need` still fits total device capacity and live free
+/// memory instead of immediately rejecting with `BudgetExceeded`.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_size_admission(
+    knobs: &InstanceKnobs,
+    budget_bytes: u64,
+    active_budget_sum: u64,
+    headroom_bytes: u64,
+    total_bytes: u64,
+    size_out: &TesseraxSizeOutput,
+    fresh_probe: &MachineProbe,
+) -> std::result::Result<Option<u64>, AdmissionFailure> {
+    let eff_headroom = effective_headroom_bytes(headroom_bytes, fresh_probe);
+
+    if size_out.need > budget_bytes {
+        if has_numeric_knob_override(knobs) {
+            if !budget_fits(active_budget_sum, size_out.need, eff_headroom, total_bytes) {
+                let detail = format!(
+                    "rule(b) knob-adjusted need exceeds total capacity: backend={} need={} budget={} active={} headroom={} effective_headroom={} total={} device_free={:?} size_device_free={:?} host_available={}",
+                    fresh_probe.inventory.backend,
+                    size_out.need,
+                    budget_bytes,
+                    active_budget_sum,
+                    headroom_bytes,
+                    eff_headroom,
+                    total_bytes,
+                    fresh_probe.device_free_bytes,
+                    size_out.device.free,
+                    fresh_probe.host_available_bytes,
+                );
+                return Err(AdmissionFailure {
+                    reason: InstanceReason::NoFit,
+                    detail,
+                    need_bytes: Some(size_out.need),
+                });
+            }
+        } else {
+            let detail = format!(
+                "rule(b) need exceeds budget: backend={} need={} budget={} active={} headroom={} effective_headroom={} total={} device_free={:?} size_device_free={:?} host_available={}",
+                fresh_probe.inventory.backend,
+                size_out.need,
+                budget_bytes,
+                active_budget_sum,
+                headroom_bytes,
+                eff_headroom,
+                total_bytes,
+                fresh_probe.device_free_bytes,
+                size_out.device.free,
+                fresh_probe.host_available_bytes,
+            );
+            return Err(AdmissionFailure {
+                reason: InstanceReason::BudgetExceeded,
+                detail,
+                need_bytes: Some(size_out.need),
+            });
+        }
+    }
+
+    let (fits, eff_free, eff_headroom) = live_free_fits_for_admission(
+        size_out.need,
+        headroom_bytes,
+        active_budget_sum,
+        size_out,
+        fresh_probe,
+    );
+    if !fits {
+        let detail = format!(
+            "rule(c) live free failed: backend={} need={} budget={} active={} headroom={} effective_headroom={} effective_free={} total={} device_free={:?} size_device_free={:?} host_available={}",
+            fresh_probe.inventory.backend,
+            size_out.need,
+            budget_bytes,
+            active_budget_sum,
+            headroom_bytes,
+            eff_headroom,
+            eff_free,
+            total_bytes,
+            fresh_probe.device_free_bytes,
+            size_out.device.free,
+            fresh_probe.host_available_bytes,
+        );
+        return Err(AdmissionFailure {
+            reason: InstanceReason::NoFit,
+            detail,
+            need_bytes: Some(size_out.need),
+        });
+    }
+
+    Ok(Some(size_out.need))
+}
+
 /// Runs all three admission checks (a), (b), (c) before `fetch`.
 /// Returns `Ok(Some(need_bytes))` from `tesserax size` on success, or an `AdmissionFailure`
 /// carrying `need_bytes` when `tesserax size` ran before refusal.
@@ -400,57 +497,15 @@ pub async fn check_admission(
         }
     })?;
 
-    if size_out.need > budget_bytes {
-        let detail = format!(
-            "rule(b) need exceeds budget: backend={} need={} budget={} active={} headroom={} effective_headroom={} total={} device_free={:?} size_device_free={:?} host_available={}",
-            fresh_probe.inventory.backend,
-            size_out.need,
-            budget_bytes,
-            active_budget_sum,
-            headroom_bytes,
-            eff_headroom,
-            total_bytes,
-            fresh_probe.device_free_bytes,
-            size_out.device.free,
-            fresh_probe.host_available_bytes,
-        );
-        return Err(AdmissionFailure {
-            reason: InstanceReason::BudgetExceeded,
-            detail,
-            need_bytes: Some(size_out.need),
-        });
-    }
-
-    let (fits, eff_free, eff_headroom) = live_free_fits_for_admission(
-        size_out.need,
-        headroom_bytes,
+    evaluate_size_admission(
+        knobs,
+        budget_bytes,
         active_budget_sum,
+        headroom_bytes,
+        total_bytes,
         &size_out,
         &fresh_probe,
-    );
-    if !fits {
-        let detail = format!(
-            "rule(c) live free failed: backend={} need={} budget={} active={} headroom={} effective_headroom={} effective_free={} total={} device_free={:?} size_device_free={:?} host_available={}",
-            fresh_probe.inventory.backend,
-            size_out.need,
-            budget_bytes,
-            active_budget_sum,
-            headroom_bytes,
-            eff_headroom,
-            eff_free,
-            total_bytes,
-            fresh_probe.device_free_bytes,
-            size_out.device.free,
-            fresh_probe.host_available_bytes,
-        );
-        return Err(AdmissionFailure {
-            reason: InstanceReason::NoFit,
-            detail,
-            need_bytes: Some(size_out.need),
-        });
-    }
-
-    Ok(Some(size_out.need))
+    )
 }
 
 /// Returns true if every referenced `owner/name` repo is already cached under
@@ -1104,5 +1159,152 @@ pub fn apply_linux_isolation(
 pub fn cleanup_linux_cgroup(cgroup_dir: Option<&Path>) {
     if let Some(dir) = cgroup_dir {
         let _ = fs::remove_dir(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::MachineInventory;
+
+    fn rtx_3090_probe(free_gib: u64) -> MachineProbe {
+        MachineProbe {
+            inventory: MachineInventory {
+                hostname: "rtx3090".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                device: "NVIDIA GeForce RTX 3090".to_string(),
+                backend: "cuda".to_string(),
+                device_arch: "sm_86".to_string(),
+                driver: "550.54".to_string(),
+                shares_host_memory: false,
+                device_memory_bytes: 24 * GIB,
+                host_memory_bytes: 64 * GIB,
+            },
+            device_free_bytes: Some(free_gib * GIB),
+            host_available_bytes: 48 * GIB,
+            supported: true,
+        }
+    }
+
+    fn size_output(need_gib: u64, free_gib: u64) -> TesseraxSizeOutput {
+        TesseraxSizeOutput {
+            need: need_gib * GIB,
+            fits: need_gib <= free_gib,
+            headroom: 0,
+            device: TesseraxSizeDevice {
+                backend: "cuda".to_string(),
+                total: 24 * GIB,
+                free: Some(free_gib * GIB),
+            },
+            host: TesseraxSizeHost {
+                total: 64 * GIB,
+                available: 48 * GIB,
+            },
+        }
+    }
+
+    #[test]
+    fn admission_allows_knob_raised_need_when_machine_capacity_and_live_free_fit() {
+        let probe = rtx_3090_probe(22);
+        let size = size_output(18, 22);
+        let knobs = InstanceKnobs {
+            max_model_len: Some(32768),
+            slots: None,
+            served_model_name: None,
+            kv_cache_tokens: None,
+        };
+        // budget=14 GiB < need=18 GiB, total=24 GiB, headroom=2 GiB, free=22 GiB -> 18+2=20 <= 22 & 24 -> fits!
+        let res = evaluate_size_admission(&knobs, 14 * GIB, 0, 2 * GIB, 24 * GIB, &size, &probe);
+        assert_eq!(res, Ok(Some(18 * GIB)));
+
+        // Also works when slots or kv_cache_tokens is overridden.
+        let knobs_slots = InstanceKnobs {
+            slots: Some(4),
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_size_admission(&knobs_slots, 14 * GIB, 0, 2 * GIB, 24 * GIB, &size, &probe),
+            Ok(Some(18 * GIB))
+        );
+        let knobs_kv = InstanceKnobs {
+            kv_cache_tokens: Some(65536),
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_size_admission(&knobs_kv, 14 * GIB, 0, 2 * GIB, 24 * GIB, &size, &probe),
+            Ok(Some(18 * GIB))
+        );
+    }
+
+    #[test]
+    fn admission_rejects_knob_raised_need_with_no_fit_when_exceeding_capacity_or_free() {
+        let probe = rtx_3090_probe(23);
+        let knobs = InstanceKnobs {
+            max_model_len: Some(65536),
+            ..Default::default()
+        };
+
+        // Exceeds total capacity (23 + 2 = 25 > 24 GiB) -> NoFit with need_bytes.
+        let size_too_big = size_output(23, 23);
+        let err = evaluate_size_admission(
+            &knobs,
+            14 * GIB,
+            0,
+            2 * GIB,
+            24 * GIB,
+            &size_too_big,
+            &probe,
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, InstanceReason::NoFit);
+        assert_eq!(err.need_bytes, Some(23 * GIB));
+
+        // Fits total capacity (18 + 2 <= 24) but exceeds live free (18 + 2 > 19 GiB) -> NoFit with need_bytes.
+        let probe_low_free = rtx_3090_probe(19);
+        let size_18 = size_output(18, 19);
+        let err2 = evaluate_size_admission(
+            &knobs,
+            14 * GIB,
+            0,
+            2 * GIB,
+            24 * GIB,
+            &size_18,
+            &probe_low_free,
+        )
+        .unwrap_err();
+        assert_eq!(err2.reason, InstanceReason::NoFit);
+        assert_eq!(err2.need_bytes, Some(18 * GIB));
+    }
+
+    #[test]
+    fn admission_preserves_budget_exceeded_when_no_numeric_knob_overridden() {
+        let probe = rtx_3090_probe(22);
+        let size = size_output(18, 22);
+
+        // No knobs at all -> BudgetExceeded.
+        let err = evaluate_size_admission(
+            &InstanceKnobs::default(),
+            14 * GIB,
+            0,
+            2 * GIB,
+            24 * GIB,
+            &size,
+            &probe,
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, InstanceReason::BudgetExceeded);
+        assert_eq!(err.need_bytes, Some(18 * GIB));
+
+        // Only served_model_name (non-numeric) -> still BudgetExceeded.
+        let name_only = InstanceKnobs {
+            served_model_name: Some("custom-name".to_string()),
+            ..Default::default()
+        };
+        let err2 =
+            evaluate_size_admission(&name_only, 14 * GIB, 0, 2 * GIB, 24 * GIB, &size, &probe)
+                .unwrap_err();
+        assert_eq!(err2.reason, InstanceReason::BudgetExceeded);
+        assert_eq!(err2.need_bytes, Some(18 * GIB));
     }
 }

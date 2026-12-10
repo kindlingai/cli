@@ -233,17 +233,12 @@ async fn guard_admission_refuses_when_fake_need_exceeds_budget() {
         MetricsStore::new(),
     );
 
+    let mut inst = make_instance("aaaa11110001", "too-big", 1, 2 * GIB, GIB, false);
+    inst.knobs = InstanceKnobs::default();
     let desired = DesiredState {
         settings: default_settings(8 * GIB),
         keys: vec![],
-        instances: vec![make_instance(
-            "aaaa11110001",
-            "too-big",
-            1,
-            2 * GIB,
-            GIB,
-            false,
-        )],
+        instances: vec![inst],
         remove_weights: vec![],
         ..Default::default()
     };
@@ -1436,6 +1431,97 @@ async fn guard_discrete_zero_headroom_admission_and_watchdog() {
 
     let _ = shutdown_tx.send(true);
     let _ = wd_handle.await;
+    sup.stop_all().await;
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn guard_knob_raised_context_admits_and_raises_serve_memory_budget() {
+    let state_dir = temp_state_dir("knob-raised-serve");
+    let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+
+    // 24 GiB RTX 3090, budget=14 GiB, user raised max_model_len -> FAKE_NEED=18 GiB.
+    let need_bytes = 18 * GIB;
+    let capture_path = state_dir.join("serve-tessera-memory.txt");
+    let bin = fake_tesserax_bin();
+    let wrapper = state_dir.join("fake-tesserax-capture.sh");
+    let script = format!(
+        "#!/bin/sh\n\
+export FAKE_BACKEND='cuda'\n\
+export FAKE_SHARES_HOST_MEMORY='0'\n\
+export FAKE_DEVICE_MEMORY_GB='24.0'\n\
+export FAKE_DEVICE_FREE_GB='22.0'\n\
+export FAKE_HOST_MEMORY_GB='64.0'\n\
+export FAKE_HOST_AVAILABLE_GB='48.0'\n\
+export FAKE_NEED='{need_bytes}'\n\
+for arg in \"$@\"; do\n\
+  if [ \"$arg\" = \"serve\" ]; then\n\
+    printf '%s' \"$TESSERA_MEMORY\" > '{}'\n\
+  fi\n\
+done\n\
+exec '{}' \"$@\"\n",
+        capture_path.display(),
+        bin.display(),
+    );
+    fs::write(&wrapper, script).unwrap();
+    let mut perms = fs::metadata(&wrapper).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&wrapper, perms).unwrap();
+
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        wrapper,
+        "0.6.11".to_string(),
+        true,
+        24 * GIB,
+        MockDiskReader::new(500 * GIB),
+        MetricsStore::new(),
+    );
+
+    let mut inst = make_instance("dddd11110001", "qwen-long-ctx", 1, 14 * GIB, GIB, false);
+    inst.knobs = InstanceKnobs {
+        max_model_len: Some(32768),
+        slots: None,
+        served_model_name: None,
+        kv_cache_tokens: None,
+    };
+
+    sup.apply_desired(DesiredState {
+        settings: default_settings(2 * GIB),
+        keys: vec![],
+        instances: vec![inst],
+        remove_weights: vec![],
+        ..Default::default()
+    })
+    .await;
+
+    wait_for_port_file(&paths, "dddd11110001").await;
+
+    let statuses = sup.statuses().await;
+    assert_eq!(statuses.len(), 1);
+    assert!(
+        matches!(
+            statuses[0].state,
+            InstanceState::Loading | InstanceState::Running
+        ),
+        "knob-raised instance should be admitted and running, got {:?}",
+        statuses[0]
+    );
+    assert_eq!(statuses[0].need_bytes, Some(need_bytes));
+    assert_eq!(
+        sup.active_budget_sum().await,
+        need_bytes,
+        "effective active budget must reflect admitted need >= budget_bytes"
+    );
+
+    let captured = fs::read_to_string(&capture_path).expect("serve should record TESSERA_MEMORY");
+    assert_eq!(
+        captured.trim(),
+        need_bytes.to_string(),
+        "tesserax serve must receive TESSERA_MEMORY = budget_bytes.max(need)"
+    );
+
     sup.stop_all().await;
     let _ = fs::remove_dir_all(&state_dir);
 }

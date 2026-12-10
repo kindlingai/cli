@@ -212,14 +212,15 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     let t1_ms = (bucket0_s + 10) * 1000;
 
     // 1. Record 1st request in active bucket0.
-    store.begin_request("inst00000001", t1_ms).await;
+    store.begin_busy("inst00000001", t1_ms).await;
+    store.end_busy("inst00000001", t1_ms + 120).await;
     store
         .end_request(
             "inst00000001",
             "/v1/chat/completions",
             200,
             120,
-            40,
+            Some(40),
             Some("key_11223344"),
             t1_ms + 120,
         )
@@ -249,14 +250,15 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
 
     // 2. Record 2nd request and simulate a 3rd request arriving while sync is in flight.
     let t2_ms = (bucket0_s + 40) * 1000;
-    store.begin_request("inst00000001", t2_ms).await;
+    store.begin_busy("inst00000001", t2_ms).await;
+    store.end_busy("inst00000001", t2_ms + 200).await;
     store
         .end_request(
             "inst00000001",
             "/v1/chat/completions",
             200,
             200,
-            50,
+            Some(50),
             Some("key_11223344"),
             t2_ms + 200,
         )
@@ -267,16 +269,15 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     assert_eq!(p2.buckets[0].routes[0].r2xx, 2);
     assert_eq!(p2.buckets[0].busy_ms, 320);
 
-    // Request #3 lands before p2 is acked.
+    // Request #3 (400 error) lands before p2 is acked; errors do not add busy_ms or ttfb_hist.
     let t3_ms = (bucket0_s + 50) * 1000;
-    store.begin_request("inst00000001", t3_ms).await;
     store
         .end_request(
             "inst00000001",
             "/v1/chat/completions",
             400,
             30,
-            30,
+            None,
             None,
             t3_ms + 30,
         )
@@ -288,7 +289,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     assert_eq!(p3.buckets.len(), 1);
     assert_eq!(p3.buckets[0].routes[0].r2xx, 2);
     assert_eq!(p3.buckets[0].routes[0].r4xx, 1);
-    assert_eq!(p3.buckets[0].busy_ms, 350);
+    assert_eq!(p3.buckets[0].busy_ms, 320);
     store.ack_sync_buckets(&p3).await;
 
     // 3. Roll past the 300 s boundary: bucket0 seals into unsent with exact cumulative totals.
@@ -300,7 +301,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     assert_eq!(p_sealed.buckets[0].start, bucket0_s);
     assert_eq!(p_sealed.buckets[0].routes[0].r2xx, 2);
     assert_eq!(p_sealed.buckets[0].routes[0].r4xx, 1);
-    assert_eq!(p_sealed.buckets[0].busy_ms, 350);
+    assert_eq!(p_sealed.buckets[0].busy_ms, 320);
     assert_eq!(p_sealed.buckets[0].by_key.get("key_11223344"), Some(&2));
 
     // Acking the sealed bucket clears it permanently.
