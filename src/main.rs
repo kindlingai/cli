@@ -1,11 +1,17 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use kindling::components::{
+    self, ALLOWED_COMPONENTS, COMPONENT_TESSERAX, build_http_client, components_status,
+    ensure_with_config, export_components_from_cache, export_components_from_portal,
+    import_components, prune_components, resolve_channel_version, verify_components,
+};
 use kindling::donate::DonateManager;
 use kindling::guard::{SysinfoMemoryReader, run_watchdog};
+use kindling::install_origin::detect_install_origin;
 use kindling::link::ActiveLink;
 use kindling::loader::LoaderManager;
 use kindling::logs;
-use kindling::machine::probe_machine;
+use kindling::machine::{detect_backend_native, probe_machine};
 use kindling::metrics::{MetricsStore, run_metrics_flusher};
 use kindling::paths::{Paths, system_user_name, write_atomic};
 use kindling::proto::{LocalStatus, UpdateSpec};
@@ -14,8 +20,10 @@ use kindling::recipe::validate_recipe;
 use kindling::supervisor::Supervisor;
 use kindling::sync::run_control_loop;
 use kindling::uninstall::{self, HostEnv, OsCommandRunner};
-use kindling::update::run_update_watcher;
-use kindling::{DAEMON_VERSION, portal_url, tesserax_binary, tesserax_version};
+use kindling::update::{
+    CliUpdateOutcome, RELEASE_PUBKEY, current_platform, run_cli_update, run_update_watcher,
+};
+use kindling::{DAEMON_VERSION, portal_url, resolve_tesserax_bin_with_override, tesserax_version};
 use reqwest::Client;
 use std::fs;
 use std::io::{self, BufRead};
@@ -38,6 +46,9 @@ enum Commands {
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
     },
     /// Wait for this machine to be linked via the portal device code flow.
     Login {
@@ -97,8 +108,105 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Print daemon and bundled tesserax versions.
-    Version,
+    /// Manage signed runtime components (tesserax, model-loader, mentat, exlr8enc).
+    Components {
+        #[command(subcommand)]
+        action: ComponentCommands,
+    },
+    /// Check for or apply CLI updates (package-manager aware).
+    Update {
+        /// Only check if a newer version is available without installing.
+        #[arg(long)]
+        check: bool,
+        /// Release channel to query (stable or canary).
+        #[arg(long)]
+        channel: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Print CLI, tesserax, and install origin information.
+    Version {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ComponentCommands {
+    /// Show installed components, active versions, and disk usage.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Download and verify signed components.
+    Install {
+        /// Component names (or name@version, or "all").
+        targets: Vec<String>,
+        /// Target compute backend (auto-detected if omitted).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Channel to resolve when no version is pinned (stable or canary).
+        #[arg(long, default_value = "stable")]
+        channel: String,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Remove unused older component versions.
+    Prune {
+        /// Number of versions to keep per component (minimum 1).
+        #[arg(long, default_value_t = 1)]
+        keep: usize,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Re-verify installed components against signed manifests and SHA-256 digests.
+    Verify {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Export verified components into a portable offline bundle (.tar.gz).
+    Export {
+        /// Output archive path.
+        #[arg(long)]
+        out: PathBuf,
+        /// Target platform for online staging export (e.g. linux-x64, darwin-arm64).
+        #[arg(long)]
+        platform: Option<String>,
+        /// Target compute backend for online staging export (e.g. cuda, rocm, metal, intel, host).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Fetch signed components from the release server instead of exporting local cache.
+        #[arg(long)]
+        online: bool,
+        /// Channel to resolve when fetching unpinned versions online.
+        #[arg(long, default_value = "stable")]
+        channel: String,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Component names (or name@version). Defaults to installed components in cache mode.
+        targets: Vec<String>,
+    },
+    /// Import and verify an offline component bundle (.tar.gz).
+    Import {
+        /// Path to the component bundle archive.
+        archive: PathBuf,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
@@ -106,7 +214,10 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Run { state_dir } => cmd_run(state_dir).await,
+        Commands::Run {
+            state_dir,
+            tesserax,
+        } => cmd_run(state_dir, tesserax).await,
         Commands::Login { state_dir } => cmd_login(state_dir).await,
         Commands::Status { state_dir } => cmd_status(state_dir).await,
         Commands::Logs {
@@ -124,9 +235,18 @@ async fn main() -> Result<()> {
             user,
             state_dir,
         } => cmd_uninstall(purge, system, user, state_dir),
-        Commands::Version => {
+        Commands::Components { action } => cmd_components(action).await,
+        Commands::Update {
+            check,
+            channel,
+            state_dir,
+        } => cmd_update(check, channel, state_dir).await,
+        Commands::Version { state_dir } => {
+            let origin = Paths::resolve_cli_state_dir(state_dir)
+                .map(|p| detect_install_origin(&p).as_str())
+                .unwrap_or("unknown");
             println!(
-                "kindling {DAEMON_VERSION} (tesserax {})",
+                "kindling {DAEMON_VERSION} (tesserax {}, origin: {origin})",
                 tesserax_version()
             );
             Ok(())
@@ -134,11 +254,12 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn cmd_run(state_dir: Option<PathBuf>) -> Result<()> {
+async fn cmd_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve(state_dir)?;
     paths.ensure_layout()?;
 
-    let tesserax_bin = tesserax_binary(&paths);
+    let tesserax_bin = resolve_tesserax_bin_with_override(&paths, tesserax.as_deref())
+        .unwrap_or_else(|| paths.tesserax_bin());
     let tesserax_ver = tesserax_version().to_string();
     let probe = probe_machine(&tesserax_bin, &paths).await?;
 
@@ -543,4 +664,386 @@ fn is_permission_denied(err: &anyhow::Error) -> bool {
             .downcast_ref::<io::Error>()
             .is_some_and(|io_err| io_err.kind() == io::ErrorKind::PermissionDenied)
     })
+}
+
+fn resolve_cli_backend(explicit: Option<&str>) -> String {
+    if let Some(b) = explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto")
+    {
+        return b.to_ascii_lowercase();
+    }
+    if let Ok(env_b) = std::env::var("KINDLING_BACKEND") {
+        let trimmed = env_b.trim();
+        if !trimmed.is_empty() && trimmed != "auto" {
+            return trimmed.to_ascii_lowercase();
+        }
+    }
+    detect_backend_native().to_string()
+}
+
+fn parse_component_spec(spec: &str) -> Result<(String, Option<String>)> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        bail!("empty component specification");
+    }
+    if let Some((name, ver)) = trimmed.split_once('@') {
+        if !components::is_allowed_component_name(name) {
+            bail!(
+                "unknown component `{name}` (supported: {})",
+                ALLOWED_COMPONENTS.join(", ")
+            );
+        }
+        if ver.is_empty() {
+            bail!("missing version after `@` in `{spec}`");
+        }
+        Ok((name.to_string(), Some(ver.to_string())))
+    } else {
+        if !components::is_allowed_component_name(trimmed) {
+            bail!(
+                "unknown component `{trimmed}` (supported: {})",
+                ALLOWED_COMPONENTS.join(", ")
+            );
+        }
+        Ok((trimmed.to_string(), None))
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+async fn resolve_component_version(
+    client: &Client,
+    portal_base: &str,
+    name: &str,
+    requested_version: Option<&str>,
+    default_channel: &str,
+) -> Result<String> {
+    match requested_version {
+        Some("latest") => {
+            resolve_channel_version(client, portal_base, name, default_channel, RELEASE_PUBKEY)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        Some("stable") | Some("canary") => resolve_channel_version(
+            client,
+            portal_base,
+            name,
+            requested_version.unwrap(),
+            RELEASE_PUBKEY,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}")),
+        Some(ver) => Ok(ver.to_string()),
+        None if name == COMPONENT_TESSERAX => Ok(tesserax_version().to_string()),
+        None => resolve_channel_version(client, portal_base, name, default_channel, RELEASE_PUBKEY)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}")),
+    }
+}
+
+async fn cmd_components(action: ComponentCommands) -> Result<()> {
+    match action {
+        ComponentCommands::Status { json, state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let statuses = components_status(&paths);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&statuses)?);
+                return Ok(());
+            }
+            println!(
+                "{:<14} {:<16} {:<10} {:<10} PATH",
+                "COMPONENT", "ACTIVE", "VERSIONS", "SIZE"
+            );
+            for st in statuses {
+                let active = st.active_version.as_deref().unwrap_or("-");
+                let bin_display = st
+                    .active_bin
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                println!(
+                    "{:<14} {:<16} {:<10} {:<10} {}",
+                    st.name,
+                    active,
+                    st.installed_versions.len(),
+                    format_bytes(st.disk_bytes),
+                    bin_display
+                );
+            }
+            Ok(())
+        }
+        ComponentCommands::Install {
+            targets,
+            backend,
+            channel,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let portal_base = portal_url();
+            let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let platform = current_platform()?;
+            let resolved_backend = resolve_cli_backend(backend.as_deref());
+
+            let install_all = targets.is_empty() || targets.iter().any(|t| t == "all");
+            let parsed_targets: Vec<(String, Option<String>)> = if install_all {
+                ALLOWED_COMPONENTS
+                    .iter()
+                    .map(|&name| (name.to_string(), None))
+                    .collect()
+            } else {
+                targets
+                    .iter()
+                    .map(|t| parse_component_spec(t))
+                    .collect::<Result<Vec<_>>>()?
+            };
+
+            for (name, requested_ver) in parsed_targets {
+                let version = match resolve_component_version(
+                    &client,
+                    &portal_base,
+                    &name,
+                    requested_ver.as_deref(),
+                    &channel,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(err) if install_all => {
+                        eprintln!("Skipping {name}: {err}");
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+
+                match ensure_with_config(
+                    &client,
+                    &portal_base,
+                    &paths,
+                    &name,
+                    &version,
+                    &resolved_backend,
+                    platform,
+                    RELEASE_PUBKEY,
+                )
+                .await
+                {
+                    Ok(bin_path) => {
+                        println!("Installed {name} {version} -> {}", bin_path.display());
+                    }
+                    Err(err) if install_all && err.is_unsupported() => {
+                        eprintln!("Skipping {name} {version}: {err}");
+                    }
+                    Err(err) => bail!("failed to install {name} {version}: {err}"),
+                }
+            }
+            Ok(())
+        }
+        ComponentCommands::Prune { keep, state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let report = prune_components(&paths, keep).map_err(|e| anyhow::anyhow!("{e}"))?;
+            if report.removed.is_empty() {
+                println!("Nothing to prune.");
+            } else {
+                for item in &report.removed {
+                    println!(
+                        "Removed {} {} ({})",
+                        item.name,
+                        item.version,
+                        format_bytes(item.freed_bytes)
+                    );
+                }
+                println!(
+                    "Pruned {} version(s), freed {}.",
+                    report.removed.len(),
+                    format_bytes(report.total_freed_bytes)
+                );
+            }
+            Ok(())
+        }
+        ComponentCommands::Verify { json, state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let results = verify_components(&paths, RELEASE_PUBKEY);
+            let any_failed = results.iter().any(|r| !r.ok);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&results)?);
+            } else if results.is_empty() {
+                println!("No components installed.");
+            } else {
+                for res in &results {
+                    let status = if res.ok { "ok" } else { "FAILED" };
+                    println!("{} {}: {} ({})", res.name, res.version, status, res.message);
+                }
+            }
+            if any_failed {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        ComponentCommands::Export {
+            out,
+            platform,
+            backend,
+            online,
+            channel,
+            state_dir,
+            targets,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let has_explicit_versions = targets.iter().any(|t| t.contains('@'));
+            let use_online = online || platform.is_some() || has_explicit_versions;
+
+            if use_online {
+                let portal_base = portal_url();
+                let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let resolved_platform = match platform {
+                    Some(p) => p,
+                    None => current_platform()?.to_string(),
+                };
+                let resolved_backend = resolve_cli_backend(backend.as_deref());
+                let parsed: Vec<(String, Option<String>)> = if targets.is_empty() {
+                    vec![(COMPONENT_TESSERAX.to_string(), None)]
+                } else {
+                    targets
+                        .iter()
+                        .map(|t| parse_component_spec(t))
+                        .collect::<Result<Vec<_>>>()?
+                };
+                let mut specs = Vec::new();
+                for (name, requested_ver) in parsed {
+                    let ver = resolve_component_version(
+                        &client,
+                        &portal_base,
+                        &name,
+                        requested_ver.as_deref(),
+                        &channel,
+                    )
+                    .await?;
+                    specs.push((name, ver));
+                }
+                let count = export_components_from_portal(
+                    &client,
+                    &portal_base,
+                    &specs,
+                    &resolved_platform,
+                    &resolved_backend,
+                    &out,
+                    RELEASE_PUBKEY,
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                println!("Exported {count} component(s) to {}.", out.display());
+            } else {
+                let count = export_components_from_cache(&paths, &targets, &out, RELEASE_PUBKEY)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                println!("Exported {count} component(s) to {}.", out.display());
+            }
+            Ok(())
+        }
+        ComponentCommands::Import { archive, state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let imported = import_components(&archive, &paths, RELEASE_PUBKEY)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            for item in &imported {
+                println!(
+                    "Imported {} {} ({}) -> {}",
+                    item.name,
+                    item.version,
+                    item.asset_key,
+                    item.bin_path.display()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn cmd_update(
+    check: bool,
+    channel: Option<String>,
+    state_dir: Option<PathBuf>,
+) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    let origin = detect_install_origin(&paths);
+    let portal_base = portal_url();
+    let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let platform = current_platform()?;
+
+    let outcome = run_cli_update(
+        &client,
+        &portal_base,
+        &paths,
+        origin,
+        channel.as_deref(),
+        check,
+        RELEASE_PUBKEY,
+        DAEMON_VERSION,
+        platform,
+    )
+    .await?;
+
+    match outcome {
+        CliUpdateOutcome::PackageManager {
+            origin,
+            upgrade_command,
+            current_version,
+            latest_version,
+        } => {
+            if let Some(latest) = latest_version {
+                println!("kindling {current_version} is managed by {origin} (latest: {latest}).");
+            } else {
+                println!("kindling {current_version} is managed by {origin}.");
+            }
+            println!("Upgrade with:\n  {upgrade_command}");
+        }
+        CliUpdateOutcome::ExternallyManaged {
+            current_version,
+            latest_version,
+        } => {
+            if let Some(latest) = latest_version {
+                println!(
+                    "kindling {current_version} is externally managed (latest: {latest}). Update using your system package manager or installer."
+                );
+            } else {
+                println!(
+                    "kindling {current_version} is externally managed. Update using your system package manager or installer."
+                );
+            }
+        }
+        CliUpdateOutcome::UpToDate {
+            current_version,
+            latest_version,
+        } => {
+            println!(
+                "kindling {current_version} is already up to date (latest: {latest_version})."
+            );
+        }
+        CliUpdateOutcome::UpdateAvailable {
+            current_version,
+            latest_version,
+        } => {
+            println!("Update available: kindling {current_version} -> {latest_version}.");
+        }
+        CliUpdateOutcome::Updated {
+            previous_version,
+            new_version,
+        } => {
+            println!("Updated kindling {previous_version} -> {new_version}.");
+        }
+    }
+
+    Ok(())
 }

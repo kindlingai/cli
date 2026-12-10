@@ -40,6 +40,8 @@ pub struct SyncRequest {
     pub daemon_version: String,
     pub tesserax_version: String,
     pub install_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_origin: Option<String>,
     pub applied_generation: u64,
     pub hf_token_set: bool,
     pub machine: MachineInventory,

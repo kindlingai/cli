@@ -45,6 +45,86 @@ pub fn is_supported_backend(backend: &str) -> bool {
     matches!(backend, "cuda" | "rocm" | "metal" | "intel")
 }
 
+/// Lightweight native backend auto-detection that works before `tesserax` is installed.
+///
+/// - macOS arm64 -> `"metal"`
+/// - Linux:
+///   - `/dev/nvidia*` or `/usr/bin/nvidia-smi` -> `"cuda"`
+///   - `/dev/kfd` -> `"rocm"`
+///   - `/dev/dri/renderD*` with Intel PCI vendor `0x8086` -> `"intel"`
+///   - fallback -> `"host"`
+/// - Other OS/arch -> `"host"`
+pub fn detect_backend_native() -> &'static str {
+    detect_backend_from_fs(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        Path::new("/dev"),
+        Path::new("/sys/class/drm"),
+        Path::new("/usr/bin/nvidia-smi"),
+    )
+}
+
+pub fn detect_backend_from_fs(
+    os: &str,
+    arch: &str,
+    dev_dir: &Path,
+    sys_drm_dir: &Path,
+    nvidia_smi: &Path,
+) -> &'static str {
+    if os == "macos" && arch == "aarch64" {
+        return "metal";
+    }
+    if os != "linux" {
+        return "host";
+    }
+
+    if has_nvidia_device(dev_dir) || nvidia_smi.is_file() {
+        return "cuda";
+    }
+    if dev_dir.join("kfd").exists() {
+        return "rocm";
+    }
+    if has_intel_drm_render_node(dev_dir, sys_drm_dir) {
+        return "intel";
+    }
+
+    "host"
+}
+
+fn has_nvidia_device(dev_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dev_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("nvidia"))
+    })
+}
+
+fn has_intel_drm_render_node(dev_dir: &Path, sys_drm_dir: &Path) -> bool {
+    let dri_dir = dev_dir.join("dri");
+    let Ok(entries) = std::fs::read_dir(&dri_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !name.starts_with("renderD") {
+            continue;
+        }
+        let vendor_path = sys_drm_dir.join(&name).join("device").join("vendor");
+        if let Ok(vendor) = std::fs::read_to_string(&vendor_path)
+            && vendor.trim().eq_ignore_ascii_case("0x8086")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn parse_machine_json(json_str: &str, hostname: String) -> Result<MachineProbe> {
     let line = json_str
         .lines()
@@ -181,4 +261,106 @@ pub fn host_available_bytes() -> u64 {
         RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
     );
     sys.available_memory()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_root(label: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "kindling-machine-test-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detect_backend_macos_arm64_returns_metal() {
+        let root = temp_root("macos");
+        let got = detect_backend_from_fs(
+            "macos",
+            "aarch64",
+            &root.join("dev"),
+            &root.join("sys"),
+            &root.join("nvidia-smi"),
+        );
+        assert_eq!(got, "metal");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_backend_linux_probes_cuda_rocm_intel_and_host() {
+        let root = temp_root("linux");
+        let dev = root.join("dev");
+        let sys = root.join("sys");
+        let smi = root.join("nvidia-smi");
+        fs::create_dir_all(dev.join("dri")).unwrap();
+        fs::create_dir_all(&sys).unwrap();
+
+        // Empty Linux host => "host"
+        assert_eq!(
+            detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
+            "host"
+        );
+
+        // Non-Intel DRM render node => still "host"
+        fs::write(dev.join("dri/renderD128"), b"").unwrap();
+        fs::create_dir_all(sys.join("renderD128/device")).unwrap();
+        fs::write(sys.join("renderD128/device/vendor"), "0x1002\n").unwrap();
+        assert_eq!(
+            detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
+            "host"
+        );
+
+        // Intel PCI vendor 0x8086 => "intel"
+        fs::write(dev.join("dri/renderD129"), b"").unwrap();
+        fs::create_dir_all(sys.join("renderD129/device")).unwrap();
+        fs::write(sys.join("renderD129/device/vendor"), "0x8086\n").unwrap();
+        assert_eq!(
+            detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
+            "intel"
+        );
+
+        // /dev/kfd takes precedence over Intel => "rocm"
+        fs::write(dev.join("kfd"), b"").unwrap();
+        assert_eq!(
+            detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
+            "rocm"
+        );
+
+        // /usr/bin/nvidia-smi => "cuda"
+        fs::write(&smi, b"").unwrap();
+        assert_eq!(
+            detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
+            "cuda"
+        );
+        fs::remove_file(&smi).unwrap();
+
+        // /dev/nvidia0 => "cuda"
+        fs::write(dev.join("nvidia0"), b"").unwrap();
+        assert_eq!(
+            detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
+            "cuda"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_backend_native_returns_known_value() {
+        let backend = detect_backend_native();
+        assert!(matches!(
+            backend,
+            "metal" | "cuda" | "rocm" | "intel" | "host"
+        ));
+    }
 }
