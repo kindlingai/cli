@@ -420,6 +420,8 @@ pub struct LinkPrompt {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalStatus {
     pub linked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
     pub link: Option<LinkPrompt>,
     pub machine: MachineInventory,
     #[serde(skip_serializing_if = "Option::is_none")]
