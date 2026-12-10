@@ -861,14 +861,16 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
     assert_eq!(eff_hr_16, 0);
 
     // 9. default_headroom_bytes handles unified memory vs discrete GPUs cleanly.
-    // Unified memory (shares_host_memory = true): caps small GPUs/Macs to device / 2 (>= 4 GiB when >= 8 GiB).
-    assert_eq!(default_headroom_bytes(0, true), 8 * GIB);
-    assert_eq!(default_headroom_bytes(8 * GIB, true), 4 * GIB);
+    // Unified memory (shares_host_memory = true): defaults to 2 GiB (capped at device / 2 for < 4 GiB).
+    assert_eq!(default_headroom_bytes(0, true), 2 * GIB);
+    assert_eq!(default_headroom_bytes(2 * GIB, true), GIB);
+    assert_eq!(default_headroom_bytes(4 * GIB, true), 2 * GIB);
+    assert_eq!(default_headroom_bytes(8 * GIB, true), 2 * GIB);
     let m5_device = (11.8 * GIB as f64).round() as u64;
-    assert_eq!(default_headroom_bytes(m5_device, true), m5_device / 2);
-    assert_eq!(default_headroom_bytes(16 * GIB, true), 8 * GIB);
-    assert_eq!(default_headroom_bytes(25 * GIB, true), 8 * GIB);
-    assert_eq!(default_headroom_bytes(128 * GIB, true), (128 * GIB) / 10);
+    assert_eq!(default_headroom_bytes(m5_device, true), 2 * GIB);
+    assert_eq!(default_headroom_bytes(16 * GIB, true), 2 * GIB);
+    assert_eq!(default_headroom_bytes(25 * GIB, true), 2 * GIB);
+    assert_eq!(default_headroom_bytes(128 * GIB, true), 2 * GIB);
 
     // Discrete GPU (shares_host_memory = false): 0 headroom by default (dedicated VRAM).
     for gib in [0, 2, 4, 8, 16, 24, 32, 96] {
@@ -896,7 +898,7 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
         watchdog_threshold_bytes(4 * GIB, Some(&mac_m5)),
         METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES
     );
-    // - headroom 5.9 GiB (new default) -> eff_headroom = 1.7 GiB -> threshold ~0.85 GiB (< 2.6 GiB)
+    // - headroom 2 GiB (default) -> eff_headroom = 0 -> emergency floor 512 MiB (< 2.6 GiB)
     let m5_default_hr = default_headroom_bytes(mac_m5.inventory.device_memory_bytes, true);
     let m5_default_thresh = watchdog_threshold_bytes(m5_default_hr, Some(&mac_m5));
     assert!(m5_default_thresh >= METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES);
@@ -954,7 +956,7 @@ async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() 
     ));
 
     let inst = make_instance("aaaa99990010", "gemma-compact", 1, 6 * GIB, GIB, false);
-    // Test with capped default headroom (5.9 GiB): must NOT false-evict at 2.6 GiB available.
+    // Test with default headroom (2 GiB): must NOT false-evict at 2.6 GiB available.
     sup.apply_desired(DesiredState {
         settings: default_settings(default_headroom_bytes(device_mem, true)),
         keys: vec![],
@@ -1259,7 +1261,7 @@ async fn supervisor_initial_headroom_respects_discrete_vs_unified() {
         true,
         MetricsStore::new(),
     );
-    assert_eq!(unified_24g.settings().await.headroom_bytes, 8 * GIB);
+    assert_eq!(unified_24g.settings().await.headroom_bytes, 2 * GIB);
 
     let _ = fs::remove_dir_all(&state_dir);
 }
