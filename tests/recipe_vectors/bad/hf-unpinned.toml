@@ -1,0 +1,4 @@
+name = "bad-hf-unpinned"
+
+[weights]
+hf = "kindlingai/test"

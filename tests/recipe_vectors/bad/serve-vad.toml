@@ -1,0 +1,7 @@
+name = "bad-serve-vad"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+vad = "/tmp"

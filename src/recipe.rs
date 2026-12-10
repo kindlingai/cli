@@ -1,0 +1,666 @@
+use crate::proto::{DesiredInstance, InstanceKnobs};
+use std::collections::BTreeSet;
+use std::fmt;
+
+pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
+
+const ALLOWED_TOP_LEVEL: &[&str] = &[
+    "name",
+    "about",
+    "weights",
+    "serve",
+    "lower",
+    "config",
+    "default_profile",
+    "profile",
+];
+
+const ALLOWED_WEIGHTS: &[&str] = &["hf", "extra", "width"];
+
+const ALLOWED_WEIGHTS_EXTRA: &[&str] = &[
+    "draft",
+    "vision_path",
+    "codec_path",
+    "vad",
+    "diarizer",
+    "clip",
+];
+
+// Safe fields of `tessera_recipe::Profile`.
+// `names`, `module`, and `script` are strictly excluded because they accept local paths/WASM/scripts.
+const ALLOWED_PROFILE: &[&str] = &[
+    "about", "filter", "weights", "lower", "serve", "unset", "config",
+];
+
+const ALLOWED_PROFILE_FILTER: &[&str] = &[
+    "backend",
+    "arch",
+    "device",
+    "gpus",
+    "min_gpus",
+    "max_gpus",
+    "min_vram_gib",
+    "max_vram_gib",
+    "min_host_gib",
+    "integrated",
+];
+
+// Confirmed against tessera/frontend/serve/src/start.rs, task/*.rs,
+// bundle/core/src/family.rs, and engine/ir/kv/src/spec.rs.
+// - `vad` is excluded because it accepts local paths.
+// - `draft` is restricted to literal "auto".
+// - `vision_path` is restricted to literals "auto", "off", or "none".
+// - `kv_store` is restricted to literals "off" or "none".
+// - `no_host_embed` and `allow_weight_streaming` are restricted to boolean values.
+const ALLOWED_SERVE: &[&str] = &[
+    "task",
+    "served_model_name",
+    "manifest",
+    "weight_dtype",
+    "dtype",
+    "head_dtype",
+    "kv_dtype",
+    "kv_cache_tokens",
+    "kv_keep",
+    "kv_system_after",
+    "kv_store",
+    "max_model_len",
+    "slots",
+    "max_batch_rows",
+    "draft",
+    "vision_path",
+    "no_host_embed",
+    "allow_weight_streaming",
+    "mtp",
+    "spec_len",
+    "spec_adaptive",
+    "reuse_prefix",
+    "prefix_marks",
+    "guided",
+    "image_size",
+    "voc_strides",
+    "default_reasoning_effort",
+    "default_thinking_budget",
+    "sampling_defaults",
+    "shape",
+    "loop_guard",
+    "layers",
+    "require_fast_path",
+    "require_favored",
+    "moe",
+    "sums",
+    "sum_wire",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeError {
+    pub message: String,
+}
+
+impl RecipeError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for RecipeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RecipeError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedRecipe {
+    pub name: Option<String>,
+    pub served_model_name: Option<String>,
+    /// Unique `owner/name` Hugging Face repositories referenced by `[weights].{hf,extra}`
+    /// and any `[profile.<name>.weights].{hf,extra}`.
+    pub repos: Vec<String>,
+    /// Unique `(owner/name, 40-hex revision)` pairs referenced by `[weights].{hf,extra}`
+    /// and any `[profile.<name>.weights].{hf,extra}`.
+    pub pinned_repos: Vec<(String, String)>,
+}
+
+/// Checks `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$`
+/// and returns `(owner/name, revision)` on success.
+pub fn parse_pinned_hf_parts(spec: &str) -> Option<(&str, &str)> {
+    let (repo, commit) = spec.split_once('@')?;
+    if commit.len() != 40
+        || !commit
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let (owner, name) = repo.split_once('/')?;
+    if name.contains('/') {
+        return None;
+    }
+    if !is_hf_segment(owner) || !is_hf_segment(name) {
+        return None;
+    }
+    Some((repo, commit))
+}
+
+/// Checks `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$`
+/// and returns the `owner/name` prefix on success.
+pub fn parse_pinned_hf(spec: &str) -> Option<&str> {
+    parse_pinned_hf_parts(spec).map(|(repo, _)| repo)
+}
+
+fn is_hf_segment(seg: &str) -> bool {
+    let mut bytes = seg.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Checks a `[config]` direct child key: `<seg>` or `<seg>/<seg>`,
+/// where each `<seg>` matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`.
+pub fn is_valid_config_file_key(key: &str) -> bool {
+    match key.split_once('/') {
+        None => is_hf_segment(key),
+        Some((dir, file)) => !file.contains('/') && is_hf_segment(dir) && is_hf_segment(file),
+    }
+}
+
+pub fn is_valid_safe_string(s: &str) -> bool {
+    if s.contains('/') || s.contains('\\') || s.contains('\0') {
+        return false;
+    }
+    if s.starts_with('~') || s.starts_with('.') {
+        return false;
+    }
+    true
+}
+
+/// Checks `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
+pub fn is_valid_model_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 {
+        return false;
+    }
+    is_hf_segment(name)
+}
+
+/// Checks `^(ep|tp|ep\+[1-9][0-9]*|tp[1-9][0-9]*)$`.
+pub fn is_valid_moe(val: &str) -> bool {
+    if val == "ep" || val == "tp" {
+        return true;
+    }
+    let digits = if let Some(rest) = val.strip_prefix("ep+") {
+        rest
+    } else if let Some(rest) = val.strip_prefix("tp") {
+        rest
+    } else {
+        return false;
+    };
+    let mut bytes = digits.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    matches!(first, b'1'..=b'9') && bytes.all(|b| b.is_ascii_digit())
+}
+
+/// Checks `^[a-z0-9]{12}$`.
+pub fn is_valid_instance_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'))
+}
+
+fn validate_about(val: &toml::Value, ctx: &str) -> Result<(), RecipeError> {
+    let s = val
+        .as_str()
+        .ok_or_else(|| RecipeError::new(format!("{ctx} must be a string")))?;
+    if s.contains('\0') {
+        return Err(RecipeError::new(format!("{ctx} must not contain NUL")));
+    }
+    Ok(())
+}
+
+fn validate_weights_table(
+    weights: &toml::Table,
+    ctx: &str,
+    require_hf: bool,
+    repos: &mut BTreeSet<String>,
+    pinned_repos: &mut BTreeSet<(String, String)>,
+) -> Result<(), RecipeError> {
+    for key in weights.keys() {
+        if !ALLOWED_WEIGHTS.contains(&key.as_str()) {
+            return Err(RecipeError::new(format!("disallowed key `{ctx}.{key}`")));
+        }
+    }
+
+    match weights.get("hf") {
+        Some(hf_val) => {
+            let hf = hf_val
+                .as_str()
+                .ok_or_else(|| RecipeError::new(format!("`{ctx}.hf` must be a string")))?;
+            let (repo, rev) = parse_pinned_hf_parts(hf).ok_or_else(|| {
+                RecipeError::new(format!(
+                    "`{ctx}.hf` must match `owner/name@<40-hex-commit>`"
+                ))
+            })?;
+            repos.insert(repo.to_string());
+            pinned_repos.insert((repo.to_string(), rev.to_string()));
+        }
+        None if require_hf => {
+            return Err(RecipeError::new(format!(
+                "missing required string `{ctx}.hf`"
+            )));
+        }
+        None => {}
+    }
+
+    if let Some(extra_val) = weights.get("extra") {
+        let extra = extra_val
+            .as_table()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}.extra` must be a table")))?;
+        for (k, v) in extra {
+            if !ALLOWED_WEIGHTS_EXTRA.contains(&k.as_str()) {
+                return Err(RecipeError::new(format!(
+                    "disallowed key `{ctx}.extra.{k}`"
+                )));
+            }
+            let spec = v
+                .as_str()
+                .ok_or_else(|| RecipeError::new(format!("`{ctx}.extra.{k}` must be a string")))?;
+            let (repo, rev) = parse_pinned_hf_parts(spec).ok_or_else(|| {
+                RecipeError::new(format!(
+                    "`{ctx}.extra.{k}` must match `owner/name@<40-hex-commit>`"
+                ))
+            })?;
+            repos.insert(repo.to_string());
+            pinned_repos.insert((repo.to_string(), rev.to_string()));
+        }
+    }
+
+    for (wk, wv) in weights {
+        if wk == "hf" || wk == "extra" {
+            continue;
+        }
+        check_strings_recursive(wv, &format!("{ctx}.{wk}"))?;
+    }
+
+    Ok(())
+}
+
+fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>, RecipeError> {
+    let mut served_model_name = None;
+    for (k, v) in serve {
+        if !ALLOWED_SERVE.contains(&k.as_str()) {
+            return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
+        }
+        match k.as_str() {
+            "draft" => match v.as_str() {
+                Some("auto") => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.draft` may only be the literal string \"auto\""
+                    )));
+                }
+            },
+            "vision_path" => match v.as_str() {
+                Some("auto" | "off" | "none") => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.vision_path` may only be \"auto\", \"off\", or \"none\""
+                    )));
+                }
+            },
+            "kv_store" => match v.as_str() {
+                Some("off" | "none") => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.kv_store` may only be \"off\" or \"none\""
+                    )));
+                }
+            },
+            "no_host_embed" | "allow_weight_streaming" => {
+                if !v.is_bool() {
+                    return Err(RecipeError::new(format!("`{ctx}.{k}` must be a boolean")));
+                }
+            }
+            "moe" => match v.as_str() {
+                Some(s) if is_valid_moe(s) => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.moe` must match `^(ep|tp|ep\\+[1-9][0-9]*|tp[1-9][0-9]*)$`"
+                    )));
+                }
+            },
+            "sums" => match v.as_str() {
+                Some("auto" | "host" | "grid" | "arx" | "p2p" | "whole") => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.sums` may only be \"auto\", \"host\", \"grid\", \"arx\", \"p2p\", or \"whole\""
+                    )));
+                }
+            },
+            "sum_wire" => match v.as_str() {
+                Some("f32" | "bf16" | "f16" | "fp8") => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.sum_wire` may only be \"f32\", \"bf16\", \"f16\", or \"fp8\""
+                    )));
+                }
+            },
+            "served_model_name" => {
+                let s = v.as_str().ok_or_else(|| {
+                    RecipeError::new(format!("`{ctx}.served_model_name` must be a string"))
+                })?;
+                served_model_name = Some(s.to_string());
+            }
+            _ => {}
+        }
+        check_strings_recursive(v, &format!("{ctx}.{k}"))?;
+    }
+    Ok(served_model_name)
+}
+
+fn validate_config_table(config: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
+    for (k, v) in config {
+        if !is_valid_config_file_key(k) {
+            return Err(RecipeError::new(format!(
+                "config key `{k}` at `{ctx}` must be a 1- or 2-segment safe identifier"
+            )));
+        }
+        check_strings_recursive(v, &format!("{ctx}.{k}"))?;
+    }
+    Ok(())
+}
+
+fn validate_profile_filter(filter: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
+    for (k, v) in filter {
+        if !ALLOWED_PROFILE_FILTER.contains(&k.as_str()) {
+            return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
+        }
+        check_strings_recursive(v, &format!("{ctx}.{k}"))?;
+    }
+    Ok(())
+}
+
+fn validate_profiles_table(
+    profiles: &toml::Table,
+    default_profile: Option<&str>,
+    repos: &mut BTreeSet<String>,
+    pinned_repos: &mut BTreeSet<(String, String)>,
+) -> Result<Option<String>, RecipeError> {
+    let mut default_served_model_name = None;
+    for (profile_name, profile_val) in profiles {
+        if !is_hf_segment(profile_name) {
+            return Err(RecipeError::new(format!(
+                "invalid profile name `{profile_name}`"
+            )));
+        }
+        let ctx = format!("[profile.{profile_name}]");
+        let prof = profile_val
+            .as_table()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}` must be a table")))?;
+        for (pk, pv) in prof {
+            if !ALLOWED_PROFILE.contains(&pk.as_str()) {
+                return Err(RecipeError::new(format!("disallowed key `{ctx}.{pk}`")));
+            }
+            match pk.as_str() {
+                "about" => validate_about(pv, &format!("`{ctx}.about`"))?,
+                "filter" => {
+                    let filter = pv.as_table().ok_or_else(|| {
+                        RecipeError::new(format!("`{ctx}.filter` must be a table"))
+                    })?;
+                    validate_profile_filter(filter, &format!("[profile.{profile_name}.filter]"))?;
+                }
+                "weights" => {
+                    let weights = pv.as_table().ok_or_else(|| {
+                        RecipeError::new(format!("`{ctx}.weights` must be a table"))
+                    })?;
+                    validate_weights_table(
+                        weights,
+                        &format!("[profile.{profile_name}.weights]"),
+                        false,
+                        repos,
+                        pinned_repos,
+                    )?;
+                }
+                "lower" => {
+                    if !pv.is_table() {
+                        return Err(RecipeError::new(format!("`{ctx}.lower` must be a table")));
+                    }
+                    check_strings_recursive(pv, &format!("profile.{profile_name}.lower"))?;
+                }
+                "serve" => {
+                    let serve = pv.as_table().ok_or_else(|| {
+                        RecipeError::new(format!("`{ctx}.serve` must be a table"))
+                    })?;
+                    let name =
+                        validate_serve_table(serve, &format!("[profile.{profile_name}.serve]"))?;
+                    if default_profile == Some(profile_name.as_str()) && name.is_some() {
+                        default_served_model_name = name;
+                    }
+                }
+                "unset" => {
+                    let items = pv.as_array().ok_or_else(|| {
+                        RecipeError::new(format!("`{ctx}.unset` must be an array"))
+                    })?;
+                    for (idx, item) in items.iter().enumerate() {
+                        let s = item.as_str().ok_or_else(|| {
+                            RecipeError::new(format!("`{ctx}.unset[{idx}]` must be a string"))
+                        })?;
+                        if !is_valid_safe_string(s) {
+                            return Err(RecipeError::new(format!(
+                                "`{ctx}.unset[{idx}]` contains forbidden characters"
+                            )));
+                        }
+                        let normalized = s.replace('-', "_");
+                        if !ALLOWED_SERVE.contains(&normalized.as_str()) {
+                            return Err(RecipeError::new(format!(
+                                "disallowed serve key `{s}` in `{ctx}.unset[{idx}]`"
+                            )));
+                        }
+                    }
+                }
+                "config" => {
+                    let config = pv.as_table().ok_or_else(|| {
+                        RecipeError::new(format!("`{ctx}.config` must be a table"))
+                    })?;
+                    validate_config_table(config, &format!("[profile.{profile_name}.config]"))?;
+                }
+                _ => unreachable!("checked against ALLOWED_PROFILE"),
+            }
+        }
+    }
+    Ok(default_served_model_name)
+}
+
+pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> {
+    if toml_text.len() > MAX_RECIPE_BYTES {
+        return Err(RecipeError::new(format!(
+            "recipe exceeds maximum size of {} bytes (got {} bytes)",
+            MAX_RECIPE_BYTES,
+            toml_text.len()
+        )));
+    }
+
+    let table: toml::Table =
+        toml::from_str(toml_text).map_err(|e| RecipeError::new(format!("invalid TOML: {e}")))?;
+
+    for key in table.keys() {
+        if !ALLOWED_TOP_LEVEL.contains(&key.as_str()) {
+            return Err(RecipeError::new(format!(
+                "disallowed top-level key `{key}`"
+            )));
+        }
+    }
+
+    let name = match table.get("name") {
+        Some(v @ toml::Value::String(s)) => {
+            check_strings_recursive(v, "name")?;
+            Some(s.clone())
+        }
+        Some(_) => {
+            return Err(RecipeError::new("top-level `name` must be a string"));
+        }
+        None => None,
+    };
+
+    if let Some(about) = table.get("about") {
+        validate_about(about, "top-level `about`")?;
+    }
+
+    let default_profile = match table.get("default_profile") {
+        Some(toml::Value::String(s)) => {
+            if !is_hf_segment(s) {
+                return Err(RecipeError::new(format!("invalid `default_profile` `{s}`")));
+            }
+            Some(s.as_str())
+        }
+        Some(_) => {
+            return Err(RecipeError::new(
+                "top-level `default_profile` must be a string",
+            ));
+        }
+        None => None,
+    };
+
+    let weights = table
+        .get("weights")
+        .and_then(|v| v.as_table())
+        .ok_or_else(|| RecipeError::new("missing required `[weights]` table"))?;
+
+    let mut repos = BTreeSet::new();
+    let mut pinned_repos = BTreeSet::new();
+    validate_weights_table(weights, "[weights]", true, &mut repos, &mut pinned_repos)?;
+
+    let mut served_model_name = None;
+    if let Some(serve_val) = table.get("serve") {
+        let serve = serve_val
+            .as_table()
+            .ok_or_else(|| RecipeError::new("`[serve]` must be a table"))?;
+        served_model_name = validate_serve_table(serve, "[serve]")?;
+    }
+
+    if let Some(lower) = table.get("lower") {
+        if !lower.is_table() {
+            return Err(RecipeError::new("`[lower]` must be a table"));
+        }
+        check_strings_recursive(lower, "lower")?;
+    }
+
+    if let Some(config_val) = table.get("config") {
+        let config = config_val
+            .as_table()
+            .ok_or_else(|| RecipeError::new("`[config]` must be a table"))?;
+        validate_config_table(config, "[config]")?;
+    }
+
+    if let Some(profiles_val) = table.get("profile") {
+        let profiles = profiles_val
+            .as_table()
+            .ok_or_else(|| RecipeError::new("`[profile]` must be a table"))?;
+        if let Some(dp) = default_profile
+            && !profiles.contains_key(dp)
+        {
+            return Err(RecipeError::new(format!(
+                "`default_profile` `{dp}` does not match any defined `[profile.<name>]`"
+            )));
+        }
+        if let Some(profile_served) =
+            validate_profiles_table(profiles, default_profile, &mut repos, &mut pinned_repos)?
+        {
+            served_model_name = Some(profile_served);
+        }
+    } else if let Some(dp) = default_profile {
+        return Err(RecipeError::new(format!(
+            "`default_profile` `{dp}` requires a `[profile.{dp}]` table"
+        )));
+    }
+
+    Ok(ValidatedRecipe {
+        name,
+        served_model_name,
+        repos: repos.into_iter().collect(),
+        pinned_repos: pinned_repos.into_iter().collect(),
+    })
+}
+
+fn check_strings_recursive(val: &toml::Value, path: &str) -> Result<(), RecipeError> {
+    match val {
+        toml::Value::String(s) => {
+            if !is_valid_safe_string(s) {
+                return Err(RecipeError::new(format!(
+                    "string at `{path}` contains forbidden character (`/`, `\\`, NUL) or leading `.`/`~`"
+                )));
+            }
+            Ok(())
+        }
+        toml::Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                check_strings_recursive(item, &format!("{path}[{idx}]"))?;
+            }
+            Ok(())
+        }
+        toml::Value::Table(map) => {
+            for (k, v) in map {
+                if !is_valid_safe_string(k) {
+                    return Err(RecipeError::new(format!(
+                        "table key `{k}` at `{path}` contains forbidden character or leading `.`/`~`"
+                    )));
+                }
+                check_strings_recursive(v, &format!("{path}.{k}"))?;
+            }
+            Ok(())
+        }
+        toml::Value::Integer(_)
+        | toml::Value::Float(_)
+        | toml::Value::Boolean(_)
+        | toml::Value::Datetime(_) => Ok(()),
+    }
+}
+
+pub fn validate_knobs(knobs: &InstanceKnobs) -> Result<(), RecipeError> {
+    if let Some(v) = knobs.max_model_len
+        && v == 0
+    {
+        return Err(RecipeError::new(
+            "`max_model_len` must be a positive integer",
+        ));
+    }
+    if let Some(v) = knobs.slots
+        && v == 0
+    {
+        return Err(RecipeError::new("`slots` must be a positive integer"));
+    }
+    if let Some(v) = knobs.kv_cache_tokens
+        && v == 0
+    {
+        return Err(RecipeError::new(
+            "`kv_cache_tokens` must be a positive integer",
+        ));
+    }
+    if let Some(ref name) = knobs.served_model_name
+        && !is_valid_model_name(name)
+    {
+        return Err(RecipeError::new(
+            "`served_model_name` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`",
+        ));
+    }
+    Ok(())
+}
+
+pub fn effective_model_name(instance: &DesiredInstance, validated: &ValidatedRecipe) -> String {
+    if let Some(ref name) = instance.knobs.served_model_name {
+        return name.clone();
+    }
+    if let Some(ref name) = validated.served_model_name {
+        return name.clone();
+    }
+    if let Some(ref name) = validated.name {
+        return name.clone();
+    }
+    instance.catalog_id.clone()
+}

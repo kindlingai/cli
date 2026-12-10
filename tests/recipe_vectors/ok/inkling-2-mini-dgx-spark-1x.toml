@@ -1,0 +1,20 @@
+# Inkling-2-Mini EXLR8 bit225 (MXFP8, BF16 compute) with FP8 KV and adaptive DFlash for 1x DGX Spark.
+name = "inkling-2-mini-gb10x1"
+about = "Inkling-2-Mini EXLR8 bit225 (MXFP8, BF16 compute) for 1x DGX Spark with FP8 KV and adaptive DFlash, 5 slots at 1M"
+
+[weights]
+hf = "kindlingai/inkling-2-mini-exlr8-bit225@13a7cf934dfa21be1c3bc897c76a3bc967bee98f"
+
+[serve]
+task = "generate"
+served_model_name = "inkling-2-mini"
+manifest = "bit225"
+weight_dtype = "mxfp8"
+dtype = ":operand=bf16"
+kv_dtype = "fp8"
+draft = "auto"
+spec_adaptive = true
+max_model_len = 1048576
+slots = 5
+max_batch_rows = 2048
+reuse_prefix = true

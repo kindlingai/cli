@@ -1,0 +1,77 @@
+# Qwen4-35B-A3B EXLR8 k4 (Q4_0 head, 1M BF16 KV, Metal 4, 8 slots, prefix reuse, model sampling defaults, Vision) for 64-256 GB Apple Silicon Macs.
+# Auto-selects Full 40.96 GB BF16 PLE (@161790ba) on >=96 GB Macs (min_host_gib = 88.0),
+# and Small 10.56 GB nf4_row PLE (@1466d791) on 64 GB Macs so unified RAM avoids NVMe PLE thrashing.
+name = "qwen4-35b-a3b-exlr8-metal-k4"
+about = "Qwen4-35B-A3B EXLR8 k4 (Q4_0 head, 1M BF16 KV, Metal 4 tensor ops, 8 slots, prefix reuse, Vision) for 64-256 GB Apple Silicon Macs with auto host-RAM PLE selection"
+default_profile = "small"
+
+[weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@1466d79114ed2ba5f14226b1fa79220a3531eaf7"
+
+[lower]
+compute = "bf16"
+barred = ["lanes_bf16"]
+# Chip-scoped M5 Ultra (applegpu_g17d, 80-core) Metal tuning; non-M5 Macs keep portable defaults.
+shape = [
+  ["lanes_metal:wide_single,rows=1,chip=applegpu_g17d", 1],
+  ["lanes_metal:wide_simds,rows=1,chip=applegpu_g17d", 4],
+  ["picked_trellis_metal:group_min_rows,chip=applegpu_g17d", 128],
+  ["picked_trellis_metal:dec_splits,rows=1,chip=applegpu_g17d", 8],
+  ["picked_trellis_metal:dec_splits,rows=2..16,chip=applegpu_g17d", 2],
+  ["metal_replay:first_chunk,chip=applegpu_g17d", 16],
+  ["metal_replay:next_chunk,chip=applegpu_g17d", 128],
+]
+
+[serve]
+task = "generate"
+served_model_name = "qwen4-35b-a3b"
+manifest = "k4"
+head_dtype = "q4_0"
+kv_dtype = "bf16"
+max_model_len = 1048576
+kv_cache_tokens = 1048576
+slots = 8
+max_batch_rows = 2048
+no_host_embed = true
+reuse_prefix = true
+sampling_defaults = "model"
+
+# Qwen4 thinking-mode values from the pinned checkpoint generation_config.json; min_p 0.0 (no floor).
+[config."generation_config.json"]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+
+[profile.full]
+about = "Full 40.96 GB BF16 PLE (@161790ba) auto-selected on >=96 GB Macs (1M BF16 KV, 8 slots)"
+filter = { min_host_gib = 88.0 }
+
+[profile.full.weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@161790ba2d977a2e954fbef3b63a50f693418761"
+
+[profile.small]
+about = "Small 10.56 GB nf4_row PLE (@1466d791) default for 64 GB Macs or explicit --profile small (1M BF16 KV, 8 slots)"
+
+[profile.small.weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@1466d79114ed2ba5f14226b1fa79220a3531eaf7"
+
+[profile.mtp]
+about = "Native MTP-3 adaptive speculative decoding with Full 40.96 GB BF16 PLE (1M BF16 KV, 8 slots, 55.01 GB; add --kv-dtype fp8 on 64 GB Macs)"
+
+[profile.mtp.weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@161790ba2d977a2e954fbef3b63a50f693418761"
+
+[profile.mtp.serve]
+mtp = 3
+spec_adaptive = true
+
+[profile.mtp-small]
+about = "Native MTP-3 adaptive speculative decoding with Small 10.56 GB nf4_row PLE (1M BF16 KV, 8 slots; add --kv-dtype fp8 on 64 GB Macs)"
+
+[profile.mtp-small.weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@1466d79114ed2ba5f14226b1fa79220a3531eaf7"
+
+[profile.mtp-small.serve]
+mtp = 3
+spec_adaptive = true

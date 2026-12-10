@@ -1,0 +1,27 @@
+# thinkingmachines/Inkling-2-Mini as EXLR8 bit225 trellis codes with bundled melded DFlash2,
+# tuned for stock 24 GB Apple Silicon Macs.
+name = "inkling-2-mini"
+about = "Inkling-2-Mini 26.4B-A3.4B in EXLR8 bit225: multimodal vision, 262K FP8 KV, 4 slots, and melded DFlash2 on 24 GB Macs"
+
+[weights]
+hf = "kindlingai/inkling-2-mini-exlr8-bit225@13a7cf934dfa21be1c3bc897c76a3bc967bee98f"
+
+[serve]
+# 2.25 avg bpw mixed K2/K3 trellis MoE (KL 0.036584 vs BF16), Q4_0 unembed head,
+# FP8 paged KV (262K pool across 4 slots), bundled ViT vision tower, and 279 MB melded DFlash2.
+manifest = "bit225"
+draft = "auto"
+head_dtype = "q4_0"
+kv_dtype = "fp8"
+max_model_len = 262144
+kv_cache_tokens = 262144
+slots = 4
+max_batch_rows = 512
+reuse_prefix = true
+spec_adaptive = true
+
+[lower]
+shape = [
+  ["lanes_metal:mrow_simds", 2],
+  ["lanes_metal:wide_simds", 4],
+]

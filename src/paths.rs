@@ -1,0 +1,409 @@
+use anyhow::{Context, Result};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallMode {
+    System,
+    User,
+}
+
+impl InstallMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    root: PathBuf,
+    install_mode: InstallMode,
+}
+
+impl Paths {
+    pub fn resolve(override_dir: Option<PathBuf>) -> Result<Self> {
+        let install_mode = detect_install_mode();
+        let root = match override_dir {
+            Some(dir) => dir,
+            None => default_state_dir(install_mode)?,
+        };
+        Ok(Self { root, install_mode })
+    }
+
+    /// Resolves state dir for CLI commands that inspect a running or installed daemon
+    /// (`status`, `login`, `logs`): respects explicit `--state-dir`, otherwise checks the
+    /// user state dir (`port`, `daemon.log`, or non-empty `instances/`) first and falls
+    /// back to the system state dir when `<system>/port` or `<system>/daemon.log` exists.
+    pub fn resolve_cli_state_dir(explicit: Option<PathBuf>) -> Result<Self> {
+        let detected_mode = detect_install_mode();
+        if let Some(dir) = explicit {
+            return Ok(Self {
+                root: dir,
+                install_mode: detected_mode,
+            });
+        }
+        let system_dir = default_state_dir(InstallMode::System)?;
+        if detected_mode == InstallMode::System {
+            return Ok(Self {
+                root: system_dir,
+                install_mode: InstallMode::System,
+            });
+        }
+        let user_dir = default_state_dir(InstallMode::User)?;
+        Ok(resolve_client_paths(
+            None,
+            user_dir,
+            system_dir,
+            detected_mode,
+        ))
+    }
+
+    pub fn with_root(root: PathBuf, install_mode: InstallMode) -> Self {
+        Self { root, install_mode }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn install_mode(&self) -> InstallMode {
+        self.install_mode
+    }
+
+    pub fn token_file(&self) -> PathBuf {
+        self.root.join("token")
+    }
+
+    pub fn hf_token_file(&self) -> PathBuf {
+        self.root.join("hf_token")
+    }
+
+    pub fn desired_file(&self) -> PathBuf {
+        self.root.join("desired.json")
+    }
+
+    pub fn halted_file(&self) -> PathBuf {
+        self.root.join("halted.json")
+    }
+
+    pub fn port_file(&self) -> PathBuf {
+        self.root.join("port")
+    }
+
+    pub fn daemon_log_file(&self) -> PathBuf {
+        self.root.join("daemon.log")
+    }
+
+    pub fn hf_dir(&self) -> PathBuf {
+        self.root.join("hf")
+    }
+
+    pub fn recipes_dir(&self) -> PathBuf {
+        self.root.join("recipes")
+    }
+
+    pub fn recipes_hf_dir(&self) -> PathBuf {
+        self.recipes_dir().join("hf")
+    }
+
+    pub fn recipes_hf_headers_dir(&self) -> PathBuf {
+        self.recipes_dir().join("hf-headers")
+    }
+
+    pub fn instances_dir(&self) -> PathBuf {
+        self.root.join("instances")
+    }
+
+    pub fn instance_dir(&self, instance_id: &str) -> PathBuf {
+        self.instances_dir().join(instance_id)
+    }
+
+    pub fn instance_recipe_file(&self, instance_id: &str) -> PathBuf {
+        self.instance_dir(instance_id).join("recipe.toml")
+    }
+
+    pub fn instance_port_file(&self, instance_id: &str) -> PathBuf {
+        self.instance_dir(instance_id).join("port")
+    }
+
+    pub fn instance_log_file(&self, instance_id: &str) -> PathBuf {
+        self.instance_dir(instance_id).join("log")
+    }
+
+    pub fn current_dir(&self) -> PathBuf {
+        self.root.join("current")
+    }
+
+    pub fn tesserax_bin(&self) -> PathBuf {
+        self.current_dir().join("tesserax")
+    }
+
+    pub fn versions_dir(&self) -> PathBuf {
+        self.root.join("versions")
+    }
+
+    pub fn components_dir(&self) -> PathBuf {
+        self.root.join("components")
+    }
+
+    pub fn component_dir(&self, name: &str) -> PathBuf {
+        self.components_dir().join(name)
+    }
+
+    pub fn component_version_dir(&self, name: &str, version: &str) -> PathBuf {
+        self.component_dir(name).join(version)
+    }
+
+    pub fn donate_dir(&self) -> PathBuf {
+        self.root.join("donate")
+    }
+
+    pub fn loader_dir(&self) -> PathBuf {
+        self.root.join("loader")
+    }
+
+    pub fn ensure_layout(&self) -> Result<()> {
+        fs::create_dir_all(&self.root)
+            .with_context(|| format!("failed to create state dir {}", self.root.display()))?;
+        fs::create_dir_all(self.instances_dir())?;
+        fs::create_dir_all(self.hf_dir())?;
+        fs::create_dir_all(self.recipes_dir())?;
+        Ok(())
+    }
+}
+
+pub fn detect_install_mode() -> InstallMode {
+    let euid = nix::unistd::geteuid();
+    if let Ok(Some(user)) = nix::unistd::User::from_uid(euid) {
+        #[cfg(target_os = "linux")]
+        if user.name == "kindling" {
+            return InstallMode::System;
+        }
+        #[cfg(target_os = "macos")]
+        if user.name == "_kindling" {
+            return InstallMode::System;
+        }
+    }
+    InstallMode::User
+}
+
+pub fn system_user_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "_kindling"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "kindling"
+    }
+}
+
+pub fn default_state_dir(mode: InstallMode) -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        match mode {
+            InstallMode::System => Ok(PathBuf::from("/Library/Application Support/Kindling")),
+            InstallMode::User => {
+                let home = std::env::var_os("HOME")
+                    .context("HOME is not set; pass --state-dir explicitly")?;
+                Ok(PathBuf::from(home).join("Library/Application Support/Kindling"))
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match mode {
+            InstallMode::System => Ok(PathBuf::from("/var/lib/kindling")),
+            InstallMode::User => {
+                if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+                    && !xdg.is_empty()
+                {
+                    return Ok(PathBuf::from(xdg).join("kindling"));
+                }
+                let home = std::env::var_os("HOME")
+                    .context("HOME is not set; pass --state-dir explicitly")?;
+                Ok(PathBuf::from(home).join(".local/share/kindling"))
+            }
+        }
+    }
+}
+
+/// Atomically writes `data` to `path` via a sibling `.part` file and rename.
+pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("invalid target path")?;
+    let part_path = path.with_file_name(format!(".{file_name}.{}.part", std::process::id()));
+
+    let mode = if secret { 0o600 } else { 0o644 };
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(mode)
+        .open(&part_path)
+        .with_context(|| format!("failed to open {}", part_path.display()))?;
+    file.write_all(data)
+        .with_context(|| format!("failed to write {}", part_path.display()))?;
+    file.sync_all()
+        .with_context(|| format!("failed to sync {}", part_path.display()))?;
+    drop(file);
+
+    fs::rename(&part_path, path).with_context(|| {
+        format!(
+            "failed to rename {} to {}",
+            part_path.display(),
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn has_user_cli_state(dir: &Path) -> bool {
+    if dir.join("port").is_file() || dir.join("daemon.log").is_file() {
+        return true;
+    }
+    fs::read_dir(dir.join("instances"))
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some()
+}
+
+fn has_system_cli_state(dir: &Path) -> bool {
+    dir.join("port").is_file() || dir.join("daemon.log").is_file()
+}
+
+pub fn resolve_client_paths(
+    override_dir: Option<PathBuf>,
+    user_dir: PathBuf,
+    system_dir: PathBuf,
+    detected_mode: InstallMode,
+) -> Paths {
+    if let Some(dir) = override_dir {
+        return Paths::with_root(dir, detected_mode);
+    }
+    if detected_mode == InstallMode::System {
+        return Paths::with_root(system_dir, InstallMode::System);
+    }
+    if has_user_cli_state(&user_dir) {
+        return Paths::with_root(user_dir, InstallMode::User);
+    }
+    if has_system_cli_state(&system_dir) {
+        return Paths::with_root(system_dir, InstallMode::System);
+    }
+    Paths::with_root(user_dir, InstallMode::User)
+}
+
+pub fn read_trimmed_secret(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "kindling-paths-test-{name}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn client_paths_falls_back_to_system_when_user_port_missing() {
+        let base = temp_dir("fallback");
+        let user_dir = base.join("user");
+        let system_dir = base.join("system");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::create_dir_all(&system_dir).unwrap();
+        fs::write(system_dir.join("port"), "8080\n").unwrap();
+
+        let resolved = resolve_client_paths(
+            None,
+            user_dir.clone(),
+            system_dir.clone(),
+            InstallMode::User,
+        );
+        assert_eq!(resolved.root(), system_dir.as_path());
+        assert_eq!(resolved.install_mode(), InstallMode::System);
+
+        // Once user port file exists, user state dir takes precedence.
+        fs::write(user_dir.join("port"), "8081\n").unwrap();
+        let resolved_user = resolve_client_paths(
+            None,
+            user_dir.clone(),
+            system_dir.clone(),
+            InstallMode::User,
+        );
+        assert_eq!(resolved_user.root(), user_dir.as_path());
+        assert_eq!(resolved_user.install_mode(), InstallMode::User);
+
+        // Explicit --state-dir always overrides both user and system dirs.
+        let custom_dir = base.join("custom");
+        let resolved_override = resolve_client_paths(
+            Some(custom_dir.clone()),
+            user_dir,
+            system_dir,
+            InstallMode::User,
+        );
+        assert_eq!(resolved_override.root(), custom_dir.as_path());
+        assert_eq!(resolved_override.install_mode(), InstallMode::User);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn client_paths_falls_back_on_system_daemon_log_when_port_absent() {
+        let base = temp_dir("daemon-log-fallback");
+        let user_dir = base.join("user");
+        let system_dir = base.join("system");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::create_dir_all(&system_dir).unwrap();
+        fs::write(system_dir.join("daemon.log"), "started\n").unwrap();
+
+        let resolved = resolve_client_paths(None, user_dir, system_dir.clone(), InstallMode::User);
+        assert_eq!(resolved.root(), system_dir.as_path());
+        assert_eq!(resolved.install_mode(), InstallMode::System);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn client_paths_stays_user_when_neither_port_exists() {
+        let base = temp_dir("neither");
+        let user_dir = base.join("user");
+        let system_dir = base.join("system");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::create_dir_all(&system_dir).unwrap();
+
+        let resolved = resolve_client_paths(None, user_dir.clone(), system_dir, InstallMode::User);
+        assert_eq!(resolved.root(), user_dir.as_path());
+        assert_eq!(resolved.install_mode(), InstallMode::User);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

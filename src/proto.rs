@@ -1,0 +1,457 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceCodeRequest {
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub daemon_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceCodeResponse {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceTokenRequest {
+    pub device_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceTokenResponse {
+    pub machine_id: String,
+    pub machine_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncRequest {
+    pub daemon_version: String,
+    pub tesserax_version: String,
+    pub install_mode: String,
+    pub applied_generation: u64,
+    pub hf_token_set: bool,
+    pub machine: MachineInventory,
+    pub live: LiveTelemetry,
+    pub instances: Vec<InstanceStatus>,
+    pub buckets: Vec<UsageBucket>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<NetInventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<LinkReport>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donate: Option<DonateStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<LoaderStatus>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DonateState {
+    Off,
+    Waiting,
+    Encoding,
+    Resting,
+    Paused,
+    Unsupported,
+    NoGpuProbe,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DonateStatus {
+    pub state: DonateState,
+    pub active_s_total: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoaderState {
+    Off,
+    Starting,
+    Running,
+    Unsupported,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoaderStatus {
+    pub state: LoaderState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetInventory {
+    pub interfaces: Vec<NetInterface>,
+    pub memlock_unlimited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetInterface {
+    pub name: String,
+    pub addrs: Vec<String>,
+    pub default_route: bool,
+    pub rdma: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkReport {
+    pub machine_id: String,
+    pub local_addr: String,
+    pub peer_addr: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachineInventory {
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub device: String,
+    pub backend: String,
+    pub device_arch: String,
+    pub driver: String,
+    pub shares_host_memory: bool,
+    pub device_memory_bytes: u64,
+    pub host_memory_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LiveTelemetry {
+    pub host_available_bytes: u64,
+    pub device_free_bytes: Option<u64>,
+    pub disk_free_bytes: u64,
+    pub weights: BTreeMap<String, u64>,
+    pub proxy_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceState {
+    Pending,
+    Fetching,
+    Armed,
+    Loading,
+    Running,
+    Stopped,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceReason {
+    User,
+    LowMemory,
+    NoFit,
+    BudgetExceeded,
+    DiskFull,
+    InvalidRecipe,
+    UnsupportedTesserax,
+    HfTokenMissing,
+    Crashed,
+    PlanLimit,
+    NameConflict,
+    MissedLaunch,
+    RankExit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FetchProgress {
+    pub done: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceStatus {
+    pub instance_id: String,
+    pub start_seq: u64,
+    pub state: InstanceState,
+    pub reason: Option<InstanceReason>,
+    pub progress: Option<FetchProgress>,
+    pub resident_bytes: u64,
+    pub load_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageBucket {
+    pub instance_id: String,
+    pub start: u64,
+    pub prompt_tokens: u64,
+    pub generation_tokens: u64,
+    pub busy_ms: u64,
+    pub routes: Vec<RouteBucket>,
+    pub by_key: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteBucket {
+    pub route: String,
+    pub r2xx: u64,
+    pub r4xx: u64,
+    pub r5xx: u64,
+    pub duration_hist: [u64; 13],
+    pub ttfb_hist: [u64; 13],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncResponse {
+    pub generation: u64,
+    pub interval_s: u64,
+    pub update: Option<UpdateSpec>,
+    pub desired: Option<DesiredState>,
+    #[serde(default)]
+    pub server_time: Option<u64>,
+    #[serde(default)]
+    pub ws: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateSpec {
+    pub version: String,
+    pub now: bool,
+    #[serde(default)]
+    pub channel: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DesiredState {
+    pub settings: DesiredSettings,
+    #[serde(default)]
+    pub keys: Vec<ApiKeyEntry>,
+    #[serde(default)]
+    pub instances: Vec<DesiredInstance>,
+    #[serde(default)]
+    pub remove_weights: Vec<String>,
+    #[serde(default)]
+    pub local_network: Option<LocalNetworkSpec>,
+    #[serde(default)]
+    pub router: Option<RouterSpec>,
+    #[serde(default)]
+    pub donate: Option<DesiredDonate>,
+    #[serde(default)]
+    pub model_loader: Option<DesiredModelLoader>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DonateHours {
+    pub start_min: u16,
+    pub end_min: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredDonate {
+    pub encoder_version: String,
+    pub pct: u8,
+    #[serde(default)]
+    pub hours: Option<DonateHours>,
+    pub cache_gb: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredModelLoader {
+    pub version: String,
+    pub listen: String,
+    #[serde(default)]
+    pub peers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalNetworkSpec {
+    pub self_id: String,
+    pub link_key: String,
+    pub probe_port: u16,
+    #[serde(default)]
+    pub peers: Vec<LocalNetworkPeer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalNetworkPeer {
+    pub machine_id: String,
+    #[serde(default)]
+    pub addrs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClusterSpec {
+    pub run_id: String,
+    pub rank: u32,
+    #[serde(default)]
+    pub peers: Vec<String>,
+    #[serde(default)]
+    pub verbs: Vec<String>,
+    #[serde(default)]
+    pub launch_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RouterSpec {
+    pub key: String,
+    #[serde(default)]
+    pub routes: Vec<RouterRoute>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RouterRoute {
+    pub model: String,
+    pub workload: String,
+    #[serde(default)]
+    pub realtime: bool,
+    pub addr: String,
+    pub machine_id: String,
+}
+
+pub const GIB: u64 = 1u64 << 30;
+pub const MIN_HEADROOM_BYTES: u64 = 4 * GIB;
+pub const DEFAULT_HEADROOM_BYTES: u64 = 8 * GIB;
+
+/// Default headroom for a machine with `device_memory_bytes` of GPU/unified working set:
+/// - Discrete GPU (`!shares_host_memory`): `0` (dedicated VRAM does not share host OS memory).
+/// - Unified memory (`shares_host_memory`): `min(max(8 GiB, device / 10), device / 2)`,
+///   clamped to `>= 4 GiB` when `device >= 8 GiB` (falls back to `8 GiB` when unknown).
+pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool) -> u64 {
+    if !shares_host_memory {
+        return 0;
+    }
+    if device_memory_bytes == 0 {
+        return DEFAULT_HEADROOM_BYTES;
+    }
+    let base = DEFAULT_HEADROOM_BYTES.max(device_memory_bytes / 10);
+    let capped = base.min(device_memory_bytes / 2);
+    if device_memory_bytes >= 8 * GIB {
+        capped.max(MIN_HEADROOM_BYTES)
+    } else {
+        capped
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredSettings {
+    pub bind: String,
+    pub port: u16,
+    pub headroom_bytes: u64,
+    pub auto_update: bool,
+    #[serde(default)]
+    pub realtime: bool,
+    #[serde(default)]
+    pub playground: bool,
+}
+
+impl Default for DesiredSettings {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1".to_string(),
+            port: 8080,
+            headroom_bytes: DEFAULT_HEADROOM_BYTES,
+            auto_update: true,
+            realtime: false,
+            playground: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApiKeyEntry {
+    pub id: String,
+    pub sha256: String,
+}
+
+fn deserialize_nullable_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or(0))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredInstance {
+    pub instance_id: String,
+    pub start_seq: u64,
+    pub catalog_id: String,
+    pub revision: u64,
+    pub workload: String,
+    #[serde(default)]
+    pub gated: bool,
+    pub recipe_toml: String,
+    pub budget_bytes: u64,
+    #[serde(default, deserialize_with = "deserialize_nullable_u64")]
+    pub disk_bytes: u64,
+    #[serde(default)]
+    pub min_tesserax: Option<String>,
+    #[serde(default)]
+    pub knobs: InstanceKnobs,
+    #[serde(default)]
+    pub cluster: Option<ClusterSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstanceKnobs {
+    pub max_model_len: Option<u64>,
+    pub slots: Option<u64>,
+    pub served_model_name: Option<String>,
+    pub kv_cache_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistedDesired {
+    pub generation: u64,
+    pub desired: DesiredState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkPrompt {
+    pub user_code: String,
+    pub verification_uri_complete: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalStatus {
+    pub linked: bool,
+    pub link: Option<LinkPrompt>,
+    pub machine: MachineInventory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardware_status: Option<String>,
+    pub instances: Vec<InstanceStatus>,
+    pub settings: DesiredSettings,
+    pub daemon_version: String,
+    pub tesserax_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthResponse {
+    pub status: String,
+    pub instances: Vec<HealthInstance>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthInstance {
+    pub model: String,
+    pub state: InstanceState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_headroom_discrete_is_zero_and_unified_keeps_os_reserve() {
+        for gib in [0, 2, 4, 8, 16, 24, 32, 96] {
+            assert_eq!(default_headroom_bytes(gib * GIB, false), 0);
+        }
+        assert_eq!(default_headroom_bytes(0, true), 8 * GIB);
+        assert_eq!(default_headroom_bytes(8 * GIB, true), 4 * GIB);
+        assert_eq!(default_headroom_bytes(16 * GIB, true), 8 * GIB);
+        assert_eq!(default_headroom_bytes(128 * GIB, true), (128 * GIB) / 10);
+    }
+}

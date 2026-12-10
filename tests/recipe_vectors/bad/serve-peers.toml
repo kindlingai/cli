@@ -1,0 +1,7 @@
+name = "bad-serve-peers"
+
+[weights]
+hf = "kindlingai/example@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+peers = "1.2.3.4:1"

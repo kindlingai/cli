@@ -1,0 +1,65 @@
+# Qwen4-35B-A3B EXLR8 k2 (INT4_G32 dense, Q4_0 head, host-streamed embed_tokens, 10.56 GB nf4_row PLE, 64K FP8 KV, 2 slots, text-only) for 16 GB Apple Silicon Macs (M2/M3/M4 Metal).
+name = "qwen4-35b-a3b-exlr8-metal-k2-16gb"
+about = "Qwen4-35B-A3B EXLR8 k2 (INT4_G32 dense, Q4_0 head, host embed_tokens, 10.56 GB nf4_row PLE, 64K FP8 KV, 2 slots, text-only) for 16 GB Apple Silicon Macs (Mac mini M4, MacBook Pro M2/M3/M4)"
+
+[weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@1466d79114ed2ba5f14226b1fa79220a3531eaf7"
+
+# Portable Metal decode tuning verified on Apple M2 Max (applegpu_g14s, msl_bfloat=false) and M5 Ultra:
+# - block_metal:small_n = 8192 routes N <= 8192 int4_g32 projections through the 2-col/warp fast path (+4.0% on M2, +7.5% on M5)
+# - picked_trellis_metal:dec_split_goal = 256 improves MoE decode occupancy without over-splitting smaller GPUs
+# - metal_replay:first_chunk = 80 trims command-buffer commit overhead on M2 (+4.5% combined) without starving GPU startup (128 regressed M2 by -5.6%)
+[lower]
+shape = [
+  ["block_metal:small_n", 8192],
+  ["picked_trellis_metal:dec_split_goal", 256],
+  ["metal_replay:first_chunk", 80],
+]
+
+[serve]
+task = "generate"
+served_model_name = "qwen4-35b-a3b"
+manifest = "k2"
+weight_dtype = "int4_g32"
+head_dtype = "q4_0"
+kv_dtype = "fp8"
+vision_path = "off"
+max_model_len = 65536
+kv_cache_tokens = 65536
+slots = 2
+max_batch_rows = 256
+reuse_prefix = true
+sampling_defaults = "model"
+
+# Verified via sampling-sweep.py --preset qwen4 (0.9354 composite, 100% JSON, 0% loops, 0% think errors).
+[config."generation_config.json"]
+temperature = 0.8
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+
+# Extra macOS multitasking headroom (10.60 GB / 9.87 GiB Metal need, +0.85 GB under 11.45 GB limit).
+[profile.compact]
+about = "32K FP8 KV, 1 slot, text-only, 10.56 GB nf4_row PLE (+0.85 GB Metal headroom for heavy laptop multitasking)"
+
+[profile.compact.serve]
+max_model_len = 32768
+kv_cache_tokens = 32768
+slots = 1
+
+# Optional multimodal vision profile (11.29 GB / 10.52 GiB Metal need, +0.16 GB under 11.45 GB limit).
+[profile.vision]
+about = "16K FP8 KV, 1 slot, with full BF16 ViT vision tower enabled and 10.56 GB nf4_row PLE"
+
+[profile.vision.serve]
+vision_path = "auto"
+max_model_len = 16384
+kv_cache_tokens = 16384
+slots = 1
+
+# Optional full 40.96 GB BF16 PLE table (streams from internal NVMe; same 11.06 GB Metal need).
+[profile.full]
+about = "Full 40.96 GB BF16 PLE (@161790ba, NVMe-streamed, +30.40 GB SSD vs small default) with 64K FP8 KV"
+
+[profile.full.weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@161790ba2d977a2e954fbef3b63a50f693418761"

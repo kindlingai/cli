@@ -1,0 +1,8 @@
+name = "bad-default-profile-unknown"
+default_profile = "missing"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[profile.fast]
+about = "Fast profile"

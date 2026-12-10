@@ -1,0 +1,9 @@
+name = "flux2-klein-streaming"
+
+[weights]
+hf = "black-forest-labs/FLUX.2-klein-4B@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+task = "image"
+allow_weight_streaming = true
+served_model_name = "flux2-klein"

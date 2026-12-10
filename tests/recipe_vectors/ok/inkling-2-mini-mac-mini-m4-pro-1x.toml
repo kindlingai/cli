@@ -1,0 +1,16 @@
+# Inkling-2-Mini EXLR8 bit225 with adaptive DFlash for Apple Silicon (Metal).
+name = "inkling-2-mini-metal"
+about = "Inkling-2-Mini EXLR8 bit225 for Apple Silicon (Metal) with adaptive DFlash, 4 slots at 32K"
+
+[weights]
+hf = "kindlingai/inkling-2-mini-exlr8-bit225@13a7cf934dfa21be1c3bc897c76a3bc967bee98f"
+
+[serve]
+task = "generate"
+served_model_name = "inkling-2-mini"
+manifest = "bit225"
+draft = "auto"
+spec_adaptive = true
+max_model_len = 32768
+slots = 4
+reuse_prefix = true

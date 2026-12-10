@@ -1,0 +1,20 @@
+# Inkling-2-Mini EXLR8 bit225 (MXFP8, BF16 compute) with FP8 KV and adaptive DFlash for 1x RTX 5090.
+name = "inkling-2-mini-rtx5090"
+about = "Inkling-2-Mini EXLR8 bit225 (MXFP8, BF16 compute) for 1x RTX 5090 with FP8 KV and adaptive DFlash, 6 slots at 32K"
+
+[weights]
+hf = "kindlingai/inkling-2-mini-exlr8-bit225@13a7cf934dfa21be1c3bc897c76a3bc967bee98f"
+
+[serve]
+task = "generate"
+served_model_name = "inkling-2-mini"
+manifest = "bit225"
+weight_dtype = "mxfp8"
+dtype = ":operand=bf16"
+kv_dtype = "fp8"
+draft = "auto"
+spec_adaptive = true
+max_model_len = 32768
+slots = 6
+max_batch_rows = 2048
+reuse_prefix = true

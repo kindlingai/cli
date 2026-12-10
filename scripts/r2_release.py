@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""Release manifest, Ed25519 verification, and Cloudflare R2 S3 helper for daemon-release.yml.
+
+Zero external dependencies (Python 3 standard library + openssl CLI).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+PLATFORM_ORDER = ("linux-x64", "linux-arm64", "darwin-arm64")
+REQUIRED_PLATFORMS = ("linux-x64", "linux-arm64")
+COMPONENT_NAMES = ("exlr8enc", "model-loader")
+COMPONENT_BACKENDS = ("cuda", "rocm", "metal", "intel")
+COMPONENT_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+SAFE_BIN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$")
+BASE_DOWNLOAD_URL = "https://app.kindlingai.dev/dl"
+CHUNK = 1 << 20
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(CHUNK):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _uri_quote(s: str) -> str:
+    return urllib.parse.quote(s, safe="-_.~")
+
+
+class R2Client:
+    """Minimal SigV4 S3 client for Cloudflare R2 (path-style addressing)."""
+
+    def __init__(self, endpoint: str, bucket: str, access_key: str, secret_key: str, region: str = "auto"):
+        self.endpoint = endpoint.rstrip("/")
+        self.bucket = bucket.strip("/")
+        self.access_key = access_key
+        self.secret_key = secret_key
+        self.region = region
+
+    def _object_url(self, key: str) -> str:
+        clean_key = key.lstrip("/")
+        encoded_key = "/".join(_uri_quote(part) for part in clean_key.split("/"))
+        return f"{self.endpoint}/{_uri_quote(self.bucket)}/{encoded_key}"
+
+    def _sign_headers(
+        self,
+        method: str,
+        url: str,
+        payload_sha256: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        parsed = urllib.parse.urlsplit(url)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+        date_stamp = now.strftime("%Y%m%d")
+
+        headers: dict[str, str] = {k.lower(): v.strip() for k, v in (extra_headers or {}).items()}
+        headers["host"] = parsed.netloc
+        headers["x-amz-content-sha256"] = payload_sha256
+        headers["x-amz-date"] = amz_date
+
+        signed_names = sorted(headers)
+        canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in signed_names)
+        signed_headers = ";".join(signed_names)
+        query = "&".join(
+            sorted(
+                f"{_uri_quote(k)}={_uri_quote(v)}"
+                for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+            )
+        )
+        canonical_request = "\n".join(
+            [
+                method,
+                parsed.path,
+                query,
+                canonical_headers,
+                signed_headers,
+                payload_sha256,
+            ]
+        )
+
+        scope = f"{date_stamp}/{self.region}/s3/aws4_request"
+        string_to_sign = "\n".join(
+            [
+                "AWS4-HMAC-SHA256",
+                amz_date,
+                scope,
+                hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+            ]
+        )
+
+        signing_key = ("AWS4" + self.secret_key).encode("utf-8")
+        for part in (date_stamp, self.region, "s3", "aws4_request"):
+            signing_key = hmac.new(signing_key, part.encode("utf-8"), hashlib.sha256).digest()
+        signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        headers["authorization"] = (
+            f"AWS4-HMAC-SHA256 Credential={self.access_key}/{scope}, "
+            f"SignedHeaders={signed_headers}, Signature={signature}"
+        )
+        del headers["host"]
+        return headers
+
+    def _request(
+        self,
+        method: str,
+        key: str,
+        body: bytes | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[int, bytes]:
+        url = self._object_url(key)
+        parsed = urllib.parse.urlsplit(url)
+        data = body if body is not None else b""
+        payload_hash = hashlib.sha256(data).hexdigest()
+
+        last_err: Exception | None = None
+        for attempt in range(3):
+            headers = self._sign_headers(method, url, payload_hash, extra_headers)
+            conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(parsed.netloc, timeout=300)
+            try:
+                path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+                conn.request(method, path, body=data if method == "PUT" else None, headers=headers)
+                resp = conn.getresponse()
+                resp_body = resp.read()
+                status = resp.status
+            except OSError as exc:
+                last_err = exc
+                status = 0
+                resp_body = b""
+            finally:
+                conn.close()
+
+            if 200 <= status < 300:
+                return status, resp_body
+            if status in (0, 429) or status >= 500:
+                time.sleep(2**attempt)
+                continue
+            raise RuntimeError(f"R2 {method} {key} failed with HTTP {status}: {resp_body[:300]!r}")
+
+        raise RuntimeError(f"R2 {method} {key} failed after retries: {last_err}")
+
+    def put_file(self, key: str, path: pathlib.Path, content_type: str) -> None:
+        data = path.read_bytes()
+        self._request(
+            "PUT",
+            key,
+            body=data,
+            extra_headers={
+                "content-length": str(len(data)),
+                "content-type": content_type,
+            },
+        )
+
+    def get_file(self, key: str, dest: pathlib.Path) -> None:
+        _, data = self._request("GET", key)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+
+def build_manifest(version: str, tesserax_version: str, dist_dir: pathlib.Path, out_path: pathlib.Path, base_url: str) -> None:
+    if not SEMVER_RE.fullmatch(version):
+        raise SystemExit(f"Invalid release version: {version!r}")
+    if not SEMVER_RE.fullmatch(tesserax_version):
+        raise SystemExit(f"Invalid tesserax version: {tesserax_version!r}")
+
+    assets: dict[str, dict[str, str]] = {}
+    base = base_url.rstrip("/")
+    for plat in PLATFORM_ORDER:
+        tarball = dist_dir / f"kindling-{version}-{plat}.tar.gz"
+        if not tarball.is_file():
+            continue
+        assets[plat] = {
+            "url": f"{base}/{version}/{tarball.name}",
+            "sha256": sha256_file(tarball),
+        }
+
+    missing = [p for p in REQUIRED_PLATFORMS if p not in assets]
+    if missing:
+        raise SystemExit(f"Missing required platform tarballs in {dist_dir}: {', '.join(missing)}")
+
+    manifest = {
+        "version": version,
+        "tesserax_version": tesserax_version,
+        "assets": assets,
+    }
+    out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_signature(
+    pubkey_path: pathlib.Path,
+    manifest_path: pathlib.Path,
+    sig_path: pathlib.Path,
+    expect_version: str | None = None,
+    expect_name: str | None = None,
+) -> None:
+    raw_pub = pubkey_path.read_bytes()
+    if len(raw_pub) != 32:
+        raise SystemExit(f"Expected 32-byte raw Ed25519 pubkey at {pubkey_path}, got {len(raw_pub)} bytes")
+
+    sig_b64 = sig_path.read_text(encoding="utf-8").strip()
+    raw_sig = base64.b64decode(sig_b64, validate=True)
+    if len(raw_sig) != 64:
+        raise SystemExit(f"Expected 64-byte raw Ed25519 signature, got {len(raw_sig)} bytes")
+
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if expect_name is not None and manifest_data.get("name") != expect_name:
+        raise SystemExit(
+            f"Manifest name mismatch: expected {expect_name!r}, got {manifest_data.get('name')!r}"
+        )
+    if expect_version is not None and manifest_data.get("version") != expect_version:
+        raise SystemExit(
+            f"Manifest version mismatch: expected {expect_version!r}, got {manifest_data.get('version')!r}"
+        )
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = pathlib.Path(td)
+        pub_der = td_path / "release.der"
+        pub_pem = td_path / "release.pem"
+        sig_raw = td_path / "manifest.sig.raw"
+        pub_der.write_bytes(ED25519_SPKI_PREFIX + raw_pub)
+        sig_raw.write_bytes(raw_sig)
+
+        subprocess.run(
+            ["openssl", "pkey", "-pubin", "-inform", "DER", "-in", str(pub_der), "-out", str(pub_pem)],
+            check=True,
+            capture_output=True,
+        )
+        res = subprocess.run(
+            [
+                "openssl",
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey",
+                str(pub_pem),
+                "-rawin",
+                "-in",
+                str(manifest_path),
+                "-sigfile",
+                str(sig_raw),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise SystemExit(
+                f"Manifest Ed25519 signature verification failed: {(res.stderr or res.stdout).strip()}"
+            )
+
+
+def sign_manifest_file(signing_key_path: pathlib.Path, manifest_path: pathlib.Path, sig_path: pathlib.Path) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        sig_raw = pathlib.Path(td) / "manifest.json.sig.raw"
+        subprocess.run(
+            [
+                "openssl",
+                "pkeyutl",
+                "-sign",
+                "-rawin",
+                "-inkey",
+                str(signing_key_path),
+                "-in",
+                str(manifest_path),
+                "-out",
+                str(sig_raw),
+            ],
+            check=True,
+        )
+        sig_b64 = base64.b64encode(sig_raw.read_bytes()).decode("ascii")
+        sig_path.write_text(sig_b64 + "\n", encoding="utf-8")
+
+
+def _validate_component_key(key: str) -> None:
+    valid = {f"{plat}-{be}" for plat in PLATFORM_ORDER for be in COMPONENT_BACKENDS}
+    if key not in valid:
+        raise SystemExit(f"Invalid component asset key {key!r}; expected <platform>-<backend>")
+
+
+def _download_to_file(url: str, dest: pathlib.Path) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": "kindling-r2-release/1"})
+    with urllib.request.urlopen(req, timeout=300) as resp, dest.open("wb") as out:
+        shutil.copyfileobj(resp, out, length=CHUNK)
+
+
+def _extract_binary_from_tarball(tarball_path: pathlib.Path, bin_name: str, dest: pathlib.Path) -> None:
+    with tarfile.open(tarball_path, mode="r:gz") as tf:
+        matched: tarfile.TarInfo | None = None
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            parts = pathlib.PurePosixPath(member.name).parts
+            if any(p in ("..", "/") for p in parts):
+                continue
+            if parts and parts[-1] == bin_name:
+                matched = member
+                break
+        if matched is None:
+            raise SystemExit(f"Binary {bin_name!r} not found in tarball {tarball_path}")
+        src = tf.extractfile(matched)
+        if src is None:
+            raise SystemExit(f"Failed to read {bin_name!r} from tarball {tarball_path}")
+        with src, dest.open("wb") as out:
+            shutil.copyfileobj(src, out, length=CHUNK)
+
+
+def publish_component(
+    name: str,
+    version: str,
+    asset_specs: list[str],
+    bin_name: str | None,
+    base_url: str,
+    signing_key_file: pathlib.Path | None,
+    public_key_file: pathlib.Path,
+    dry_run: bool,
+) -> None:
+    if name not in COMPONENT_NAMES:
+        raise SystemExit(f"Unsupported component name: {name!r} (expected one of {', '.join(COMPONENT_NAMES)})")
+    if not COMPONENT_VERSION_RE.fullmatch(version) or version in (".", "..") or ".." in version:
+        raise SystemExit(f"Invalid component version: {version!r}")
+
+    resolved_bin = bin_name or name
+    if not SAFE_BIN_RE.fullmatch(resolved_bin) or resolved_bin in (".", "..") or ".." in resolved_bin:
+        raise SystemExit(f"Invalid component binary name: {resolved_bin!r}")
+
+    if not asset_specs:
+        raise SystemExit("At least one --asset KEY=URL is required")
+
+    if not dry_run and signing_key_file is None:
+        raise SystemExit("--signing-key-file is required unless --dry-run is set")
+
+    parsed_assets: list[tuple[str, str]] = []
+    seen_keys: set[str] = set()
+    for spec in asset_specs:
+        if "=" not in spec:
+            raise SystemExit(f"Invalid --asset value {spec!r}; expected KEY=URL")
+        key, src = spec.split("=", 1)
+        key = key.strip()
+        src = src.strip()
+        _validate_component_key(key)
+        if not src:
+            raise SystemExit(f"Empty asset source for {key}")
+        if key in seen_keys:
+            raise SystemExit(f"Duplicate asset key: {key}")
+        seen_keys.add(key)
+        parsed_assets.append((key, src))
+
+    base = base_url.rstrip("/")
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = pathlib.Path(td)
+        download_cache: dict[str, pathlib.Path] = {}
+        uploads: list[tuple[str, pathlib.Path]] = []
+        manifest_assets: dict[str, dict[str, str]] = {}
+
+        for idx, (key, src) in enumerate(parsed_assets):
+            is_http = src.startswith("https://") or src.startswith("http://")
+            if is_http:
+                if src not in download_cache:
+                    dl_path = td_path / f"dl-{idx}"
+                    _download_to_file(src, dl_path)
+                    download_cache[src] = dl_path
+                raw_source = download_cache[src]
+                src_path_part = urllib.parse.urlsplit(src).path
+            else:
+                raw_source = pathlib.Path(src)
+                if not raw_source.is_file():
+                    raise SystemExit(f"Local asset file not found: {src}")
+                src_path_part = raw_source.name
+
+            is_tarball = src_path_part.endswith(".tar.gz") or src_path_part.endswith(".tgz")
+            if is_tarball:
+                extracted = td_path / f"bin-{key}"
+                _extract_binary_from_tarball(raw_source, resolved_bin, extracted)
+                final_bin_path = extracted
+                r2_bin_key = f"components/{name}/{version}/{key}/{resolved_bin}"
+                uploads.append((r2_bin_key, final_bin_path))
+                asset_url = f"{base}/{r2_bin_key}"
+            elif not is_http:
+                final_bin_path = raw_source
+                r2_bin_key = f"components/{name}/{version}/{key}/{resolved_bin}"
+                uploads.append((r2_bin_key, final_bin_path))
+                asset_url = f"{base}/{r2_bin_key}"
+            else:
+                final_bin_path = raw_source
+                asset_url = src
+
+            manifest_assets[key] = {
+                "url": asset_url,
+                "sha256": sha256_file(final_bin_path),
+                "bin": resolved_bin,
+            }
+
+        manifest = {
+            "name": name,
+            "version": version,
+            "assets": manifest_assets,
+        }
+        manifest_path = td_path / "manifest.json"
+        sig_path = td_path / "manifest.json.sig"
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+        if signing_key_file is not None:
+            sign_manifest_file(signing_key_file, manifest_path, sig_path)
+            verify_signature(
+                public_key_file,
+                manifest_path,
+                sig_path,
+                expect_version=version,
+                expect_name=name,
+            )
+
+        if dry_run:
+            print(manifest_path.read_text(encoding="utf-8"), end="")
+            return
+
+        client = client_from_env()
+        # Upload extracted/local binaries first so manifest URLs are never dangling.
+        for r2_key, file_path in uploads:
+            client.put_file(r2_key, file_path, "application/octet-stream")
+            print(f"Uploaded {file_path.name} -> {r2_key}")
+
+        prefix = f"components/{name}/{version}"
+        client.put_file(f"{prefix}/manifest.json.sig", sig_path, "text/plain; charset=utf-8")
+        client.put_file(f"{prefix}/manifest.json", manifest_path, "application/json")
+        print(f"Published {prefix}/manifest.json ({len(manifest_assets)} assets)")
+        print(manifest_path.read_text(encoding="utf-8"), end="")
+
+
+def client_from_env() -> R2Client:
+    endpoint = os.environ.get("R2_ENDPOINT", "").strip()
+    bucket = os.environ.get("R2_BUCKET", "").strip()
+    access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+    secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+    if not all([endpoint, bucket, access_key, secret_key]):
+        raise SystemExit("R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY must be set")
+    return R2Client(endpoint, bucket, access_key, secret_key)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_manifest = sub.add_parser("manifest", help="Generate manifest.json from built tarballs")
+    p_manifest.add_argument("--version", required=True)
+    p_manifest.add_argument("--tesserax-version", required=True)
+    p_manifest.add_argument("--dist-dir", type=pathlib.Path, required=True)
+    p_manifest.add_argument("--out", type=pathlib.Path, required=True)
+    p_manifest.add_argument("--base-url", default=BASE_DOWNLOAD_URL)
+
+    p_verify = sub.add_parser("verify-sig", help="Verify manifest.json.sig against raw 32-byte release.pub")
+    p_verify.add_argument("--pubkey", type=pathlib.Path, required=True)
+    p_verify.add_argument("--manifest", type=pathlib.Path, required=True)
+    p_verify.add_argument("--sig", type=pathlib.Path, required=True)
+    p_verify.add_argument("--expect-version", default=None)
+
+    p_put = sub.add_parser("put", help="Upload a file to R2")
+    p_put.add_argument("--key", required=True)
+    p_put.add_argument("--file", type=pathlib.Path, required=True)
+    p_put.add_argument("--content-type", default="application/octet-stream")
+
+    p_get = sub.add_parser("get", help="Download a file from R2")
+    p_get.add_argument("--key", required=True)
+    p_get.add_argument("--out", type=pathlib.Path, required=True)
+
+    default_pubkey = pathlib.Path(__file__).resolve().parent.parent / "release.pub"
+    p_comp = sub.add_parser("component", help="Build, sign, verify, and upload a component manifest to R2")
+    p_comp.add_argument("--name", required=True, choices=COMPONENT_NAMES)
+    p_comp.add_argument("--version", required=True)
+    p_comp.add_argument("--asset", action="append", required=True, help="Asset mapping KEY=URL (or local path)")
+    p_comp.add_argument("--bin", default=None, help="Executable filename inside manifest/tarball (defaults to --name)")
+    p_comp.add_argument("--base-url", default=BASE_DOWNLOAD_URL)
+    p_comp.add_argument("--signing-key-file", type=pathlib.Path, default=None)
+    p_comp.add_argument("--public-key-file", type=pathlib.Path, default=default_pubkey)
+    p_comp.add_argument("--dry-run", action="store_true")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "manifest":
+        build_manifest(args.version, args.tesserax_version, args.dist_dir, args.out, args.base_url)
+    elif args.cmd == "verify-sig":
+        verify_signature(args.pubkey, args.manifest, args.sig, args.expect_version)
+    elif args.cmd == "put":
+        client_from_env().put_file(args.key, args.file, args.content_type)
+        print(f"Uploaded {args.file} -> {args.key}")
+    elif args.cmd == "get":
+        client_from_env().get_file(args.key, args.out)
+        print(f"Downloaded {args.key} -> {args.out}")
+    elif args.cmd == "component":
+        publish_component(
+            name=args.name,
+            version=args.version,
+            asset_specs=args.asset,
+            bin_name=args.bin,
+            base_url=args.base_url,
+            signing_key_file=args.signing_key_file,
+            public_key_file=args.public_key_file,
+            dry_run=args.dry_run,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

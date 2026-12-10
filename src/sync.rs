@@ -1,0 +1,279 @@
+use crate::link::{ActiveLink, run_device_link_flow};
+use crate::machine::{MachineProbe, disk_free_bytes, host_available_bytes, probe_machine};
+use crate::metrics::{MetricsStore, now_epoch_ms};
+use crate::net::to_net_inventory;
+use crate::paths::{Paths, read_trimmed_secret, write_atomic};
+use crate::proto::{
+    ErrorBody, LiveTelemetry, PersistedDesired, SyncRequest, SyncResponse, UpdateSpec,
+};
+use crate::supervisor::Supervisor;
+use crate::ws::{WsConfig, run_ws_client};
+use crate::{DAEMON_VERSION, PROTOCOL_VERSION};
+use reqwest::Client;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Notify, watch};
+
+const BACKOFF_SECS: [u64; 4] = [10, 20, 40, 60];
+const LIVE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Re-probes live `device_free_bytes` via `tesserax machine` with a bounded timeout,
+/// falling back to the last known reading if the probe fails or times out.
+pub async fn probe_live_device_free(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    fallback: Option<u64>,
+) -> Option<u64> {
+    match tokio::time::timeout(LIVE_PROBE_TIMEOUT, probe_machine(tesserax_bin, paths)).await {
+        Ok(Ok(fresh)) => fresh.device_free_bytes,
+        _ => fallback,
+    }
+}
+
+pub fn load_persisted_desired(paths: &Paths) -> Option<PersistedDesired> {
+    let raw = fs::read_to_string(paths.desired_file()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn save_persisted_desired(paths: &Paths, persisted: &PersistedDesired) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec_pretty(persisted)?;
+    write_atomic(&paths.desired_file(), &bytes, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_control_loop(
+    client: Client,
+    portal_url: String,
+    paths: Paths,
+    probe: MachineProbe,
+    tesserax_version: String,
+    supervisor: Arc<Supervisor>,
+    metrics: Arc<MetricsStore>,
+    active_link: ActiveLink,
+    update_tx: watch::Sender<Option<UpdateSpec>>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut applied_generation: u64 = 0;
+
+    // On start, load desired.json and apply it before the first sync (offline resilience).
+    if let Some(persisted) = load_persisted_desired(&paths) {
+        applied_generation = persisted.generation;
+        supervisor.apply_desired(persisted.desired).await;
+    }
+
+    let sync_url = format!("{portal_url}/api/v1/agent/sync");
+    let wake_notify = Arc::new(Notify::new());
+    let (ws_cfg_tx, ws_cfg_rx) = watch::channel::<Option<WsConfig>>(None);
+    let ws_task = tokio::spawn(run_ws_client(
+        ws_cfg_rx,
+        Arc::clone(&wake_notify),
+        shutdown.clone(),
+    ));
+
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+
+        let token = match read_trimmed_secret(&paths.token_file()) {
+            Some(tok) => {
+                *active_link.write().await = None;
+                tok
+            }
+            None => {
+                let _ = ws_cfg_tx.send(None);
+                match run_device_link_flow(
+                    &client,
+                    &portal_url,
+                    &paths,
+                    &probe.inventory,
+                    &active_link,
+                    shutdown.clone(),
+                )
+                .await
+                {
+                    Ok(Some(tok)) => tok,
+                    Ok(None) => break,
+                    Err(err) => {
+                        eprintln!("kindling: device linking failed: {err}");
+                        if sleep_or_shutdown(Duration::from_secs(5), &mut shutdown, &wake_notify)
+                            .await
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            }
+        };
+
+        let mut interval_s: u64 = 10;
+        let mut fail_streak: usize = 0;
+        let mut last_device_free = probe.device_free_bytes;
+
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+
+            let pending_sync = metrics.prepare_sync_buckets(now_epoch_ms()).await;
+            last_device_free =
+                probe_live_device_free(supervisor.tesserax_bin(), &paths, last_device_free).await;
+
+            let live = LiveTelemetry {
+                host_available_bytes: host_available_bytes(),
+                device_free_bytes: last_device_free,
+                disk_free_bytes: disk_free_bytes(paths.root()),
+                weights: supervisor.cached_weights().await,
+                proxy_error: supervisor.proxy_error().await,
+            };
+
+            let req_body = SyncRequest {
+                daemon_version: DAEMON_VERSION.to_string(),
+                tesserax_version: tesserax_version.clone(),
+                install_mode: paths.install_mode().as_str().to_string(),
+                applied_generation,
+                hf_token_set: read_trimmed_secret(&paths.hf_token_file()).is_some(),
+                machine: probe.inventory.clone(),
+                live,
+                instances: supervisor.statuses().await,
+                buckets: pending_sync.buckets.clone(),
+                net: Some(to_net_inventory()),
+                links: supervisor.link_reports().await,
+                donate: supervisor.donate_status().await,
+                loader: supervisor.loader_status().await,
+            };
+
+            let resp_res = client
+                .post(&sync_url)
+                .header("X-Protocol-Version", PROTOCOL_VERSION)
+                .bearer_auth(&token)
+                .json(&req_body)
+                .send()
+                .await;
+
+            match resp_res {
+                Ok(resp) if resp.status().is_success() => {
+                    fail_streak = 0;
+                    if !pending_sync.buckets.is_empty() {
+                        metrics.ack_sync_buckets(&pending_sync).await;
+                    }
+                    match resp.json::<SyncResponse>().await {
+                        Ok(sync_resp) => {
+                            interval_s = sync_resp.interval_s.max(1);
+                            if let Some(server_time) = sync_resp.server_time {
+                                supervisor.update_server_time(server_time);
+                            }
+                            let next_ws = if sync_resp.ws {
+                                Some(WsConfig {
+                                    portal_url: portal_url.clone(),
+                                    token: token.clone(),
+                                })
+                            } else {
+                                None
+                            };
+                            if *ws_cfg_tx.borrow() != next_ws {
+                                let _ = ws_cfg_tx.send(next_ws);
+                            }
+                            if *update_tx.borrow() != sync_resp.update {
+                                let _ = update_tx.send(sync_resp.update);
+                            }
+                            if let Some(desired) = sync_resp.desired {
+                                let persisted = PersistedDesired {
+                                    generation: sync_resp.generation,
+                                    desired: desired.clone(),
+                                };
+                                match save_persisted_desired(&paths, &persisted) {
+                                    Ok(()) => {
+                                        applied_generation = sync_resp.generation;
+                                        supervisor.apply_desired(desired).await;
+                                    }
+                                    Err(err) => {
+                                        eprintln!(
+                                            "kindling: failed to persist desired.json: {err}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("kindling: failed to decode sync response: {err}");
+                        }
+                    }
+
+                    if sleep_or_shutdown(
+                        Duration::from_secs(interval_s),
+                        &mut shutdown,
+                        &wake_notify,
+                    )
+                    .await
+                    {
+                        break;
+                    }
+                }
+                Ok(resp) if resp.status().as_u16() == 401 => {
+                    let is_revoked = resp
+                        .json::<ErrorBody>()
+                        .await
+                        .is_ok_and(|e| e.error == "machine_revoked");
+                    if is_revoked {
+                        eprintln!(
+                            "kindling: machine was revoked by portal; stopping instances and clearing credentials"
+                        );
+                        let _ = ws_cfg_tx.send(None);
+                        supervisor.handle_machine_revoked().await;
+                        let _ = fs::remove_file(paths.token_file());
+                        let _ = fs::remove_file(paths.desired_file());
+                        let _ = fs::remove_file(paths.halted_file());
+                        applied_generation = 0;
+                        break;
+                    }
+                    let delay = BACKOFF_SECS[fail_streak.min(BACKOFF_SECS.len() - 1)];
+                    fail_streak = fail_streak.saturating_add(1);
+                    if sleep_or_shutdown(Duration::from_secs(delay), &mut shutdown, &wake_notify)
+                        .await
+                    {
+                        break;
+                    }
+                }
+                Ok(resp) => {
+                    eprintln!("kindling: sync returned HTTP {}", resp.status().as_u16());
+                    let delay = BACKOFF_SECS[fail_streak.min(BACKOFF_SECS.len() - 1)];
+                    fail_streak = fail_streak.saturating_add(1);
+                    if sleep_or_shutdown(Duration::from_secs(delay), &mut shutdown, &wake_notify)
+                        .await
+                    {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    eprintln!("kindling: sync request failed: {err}");
+                    let delay = BACKOFF_SECS[fail_streak.min(BACKOFF_SECS.len() - 1)];
+                    fail_streak = fail_streak.saturating_add(1);
+                    if sleep_or_shutdown(Duration::from_secs(delay), &mut shutdown, &wake_notify)
+                        .await
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = ws_cfg_tx.send(None);
+    let _ = ws_task.await;
+}
+
+async fn sleep_or_shutdown(
+    dur: Duration,
+    shutdown: &mut watch::Receiver<bool>,
+    wake: &Notify,
+) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(dur) => false,
+        _ = wake.notified() => false,
+        _ = shutdown.changed() => *shutdown.borrow(),
+    }
+}

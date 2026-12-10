@@ -1,0 +1,58 @@
+[package]
+name = "kindling"
+version = "0.2.0"
+edition = "2024"
+description = "Kindling CLI and local inference host daemon for tesserax"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kindlingai/cli"
+homepage = "https://kindlingai.dev"
+publish = false
+
+[[bin]]
+name = "kindling"
+path = "src/main.rs"
+
+[[test]]
+name = "fake_tesserax"
+path = "tests/fake_tesserax.rs"
+harness = false
+
+[[test]]
+name = "fake_exlr8enc"
+path = "tests/fake_exlr8enc.rs"
+harness = false
+
+[[test]]
+name = "fake_model_loader"
+path = "tests/fake_model_loader.rs"
+harness = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+ed25519-dalek = "2"
+flate2 = "1"
+futures-util = "0.3"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "client", "client-legacy", "http1"] }
+multer = "3"
+nix = { version = "0.29", features = ["signal", "user", "fs", "hostname", "net"] }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+sysinfo = "0.38"
+tar = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+toml = "0.8"

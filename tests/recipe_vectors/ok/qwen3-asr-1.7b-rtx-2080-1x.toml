@@ -1,0 +1,14 @@
+# Qwen3-ASR-1.7B EXLR8 K4 speech recognition on one RTX 2080 (Turing sm_75, 8 GB).
+name = "qwen3-asr-1.7b-rtx2080"
+about = "Qwen3-ASR-1.7B EXLR8 K4 speech recognition for 1x RTX 2080 (CUDA sm_75), 1 slot at 2K, /v1/audio/transcriptions"
+
+[weights]
+hf = "kindlingai/Qwen3-ASR-1.7B-exlr8-k4@af734f331e3f1d645a9a99e6478a8f5dbd39080e"
+
+[serve]
+task = "generate"
+served_model_name = "qwen3-asr-1.7b"
+max_model_len = 2048
+slots = 1
+max_batch_rows = 512
+kv_store = "off"
