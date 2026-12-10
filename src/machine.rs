@@ -167,7 +167,13 @@ pub fn get_hostname() -> String {
 pub const GPU_ENV_PASS_THROUGH: &[&str] = &[
     "CUDA_HOME",
     "CUDA_PATH",
+    "CUDA_VISIBLE_DEVICES",
+    "NVIDIA_VISIBLE_DEVICES",
+    "NVIDIA_DRIVER_CAPABILITIES",
     "ROCM_PATH",
+    "ROCR_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "HSA_OVERRIDE_GFX_VERSION",
     "LD_LIBRARY_PATH",
     "ZE_AFFINITY_MASK",
     "ZE_ENABLE_PCI_ID_DEVICE_ORDER",
@@ -362,5 +368,22 @@ mod tests {
             backend,
             "metal" | "cuda" | "rocm" | "intel" | "host"
         ));
+    }
+
+    #[test]
+    fn gpu_env_pass_through_includes_k8s_device_plugin_vars() {
+        for var in [
+            "CUDA_VISIBLE_DEVICES",
+            "NVIDIA_VISIBLE_DEVICES",
+            "NVIDIA_DRIVER_CAPABILITIES",
+            "ROCR_VISIBLE_DEVICES",
+            "HIP_VISIBLE_DEVICES",
+            "HSA_OVERRIDE_GFX_VERSION",
+        ] {
+            assert!(
+                GPU_ENV_PASS_THROUGH.contains(&var),
+                "GPU_ENV_PASS_THROUGH missing {var}"
+            );
+        }
     }
 }
