@@ -173,14 +173,7 @@ impl Default for DonateTimings {
 }
 
 pub fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
-    if hours.start_min == hours.end_min {
-        return true;
-    }
-    if hours.start_min < hours.end_min {
-        minute_of_day >= hours.start_min && minute_of_day < hours.end_min
-    } else {
-        minute_of_day >= hours.start_min || minute_of_day < hours.end_min
-    }
+    crate::pause::is_within_hours(hours, minute_of_day)
 }
 
 #[derive(Deserialize)]

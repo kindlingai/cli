@@ -1,6 +1,7 @@
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::proto::{
-    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, default_headroom_bytes,
+    DesiredDonate, DesiredInstance, DesiredSettings, DesiredState, DonateHours, InstanceKnobs,
+    default_headroom_bytes,
 };
 use crate::recipe::{is_valid_instance_id, is_valid_model_name, parse_pinned_hf_parts};
 use anyhow::{Context, Result, bail};
@@ -30,6 +31,44 @@ fn default_start_seq() -> u64 {
     1
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalDonate {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_donate_pct")]
+    pub pct: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours: Option<DonateHours>,
+    #[serde(default = "default_donate_cache_gb")]
+    pub cache_gb: u64,
+    #[serde(default = "default_donate_encoder_version")]
+    pub encoder_version: String,
+}
+
+fn default_donate_pct() -> u8 {
+    100
+}
+
+fn default_donate_cache_gb() -> u64 {
+    20
+}
+
+fn default_donate_encoder_version() -> String {
+    "latest".to_string()
+}
+
+impl Default for LocalDonate {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pct: default_donate_pct(),
+            hours: None,
+            cache_gb: default_donate_cache_gb(),
+            encoder_version: default_donate_encoder_version(),
+        }
+    }
+}
+
 /// Declarative local desired state persisted at `<state>/local.toml` when the machine
 /// runs in unlinked standalone mode (no `<state>/token`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -40,6 +79,8 @@ pub struct LocalConfig {
     pub settings: LocalSettings,
     #[serde(default)]
     pub instances: Vec<LocalInstance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donate: Option<LocalDonate>,
 }
 
 impl Default for LocalConfig {
@@ -48,6 +89,7 @@ impl Default for LocalConfig {
             version: LOCAL_STATE_VERSION,
             settings: LocalSettings::default(),
             instances: Vec::new(),
+            donate: None,
         }
     }
 }
@@ -225,6 +267,20 @@ impl LocalConfig {
             })
             .collect();
 
+        let donate = self.donate.as_ref().filter(|d| d.enabled).map(|d| {
+            let version = if d.encoder_version.trim().is_empty() {
+                default_donate_encoder_version()
+            } else {
+                d.encoder_version.clone()
+            };
+            DesiredDonate {
+                encoder_version: version,
+                pct: d.pct.min(100),
+                hours: d.hours.clone(),
+                cache_gb: d.cache_gb.max(1),
+            }
+        });
+
         DesiredState {
             settings,
             keys: Vec::new(),
@@ -232,7 +288,7 @@ impl LocalConfig {
             remove_weights: Vec::new(),
             local_network: None,
             router: None,
-            donate: None,
+            donate,
             model_loader: None,
             mentat: None,
         }

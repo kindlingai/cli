@@ -1,10 +1,14 @@
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use kindling::auth_cli::{
     CLI_TOKEN_ENV, build_cli_http_client, build_whoami_report, delete_credentials,
     exchange_campfire_key, load_credentials, login_with_device_code, login_with_pkce,
     login_with_token, portal_serve_instance, portal_stop_instances, resolve_auth_url,
     resolve_cli_portal_url, resolve_linked_machine_id, revoke_cli_token, save_credentials,
+};
+use kindling::campfire_cli::{
+    EncodeArgs, collect_campfire_status, collect_donate_status, configure_local_donate_off,
+    configure_local_donate_on, format_campfire_status, format_donate_status, run_campfire_encode,
 };
 use kindling::components::{
     self, ALLOWED_COMPONENTS, COMPONENT_MENTAT, COMPONENT_MODEL_LOADER, COMPONENT_TESSERAX,
@@ -20,6 +24,7 @@ use kindling::control::{
 use kindling::doctor::{collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
 use kindling::guard::{SysinfoMemoryReader, append_knob_flags, run_watchdog};
+use kindling::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use kindling::install_origin::detect_install_origin;
 use kindling::link::{
     ActiveLink, AdoptLocalInstance, archive_local_config_adopted, clear_local_config_instances,
@@ -383,6 +388,201 @@ enum Commands {
     },
     /// Print CLI, tesserax, and install origin information.
     Version {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Contribute quantization or hardware-test runs to Kindling Campfire.
+    Campfire {
+        #[command(subcommand)]
+        action: CampfireCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum CampfireCommands {
+    /// Run `exlr8enc site` with cooperative pause-gate supervision.
+    Encode {
+        /// Watch continuously for new Campfire quantization jobs.
+        #[arg(long)]
+        watch: bool,
+        /// Target a specific Campfire job ID.
+        #[arg(long)]
+        job: Option<String>,
+        /// Maximum Hugging Face cache size in GiB.
+        #[arg(long, default_value_t = 20)]
+        cache_gb: u64,
+        /// Cooperative pause rule (repeatable: file:<path>, proc:<name>, gpu:<pct>, hours:<HH:MM-HH:MM>, http:<url>, games).
+        #[arg(long = "pause-on")]
+        pause_on: Vec<String>,
+        /// Continuous idle dwell seconds before resuming after busy.
+        #[arg(long = "pause-idle", default_value_t = 60)]
+        pause_idle: u64,
+        /// Limit encoder VRAM budget in MiB (`EXLR8ENC_VRAM_MB`).
+        #[arg(long)]
+        vram_mb: Option<u64>,
+        /// Override Campfire base URL.
+        #[arg(long)]
+        url: Option<String>,
+        /// Path to a Campfire API key file.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Override GPU backend (auto, cuda, rocm, intel, metal).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Explicit exlr8enc component version to ensure.
+        #[arg(long)]
+        encoder_version: Option<String>,
+        /// Explicit path to an exlr8enc binary.
+        #[arg(long)]
+        exlr8enc: Option<PathBuf>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Configure or inspect idle-time background Campfire quantization donation.
+    Donate {
+        #[command(subcommand)]
+        action: CampfireDonateCommands,
+    },
+    /// Show linked Campfire contributor handle, uploaded pieces, and active runners.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override Campfire base URL.
+        #[arg(long)]
+        url: Option<String>,
+        /// Path to a Campfire API key file.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Native Rust Campfire hardware test runner (Docker, native Metal, and Kubernetes).
+    Hw(Box<CampfireHwCliArgs>),
+}
+
+#[derive(Args)]
+struct CampfireHwCliArgs {
+    /// Probe local hardware, executor, and pause-gate state offline (no auth required).
+    #[arg(long)]
+    probe: bool,
+    /// Output machine-readable JSON (for --probe).
+    #[arg(long)]
+    json: bool,
+    /// Continuously poll Campfire and run hardware test jobs when idle.
+    #[arg(long)]
+    watch: bool,
+    /// Run one probe/claim/execute cycle and exit.
+    #[arg(long)]
+    once: bool,
+    /// Test executor: auto, docker, metal (or native), or k8s.
+    #[arg(long, default_value = "auto")]
+    executor: String,
+    /// GPU backend: auto, cuda, rocm, intel, or metal.
+    #[arg(long, default_value = "auto")]
+    backend: String,
+    /// GPU index/UUID (CUDA/Metal), render node (ROCm/Intel), or PCI BDF.
+    #[arg(long)]
+    gpu: Option<String>,
+    /// Comma-separated allowlisted test suites.
+    #[arg(long, default_value = "tests")]
+    suites: String,
+    /// Cooperative pause rule (repeatable: file:<path>, proc:<name>, gpu:<pct>, hours:<HH:MM-HH:MM>, http:<url>, games).
+    #[arg(long = "pause-on")]
+    pause_on: Vec<String>,
+    /// Continuous idle dwell seconds before claiming after busy.
+    #[arg(long = "pause-idle", alias = "idle-secs", default_value_t = 60)]
+    pause_idle: u64,
+    /// Continuous busy seconds during a job before preempting.
+    #[arg(long = "busy-sustain", default_value_t = 5)]
+    busy_sustain: u64,
+    /// Watcher poll interval in seconds.
+    #[arg(long = "poll-secs", default_value_t = 5)]
+    poll_secs: u64,
+    /// Active lease heartbeat interval in seconds.
+    #[arg(long = "heartbeat-secs", default_value_t = 60)]
+    heartbeat_secs: u64,
+    /// Hard per-job timeout in seconds.
+    #[arg(long = "job-timeout-secs", default_value_t = 1800)]
+    job_timeout_secs: u64,
+    /// Probe error policy: pause (fail-closed) or resume (fail-open).
+    #[arg(long = "on-error", default_value = "pause")]
+    on_error: String,
+    /// Disable default GPU/memory guards when no --pause-on rule is given.
+    #[arg(long = "no-default-watch")]
+    no_default_watch: bool,
+    /// Override Campfire base URL.
+    #[arg(long)]
+    url: Option<String>,
+    /// Path to a Campfire API key file.
+    #[arg(long)]
+    key_file: Option<PathBuf>,
+    /// Override cache directory for downloaded bundles and weights.
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+    /// Kubernetes namespace for ephemeral test Jobs (--executor k8s).
+    #[arg(long = "k8s-namespace")]
+    k8s_namespace: Option<String>,
+    /// Pin ephemeral Kubernetes test Jobs to this node name.
+    #[arg(long = "k8s-node")]
+    k8s_node: Option<String>,
+    /// Kubernetes GPU resource key (e.g. nvidia.com/gpu, amd.com/gpu, gpu.intel.com/xe).
+    #[arg(long = "k8s-gpu-resource")]
+    k8s_gpu_resource: Option<String>,
+    /// Optional Kubernetes imagePullSecret name.
+    #[arg(long = "k8s-image-pull-secret")]
+    k8s_image_pull_secret: Option<String>,
+    /// Optional Kubernetes node taint toleration key.
+    #[arg(long = "k8s-toleration-key")]
+    k8s_toleration_key: Option<String>,
+    /// Kubernetes container CPU limit.
+    #[arg(long = "k8s-cpu-limit", default_value = "8")]
+    k8s_cpu_limit: String,
+    /// Kubernetes container memory limit.
+    #[arg(long = "k8s-mem-limit", default_value = "24Gi")]
+    k8s_mem_limit: String,
+    /// Override the state directory path.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum CampfireDonateCommands {
+    /// Enable idle-time background quantization donation (standalone mode).
+    On {
+        /// Duty-cycle percentage (1..=100).
+        #[arg(long, default_value_t = 100)]
+        pct: u8,
+        /// Local-time active window (`HH:MM-HH:MM`, supports midnight wrap).
+        #[arg(long)]
+        hours: Option<String>,
+        /// Maximum Hugging Face cache size in GiB.
+        #[arg(long, default_value_t = 20)]
+        cache_gb: u64,
+        /// Override Campfire base URL (for key exchange).
+        #[arg(long)]
+        url: Option<String>,
+        /// Optional path to a Campfire API key file to cache for background donation.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Disable idle-time background quantization donation (standalone mode).
+    Off {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show current idle donation state (standalone or Portal-synced).
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -1032,6 +1232,169 @@ async fn main() -> Result<()> {
                 tesserax_version()
             );
             Ok(())
+        }
+        Commands::Campfire { action } => cmd_campfire(action).await,
+    }
+}
+
+async fn cmd_campfire(action: CampfireCommands) -> Result<()> {
+    match action {
+        CampfireCommands::Encode {
+            watch,
+            job,
+            cache_gb,
+            pause_on,
+            pause_idle,
+            vram_mb,
+            url,
+            key_file,
+            backend,
+            encoder_version,
+            exlr8enc,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let portal_base = portal_url();
+            run_campfire_encode(
+                &paths,
+                &portal_base,
+                EncodeArgs {
+                    watch,
+                    job,
+                    cache_gb,
+                    pause_on,
+                    pause_idle_secs: pause_idle,
+                    vram_mb,
+                    url,
+                    key_file,
+                    backend,
+                    encoder_version,
+                    exlr8enc_bin: exlr8enc,
+                },
+            )
+            .await
+        }
+        CampfireCommands::Donate { action } => match action {
+            CampfireDonateCommands::On {
+                pct,
+                hours,
+                cache_gb,
+                url,
+                key_file,
+                state_dir,
+            } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let (view, warning) = configure_local_donate_on(
+                    &paths,
+                    pct,
+                    hours.as_deref(),
+                    cache_gb,
+                    url.as_deref(),
+                    key_file.as_deref(),
+                )
+                .await?;
+                println!("{}", format_donate_status(&view));
+                if let Some(msg) = warning {
+                    eprintln!("note: {msg}");
+                }
+                Ok(())
+            }
+            CampfireDonateCommands::Off { state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let view = configure_local_donate_off(&paths).await?;
+                println!("{}", format_donate_status(&view));
+                Ok(())
+            }
+            CampfireDonateCommands::Status { json, state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let view = collect_donate_status(&paths).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&view)?);
+                } else {
+                    println!("{}", format_donate_status(&view));
+                }
+                Ok(())
+            }
+        },
+        CampfireCommands::Status {
+            json,
+            url,
+            key_file,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let report =
+                collect_campfire_status(&paths, url.as_deref(), key_file.as_deref()).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", format_campfire_status(&report));
+            }
+            Ok(())
+        }
+        CampfireCommands::Hw(hw_args) => {
+            let CampfireHwCliArgs {
+                probe,
+                json,
+                watch,
+                once,
+                executor,
+                backend,
+                gpu,
+                suites,
+                pause_on,
+                pause_idle,
+                busy_sustain,
+                poll_secs,
+                heartbeat_secs,
+                job_timeout_secs,
+                on_error,
+                no_default_watch,
+                url,
+                key_file,
+                cache_dir,
+                k8s_namespace,
+                k8s_node,
+                k8s_gpu_resource,
+                k8s_image_pull_secret,
+                k8s_toleration_key,
+                k8s_cpu_limit,
+                k8s_mem_limit,
+                state_dir,
+            } = *hw_args;
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            run_campfire_hw(
+                &paths,
+                HwRunnerArgs {
+                    probe,
+                    json,
+                    watch,
+                    once,
+                    executor,
+                    backend,
+                    gpu,
+                    suites,
+                    pause_on,
+                    pause_idle_secs: pause_idle,
+                    busy_sustain_secs: busy_sustain,
+                    poll_secs,
+                    heartbeat_secs,
+                    job_timeout_secs,
+                    on_error,
+                    no_default_watch,
+                    url,
+                    key_file,
+                    cache_dir,
+                    k8s_namespace,
+                    k8s_node,
+                    k8s_gpu_resource,
+                    k8s_image_pull_secret,
+                    k8s_toleration_key,
+                    k8s_cpu_limit,
+                    k8s_mem_limit,
+                },
+            )
+            .await
         }
     }
 }
