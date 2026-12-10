@@ -198,6 +198,7 @@ pub async fn run_control_loop_with_local(
                 links: supervisor.link_reports().await,
                 donate: supervisor.donate_status().await,
                 loader: supervisor.loader_status().await,
+                mentat: supervisor.mentat_status().await,
             };
 
             let resp_res = client

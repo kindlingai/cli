@@ -56,6 +56,8 @@ pub struct SyncRequest {
     pub donate: Option<DonateStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<LoaderStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentat: Option<MentatStatus>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,6 +92,14 @@ pub enum LoaderState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LoaderStatus {
     pub state: LoaderState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MentatStatus {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_addr: Option<String>,
+    pub peers_seen: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -244,6 +254,41 @@ pub struct DesiredState {
     pub donate: Option<DesiredDonate>,
     #[serde(default)]
     pub model_loader: Option<DesiredModelLoader>,
+    #[serde(default)]
+    pub mentat: Option<DesiredMentat>,
+}
+
+fn default_mentat_port() -> u16 {
+    6379
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredMentat {
+    pub version: String,
+    pub bind: String,
+    #[serde(default = "default_mentat_port")]
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universe: Option<String>,
+    #[serde(default)]
+    pub peers: Vec<String>,
+    pub secret: String,
+}
+
+impl std::fmt::Debug for DesiredMentat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesiredMentat")
+            .field("version", &self.version)
+            .field("bind", &self.bind)
+            .field("port", &self.port)
+            .field("http_port", &self.http_port)
+            .field("universe", &self.universe)
+            .field("peers", &self.peers)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,6 +331,18 @@ pub struct LocalNetworkPeer {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MentatClusterSpec {
+    pub group: String,
+    pub ranks: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClusterSpec {
     pub run_id: String,
     pub rank: u32,
@@ -295,6 +352,8 @@ pub struct ClusterSpec {
     pub verbs: Vec<String>,
     #[serde(default)]
     pub launch_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentat: Option<MentatClusterSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

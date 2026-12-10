@@ -325,6 +325,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         peers: vec!["10.110.0.1:29500".into(), "10.110.0.2:29500".into()],
         verbs: vec![],
         launch_at: None,
+        mentat: None,
     };
     assert!(validate_cluster_spec(&valid_lan, &ifaces).is_ok());
 
@@ -334,6 +335,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         peers: vec!["127.0.0.1:29500".into(), "127.0.0.1:29501".into()],
         verbs: vec![],
         launch_at: None,
+        mentat: None,
     };
     assert!(validate_cluster_spec(&valid_loopback, &ifaces).is_ok());
 
@@ -344,6 +346,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         peers: vec!["10.110.0.1:29500".into(), "203.0.113.5:29500".into()],
         verbs: vec![],
         launch_at: None,
+        mentat: None,
     };
     assert!(validate_cluster_spec(&off_net, &ifaces).is_err());
 
@@ -354,6 +357,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         peers: vec!["127.0.0.1:29499".into(), "127.0.0.1:29501".into()],
         verbs: vec![],
         launch_at: None,
+        mentat: None,
     };
     assert!(validate_cluster_spec(&bad_port, &ifaces).is_err());
 
@@ -364,6 +368,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         peers: vec!["127.0.0.1:29500".into(), "127.0.0.1:29501".into()],
         verbs: vec![],
         launch_at: None,
+        mentat: None,
     };
     assert!(validate_cluster_spec(&bad_rank, &ifaces).is_err());
 
@@ -374,6 +379,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         peers: vec!["127.0.0.1:29500".into(), "127.0.0.1:29501".into()],
         verbs: vec!["nonexistent_hca_999".into()],
         launch_at: None,
+        mentat: None,
     };
     assert!(validate_cluster_spec(&bad_verb, &ifaces).is_err());
 }
@@ -424,6 +430,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
             peers: peers.clone(),
             verbs: vec![],
             launch_at: None,
+            mentat: None,
         }),
     );
     let inst1_base = make_instance(
@@ -436,6 +443,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
             peers: peers.clone(),
             verbs: vec![],
             launch_at: None,
+            mentat: None,
         }),
     );
 
@@ -776,6 +784,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
             peers: peers.clone(),
             verbs: vec![],
             launch_at: Some(past_launch_s),
+            mentat: None,
         }),
     );
     sup_miss
@@ -807,6 +816,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
             peers: vec!["127.0.0.1:29500".into(), "203.0.113.5:29500".into()],
             verbs: vec![],
             launch_at: None,
+            mentat: None,
         }),
     );
     sup_miss

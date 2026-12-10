@@ -3,17 +3,18 @@ use crate::guard::{
     DiskReader, INSTANCE_OOM_SCORE_ADJ, StatvfsDiskReader, WEIGHTS_SCAN_INTERVAL,
     append_cluster_flags, append_knob_flags, apply_linux_isolation, check_admission,
     check_disk_space, check_live_disk_space, cleanup_linux_cgroup, dir_size_bytes,
-    parse_fetch_progress_line, process_remove_weights, scan_weights_dir,
+    parse_fetch_progress_line, process_remove_weights, scan_weights_dir, should_use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
 use crate::machine::apply_tesserax_env;
+use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, DonateStatus,
     FetchProgress, HealthInstance, InstanceReason, InstanceState, InstanceStatus, LinkReport,
-    LoaderState, LoaderStatus, RouterSpec,
+    LoaderState, LoaderStatus, MentatClusterSpec, MentatStatus, RouterSpec,
 };
 use crate::recipe::{
     ValidatedRecipe, effective_model_name, is_valid_instance_id, validate_knobs, validate_recipe,
@@ -196,6 +197,7 @@ pub struct Supervisor {
     router: RwLock<Option<RouterSpec>>,
     donate: RwLock<Option<Arc<DonateManager>>>,
     loader: RwLock<Option<Arc<LoaderManager>>>,
+    mentat: RwLock<Option<Arc<MentatManager>>>,
 }
 
 impl Supervisor {
@@ -294,6 +296,7 @@ impl Supervisor {
             router: RwLock::new(None),
             donate: RwLock::new(None),
             loader: RwLock::new(None),
+            mentat: RwLock::new(None),
         })
     }
 
@@ -305,6 +308,10 @@ impl Supervisor {
         *self.loader.write().await = Some(loader);
     }
 
+    pub async fn attach_mentat(&self, mentat: Arc<MentatManager>) {
+        *self.mentat.write().await = Some(mentat);
+    }
+
     pub async fn donate_status(&self) -> Option<DonateStatus> {
         let mgr = self.donate.read().await.clone()?;
         mgr.status().await
@@ -313,6 +320,16 @@ impl Supervisor {
     pub async fn loader_status(&self) -> Option<LoaderStatus> {
         let mgr = self.loader.read().await.clone()?;
         mgr.status().await
+    }
+
+    pub async fn mentat_status(&self) -> Option<MentatStatus> {
+        let mgr = self.mentat.read().await.clone()?;
+        mgr.status().await
+    }
+
+    pub async fn mentat_control_addr(&self) -> Option<String> {
+        let mgr = self.mentat.read().await.clone()?;
+        mgr.control_addr().await
     }
 
     pub fn total_memory_bytes(&self) -> u64 {
@@ -508,6 +525,12 @@ impl Supervisor {
             && process_remove_weights(&self.paths, &desired.remove_weights, &desired.instances)
         {
             self.refresh_weights().await;
+        }
+
+        // Update optional managed mentat mesh before loader and cluster instances so
+        // model-loader and tesserax ranks can immediately use its endpoint.
+        if let Some(mentat) = self.mentat.read().await.clone() {
+            mentat.apply_desired(desired.mentat.clone()).await;
         }
 
         // Update optional model-loader (Phase 10) before launching instances so non-gated instances
@@ -866,12 +889,15 @@ impl Supervisor {
                     .fold(0u64, u64::saturating_add)
             };
             let instance_dir = self.paths.instance_dir(&inst.instance_id);
+            let mentat_addr = self.mentat_control_addr().await;
             let need_bytes = match check_admission(
                 &self.tesserax_bin,
                 &self.paths,
                 &instance_dir,
                 &inst.knobs,
                 inst.cluster.as_ref(),
+                mentat_addr.as_deref(),
+                &self.tesserax_version,
                 inst.budget_bytes,
                 active_budget_sum,
                 headroom_bytes,
@@ -1081,6 +1107,9 @@ impl Supervisor {
         if let Some(loader) = self.loader.read().await.clone() {
             loader.stop().await;
         }
+        if let Some(mentat) = self.mentat.read().await.clone() {
+            mentat.stop().await;
+        }
     }
 
     pub async fn handle_machine_revoked(&self) {
@@ -1090,6 +1119,9 @@ impl Supervisor {
         }
         if let Some(loader) = self.loader.read().await.clone() {
             loader.cleanup_on_revoke().await;
+        }
+        if let Some(mentat) = self.mentat.read().await.clone() {
+            mentat.cleanup_on_revoke().await;
         }
     }
 
@@ -1493,69 +1525,76 @@ impl Supervisor {
         let log_path = self.paths.instance_log_file(&id);
         let port_path = self.paths.instance_port_file(&id);
 
-        // Armed: weights are cached, waiting for portal to coordinate launch_at.
-        self.update_instance(&id, |m| {
-            m.state = InstanceState::Armed;
-            m.reason = None;
-            m.progress = None;
-        })
-        .await;
+        let mentat_addr = self.mentat_control_addr().await;
+        let use_mentat =
+            should_use_mentat_cluster(&cluster, mentat_addr.as_deref(), &self.tesserax_version)
+                .is_some();
 
-        let launch_at = loop {
-            if stop_rx.borrow().is_some() {
-                return;
-            }
-            if let Some(ts) = *launch_rx.borrow() {
-                break ts;
-            }
-            tokio::select! {
-                res = launch_rx.changed() => {
-                    if res.is_err() {
-                        return;
-                    }
-                }
-                _ = stop_rx.changed() => {
-                    if stop_rx.borrow().is_some() {
-                        return;
-                    }
-                }
-            }
-        };
-
-        let now_ms = self.server_now_ms();
-        let launch_ms = launch_at.saturating_mul(1000);
-        if now_ms > launch_ms.saturating_add(5_000) {
-            append_instance_refusal_log(
-                &self.paths,
-                &id,
-                InstanceReason::MissedLaunch,
-                &format!("missed cluster launch_at={launch_at} (server_now_ms={now_ms})"),
-            );
-            self.record_halted(
-                &id,
-                inst.start_seq,
-                InstanceState::Failed,
-                InstanceReason::MissedLaunch,
-                need_bytes,
-            )
-            .await;
+        if !use_mentat {
+            // Armed: weights are cached, waiting for portal to coordinate launch_at.
             self.update_instance(&id, |m| {
-                m.state = InstanceState::Failed;
-                m.reason = Some(InstanceReason::MissedLaunch);
+                m.state = InstanceState::Armed;
+                m.reason = None;
                 m.progress = None;
-                m.stop_tx = None;
             })
             .await;
-            return;
-        }
 
-        if launch_ms > now_ms {
-            let wait_dur = Duration::from_millis(launch_ms - now_ms);
-            tokio::select! {
-                _ = tokio::time::sleep(wait_dur) => {}
-                _ = stop_rx.changed() => {
-                    if stop_rx.borrow().is_some() {
-                        return;
+            let launch_at = loop {
+                if stop_rx.borrow().is_some() {
+                    return;
+                }
+                if let Some(ts) = *launch_rx.borrow() {
+                    break ts;
+                }
+                tokio::select! {
+                    res = launch_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                    _ = stop_rx.changed() => {
+                        if stop_rx.borrow().is_some() {
+                            return;
+                        }
+                    }
+                }
+            };
+
+            let now_ms = self.server_now_ms();
+            let launch_ms = launch_at.saturating_mul(1000);
+            if now_ms > launch_ms.saturating_add(5_000) {
+                append_instance_refusal_log(
+                    &self.paths,
+                    &id,
+                    InstanceReason::MissedLaunch,
+                    &format!("missed cluster launch_at={launch_at} (server_now_ms={now_ms})"),
+                );
+                self.record_halted(
+                    &id,
+                    inst.start_seq,
+                    InstanceState::Failed,
+                    InstanceReason::MissedLaunch,
+                    need_bytes,
+                )
+                .await;
+                self.update_instance(&id, |m| {
+                    m.state = InstanceState::Failed;
+                    m.reason = Some(InstanceReason::MissedLaunch);
+                    m.progress = None;
+                    m.stop_tx = None;
+                })
+                .await;
+                return;
+            }
+
+            if launch_ms > now_ms {
+                let wait_dur = Duration::from_millis(launch_ms - now_ms);
+                tokio::select! {
+                    _ = tokio::time::sleep(wait_dur) => {}
+                    _ = stop_rx.changed() => {
+                        if stop_rx.borrow().is_some() {
+                            return;
+                        }
                     }
                 }
             }
@@ -1614,7 +1653,12 @@ impl Supervisor {
                 .arg(key);
         }
         append_knob_flags(&mut cmd, &inst.knobs);
-        append_cluster_flags(&mut cmd, &cluster);
+        append_cluster_flags(
+            &mut cmd,
+            &cluster,
+            mentat_addr.as_deref(),
+            &self.tesserax_version,
+        );
         let loader_store = self.loader_store_for_instance(&inst).await;
         apply_tesserax_env(
             &mut cmd,
@@ -2196,7 +2240,7 @@ fn append_instance_refusal_log(
     }
 }
 
-pub(crate) fn open_truncated_log(path: &Path) -> std::io::Result<(fs::File, fs::File)> {
+pub fn open_truncated_log(path: &Path) -> std::io::Result<(fs::File, fs::File)> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -2310,8 +2354,53 @@ fn is_valid_verb_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+fn validate_mentat_cluster_spec(mentat: &MentatClusterSpec) -> Result<(), String> {
+    let group = mentat.group.trim();
+    if group.is_empty()
+        || group.len() > 64
+        || !group
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(format!("invalid cluster mentat group `{}`", mentat.group));
+    }
+    if mentat.ranks == 0 || mentat.ranks > 16 {
+        return Err(format!(
+            "cluster mentat ranks {} must be between 1 and 16",
+            mentat.ranks
+        ));
+    }
+    if let Some(ref shape) = mentat.shape {
+        let s = shape.trim();
+        if !matches!(s, "mesh" | "ring") {
+            return Err(format!(
+                "invalid cluster mentat shape `{shape}` (expected mesh or ring)"
+            ));
+        }
+        if s == "ring" && !(2..=4).contains(&mentat.ranks) {
+            return Err(format!(
+                "cluster mentat ring shape requires 2..=4 ranks, got {}",
+                mentat.ranks
+            ));
+        }
+    }
+    if let Some(port) = mentat.peer_port
+        && port == 0
+    {
+        return Err("cluster mentat peer_port must be positive".to_string());
+    }
+    Ok(())
+}
+
 /// Validates a `ClusterSpec` against local interfaces and `/sys/class/infiniband`.
 pub fn validate_cluster_spec(cluster: &ClusterSpec, ifaces: &[Interface]) -> Result<(), String> {
+    if let Some(ref mentat) = cluster.mentat {
+        validate_mentat_cluster_spec(mentat)?;
+        if cluster.peers.is_empty() {
+            return Ok(());
+        }
+    }
+
     if cluster.peers.len() < 2 || cluster.peers.len() > 16 {
         return Err(format!(
             "cluster peers count {} must be between 2 and 16",

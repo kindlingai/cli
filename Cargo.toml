@@ -27,6 +27,11 @@ name = "fake_model_loader"
 path = "tests/fake_model_loader.rs"
 harness = false
 
+[[test]]
+name = "fake_mentatd"
+path = "tests/fake_mentatd.rs"
+harness = false
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

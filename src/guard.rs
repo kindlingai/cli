@@ -2,7 +2,9 @@ use crate::donate::DonateManager;
 use crate::loader::loader_model_name;
 use crate::machine::{MachineProbe, apply_tesserax_env, probe_machine};
 use crate::paths::{InstallMode, Paths};
-use crate::proto::{ClusterSpec, DesiredInstance, InstanceKnobs, InstanceReason};
+use crate::proto::{
+    ClusterSpec, DesiredInstance, InstanceKnobs, InstanceReason, MentatClusterSpec,
+};
 use crate::recipe::validate_recipe;
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
@@ -119,8 +121,74 @@ pub fn append_knob_flags(cmd: &mut Command, knobs: &InstanceKnobs) {
     }
 }
 
+/// Minimum `tesserax` version that supports native `--mentat` cluster convergence.
+pub const MIN_TESSERAX_MENTAT_VERSION: &str = "0.6.12";
+
+/// Returns true if `tesserax_version` is `>= 0.6.12` (the first release with native `--mentat`).
+pub fn tesserax_supports_mentat(tesserax_version: &str) -> bool {
+    let clean = tesserax_version.trim().trim_start_matches('v');
+    let Ok(cur) = semver::Version::parse(clean) else {
+        return false;
+    };
+    let Ok(min) = semver::Version::parse(MIN_TESSERAX_MENTAT_VERSION) else {
+        return false;
+    };
+    cur >= min
+}
+
+/// Returns `Some((mentat_spec, control_addr))` when the cluster should launch using
+/// `tesserax serve --mentat` instead of static `--rank`/`--peers`.
+pub fn should_use_mentat_cluster<'a>(
+    cluster: &'a ClusterSpec,
+    mentat_control_addr: Option<&'a str>,
+    tesserax_version: &str,
+) -> Option<(&'a MentatClusterSpec, &'a str)> {
+    let spec = cluster.mentat.as_ref()?;
+    let addr = mentat_control_addr
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if !tesserax_supports_mentat(tesserax_version) {
+        return None;
+    }
+    Some((spec, addr))
+}
+
 /// Appends multi-node cluster rank flags to a `tesserax` `size` or `serve` command.
-pub fn append_cluster_flags(cmd: &mut Command, cluster: &ClusterSpec) {
+/// Uses `--mentat <addr> --group <group> --ranks <ranks>` (plus optional `--head`,
+/// `--mentat-shape`, `--peer-port`) when `cluster.mentat` is present, Mentat is running,
+/// and `tesserax >= 0.6.12`; otherwise falls back to static `--rank`/`--peers`/`--verbs`.
+pub fn append_cluster_flags(
+    cmd: &mut Command,
+    cluster: &ClusterSpec,
+    mentat_control_addr: Option<&str>,
+    tesserax_version: &str,
+) {
+    if let Some((mentat, addr)) =
+        should_use_mentat_cluster(cluster, mentat_control_addr, tesserax_version)
+    {
+        cmd.arg("--mentat").arg(addr);
+        cmd.arg("--group").arg(&mentat.group);
+        cmd.arg("--ranks").arg(mentat.ranks.to_string());
+        if let Some(ref head) = mentat.head {
+            let trimmed = head.trim();
+            if !trimmed.is_empty() {
+                cmd.arg("--head").arg(trimmed);
+            }
+        }
+        if let Some(ref shape) = mentat.shape {
+            let trimmed = shape.trim();
+            if !trimmed.is_empty() {
+                cmd.arg("--mentat-shape").arg(trimmed);
+            }
+        }
+        if let Some(peer_port) = mentat.peer_port
+            && peer_port > 0
+        {
+            cmd.arg("--peer-port").arg(peer_port.to_string());
+        }
+        return;
+    }
+
     cmd.arg("--rank").arg(cluster.rank.to_string());
     cmd.arg("--peers").arg(cluster.peers.join(","));
     if !cluster.verbs.is_empty() {
@@ -137,19 +205,22 @@ pub fn parse_size_json(stdout: &str) -> Result<TesseraxSizeOutput> {
     serde_json::from_str(line).context("failed to parse tesserax size JSON")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn probe_size(
     tesserax_bin: &Path,
     paths: &Paths,
     instance_dir: &Path,
     knobs: &InstanceKnobs,
     cluster: Option<&ClusterSpec>,
+    mentat_control_addr: Option<&str>,
+    tesserax_version: &str,
     budget_bytes: u64,
 ) -> Result<TesseraxSizeOutput> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(instance_dir).arg("size");
     append_knob_flags(&mut cmd, knobs);
     if let Some(c) = cluster {
-        append_cluster_flags(&mut cmd, c);
+        append_cluster_flags(&mut cmd, c, mentat_control_addr, tesserax_version);
     }
     apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), None);
 
@@ -269,6 +340,8 @@ pub async fn check_admission(
     instance_dir: &Path,
     knobs: &InstanceKnobs,
     cluster: Option<&ClusterSpec>,
+    mentat_control_addr: Option<&str>,
+    tesserax_version: &str,
     budget_bytes: u64,
     active_budget_sum: u64,
     headroom_bytes: u64,
@@ -310,6 +383,8 @@ pub async fn check_admission(
         instance_dir,
         knobs,
         cluster,
+        mentat_control_addr,
+        tesserax_version,
         budget_bytes,
     )
     .await

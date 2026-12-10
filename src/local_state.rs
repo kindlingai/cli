@@ -234,6 +234,7 @@ impl LocalConfig {
             router: None,
             donate: None,
             model_loader: None,
+            mentat: None,
         }
     }
 

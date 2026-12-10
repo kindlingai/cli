@@ -7,9 +7,10 @@ use kindling::auth_cli::{
     resolve_cli_portal_url, resolve_linked_machine_id, revoke_cli_token, save_credentials,
 };
 use kindling::components::{
-    self, ALLOWED_COMPONENTS, COMPONENT_TESSERAX, build_http_client, components_status,
-    ensure_with_config, export_components_from_cache, export_components_from_portal,
-    import_components, prune_components, resolve_channel_version, verify_components,
+    self, ALLOWED_COMPONENTS, COMPONENT_MENTAT, COMPONENT_MODEL_LOADER, COMPONENT_TESSERAX,
+    build_http_client, components_status, ensure_with_config, export_components_from_cache,
+    export_components_from_portal, import_components, prune_components, resolve_channel_version,
+    verify_components,
 };
 use kindling::control::{
     AddInstanceRequest, ControlContext, ControlInstanceView, ControlStatusResponse,
@@ -24,7 +25,12 @@ use kindling::link::{
     ActiveLink, AdoptLocalInstance, archive_local_config_adopted, clear_local_config_instances,
     link_machine_with_user_token, run_device_link_flow, unlink_machine,
 };
-use kindling::loader::LoaderManager;
+use kindling::loader::{
+    DEFAULT_LOADER_PORT, DEFAULT_LOADER_VERSION, LoaderCatalog, LoaderManager,
+    StandaloneLoaderConfig, build_loader_serve_args, query_loader_catalog_sync, query_loader_peers,
+    query_standalone_loader_status, render_catalog_toml, resolve_loader_bin,
+    save_standalone_loader_config, validate_loader_network,
+};
 use kindling::local_state::{
     LocalInstance, generate_instance_id, is_linked, load_local_config,
     load_or_default_local_config, save_local_config,
@@ -34,20 +40,32 @@ use kindling::machine::{
     MachineProbe, apply_tesserax_env, detect_backend_native, get_hostname, host_available_bytes,
     probe_machine,
 };
+use kindling::mentat::{
+    DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
+    DEFAULT_MENTAT_VERSION, MentatManager, MeshConfig, MeshInitOptions, build_mentatd_daemon_args,
+    check_mentat_health, default_lan_bind_ip, detect_running_standalone_mentat, init_mesh,
+    load_mesh_config, query_standalone_mesh_status, read_live_pid, remove_mentat_secret,
+    resolve_http_port, resolve_mentat_bin, resolve_mentat_serve_bin, save_mesh_config,
+    stop_pid_file, validate_mentat_network, write_mentat_secret,
+};
 use kindling::metrics::{MetricsStore, run_metrics_flusher};
 use kindling::models_cli::{
     clear_hf_token, hf_token_status, list_cached_models, pull_model, remove_cached_model,
     set_hf_token, set_hf_token_from_stdin,
 };
+use kindling::net::interfaces;
 use kindling::paths::{Paths, read_trimmed_secret, write_atomic};
-use kindling::proto::{GIB, InstanceKnobs, LocalStatus, MachineInventory, UpdateSpec};
+use kindling::proto::{
+    DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, LocalStatus, MachineInventory,
+    UpdateSpec,
+};
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
 use kindling::recipe::validate_knobs;
 use kindling::recipes_cli::{
     ListFilters, check_recipe_path, fetch_entry_recipe_toml, fetch_index, fetch_recipe_folder,
     filter_recipes, find_recipe, resolve_recipe_target, run_recipe_size,
 };
-use kindling::supervisor::{Supervisor, terminate_child};
+use kindling::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use kindling::sync::run_control_loop_with_local;
 use kindling::uninstall::{self, HostEnv, OsCommandRunner};
 use kindling::update::{
@@ -212,6 +230,17 @@ enum Commands {
         #[command(subcommand)]
         action: ModelCommands,
     },
+    /// Manage the local Mentat LAN mesh daemon and optional router.
+    #[command(visible_alias = "mentat")]
+    Mesh {
+        #[command(subcommand)]
+        action: MeshCommands,
+    },
+    /// Manage the local LAN weight distribution daemon (model-loader).
+    Loader {
+        #[command(subcommand)]
+        action: LoaderCommands,
+    },
     /// Manage the local Kindling daemon process.
     Daemon {
         #[command(subcommand)]
@@ -354,6 +383,179 @@ enum Commands {
     },
     /// Print CLI, tesserax, and install origin information.
     Version {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum MeshCommands {
+    /// Generate a 256-bit mesh secret (mode 0600) and write `<state>/mentat/mesh.toml`.
+    Init {
+        /// Local LAN IPv4 address to bind (auto-detected if omitted).
+        #[arg(long)]
+        bind: Option<String>,
+        /// Mentat control TCP port (default: 6379).
+        #[arg(long, default_value_t = DEFAULT_MENTAT_PORT)]
+        port: u16,
+        /// Mentat HTTP status TCP port (defaults to port + 1).
+        #[arg(long)]
+        http_port: Option<u16>,
+        /// Optional mentatd-serve router port (default: 6381).
+        #[arg(long, default_value_t = DEFAULT_MENTAT_ROUTER_PORT)]
+        router_port: u16,
+        /// Mesh universe name (default: default).
+        #[arg(long, default_value = DEFAULT_MENTAT_UNIVERSE)]
+        universe: String,
+        /// Comma-separated peer control addresses (`ip:port`).
+        #[arg(long, value_delimiter = ',')]
+        peers: Vec<String>,
+        /// Mentat component version (default: 0.28.0).
+        #[arg(long, default_value = DEFAULT_MENTAT_VERSION)]
+        version: String,
+        /// Overwrite existing mesh.toml and regenerate secret.
+        #[arg(long)]
+        force: bool,
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Start the managed mentatd mesh daemon bound to a verified local LAN address.
+    Up {
+        /// Override local LAN IPv4 address.
+        #[arg(long)]
+        bind: Option<String>,
+        /// Override control TCP port.
+        #[arg(long)]
+        port: Option<u16>,
+        /// Override HTTP status TCP port.
+        #[arg(long)]
+        http_port: Option<u16>,
+        /// Override comma-separated peer control addresses (`ip:port`).
+        #[arg(long, value_delimiter = ',')]
+        peers: Vec<String>,
+        /// Copy mesh secret from this file into `<state>/mentat/secret` (mode 0600).
+        #[arg(long)]
+        secret_file: Option<PathBuf>,
+        /// Override mesh universe name.
+        #[arg(long)]
+        universe: Option<String>,
+        /// Override mentat component version.
+        #[arg(long)]
+        version: Option<String>,
+        /// Explicit path to the mentatd binary.
+        #[arg(long)]
+        mentat_bin: Option<PathBuf>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Stop the managed mentatd daemon and optional router.
+    Down {
+        /// Also delete `<state>/mentat/secret`.
+        #[arg(long)]
+        purge_secret: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show local mesh configuration, health, and discovered peers.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Manage the optional mentatd-serve LAN OpenAI and MCP router.
+    Router {
+        #[command(subcommand)]
+        action: MeshRouterCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum MeshRouterCommands {
+    /// Start the mentatd-serve LAN router.
+    Up {
+        /// Router listening port (defaults to router_port in mesh.toml or 6381).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Explicit path to the mentatd binary (used to locate sibling mentatd-serve).
+        #[arg(long)]
+        mentat_bin: Option<PathBuf>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Stop the mentatd-serve LAN router.
+    Down {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show mentatd-serve router status.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LoaderCommands {
+    /// Start the managed model-loader daemon under `<state>/loader`.
+    Up {
+        /// LAN HTTP listen address (`ip:port`). Auto-detected on LAN if omitted.
+        #[arg(long)]
+        listen: Option<String>,
+        /// Comma-separated static peer addresses (`ip:port`).
+        #[arg(long, value_delimiter = ',')]
+        peers: Vec<String>,
+        /// Peer discovery backend (`auto`, `mentat`, or `static`).
+        #[arg(long, default_value = "auto")]
+        discovery: String,
+        /// Explicit local mentatd HTTP base URL for `--discovery mentat`.
+        #[arg(long)]
+        mentat_url: Option<String>,
+        /// model-loader component version (default: 0.2.0).
+        #[arg(long, default_value = DEFAULT_LOADER_VERSION)]
+        version: String,
+        /// Explicit path to the model-loader binary.
+        #[arg(long)]
+        loader_bin: Option<PathBuf>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Stop the managed model-loader daemon.
+    Down {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Query model-loader Unix socket status (`/catalog` and `/requests`).
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show discovered LAN model-loader peers.
+    Peers {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -771,6 +973,8 @@ async fn main() -> Result<()> {
         } => cmd_doctor(json, state_dir, tesserax).await,
         Commands::Recipes { action } => cmd_recipes(action).await,
         Commands::Models { action } => cmd_models(action).await,
+        Commands::Mesh { action } => cmd_mesh(action).await,
+        Commands::Loader { action } => cmd_loader(action).await,
         Commands::Daemon { action } => cmd_daemon(action).await,
         Commands::Login {
             device,
@@ -1042,11 +1246,19 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
     );
     supervisor.attach_donate(Arc::clone(&donate)).await;
 
+    let mentat = MentatManager::new(
+        paths.clone(),
+        portal_base.clone(),
+        probe.inventory.backend.clone(),
+    );
+    supervisor.attach_mentat(Arc::clone(&mentat)).await;
+
     let loader = LoaderManager::new(
         paths.clone(),
         portal_base.clone(),
         probe.inventory.backend.clone(),
     );
+    loader.attach_mentat(Arc::clone(&mentat)).await;
     supervisor.attach_loader(Arc::clone(&loader)).await;
 
     let proxy_ctx = ProxyContext::new(
@@ -3101,6 +3313,641 @@ async fn cmd_update(
     Ok(())
 }
 
+async fn cmd_mesh(action: MeshCommands) -> Result<()> {
+    match action {
+        MeshCommands::Init {
+            bind,
+            port,
+            http_port,
+            router_port,
+            universe,
+            peers,
+            version,
+            force,
+            json,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let ifaces = interfaces();
+            let res = init_mesh(
+                &paths,
+                MeshInitOptions {
+                    bind,
+                    port,
+                    http_port,
+                    router_port,
+                    universe,
+                    peers,
+                    version,
+                    force,
+                },
+                &ifaces,
+                cfg!(debug_assertions),
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+                return Ok(());
+            }
+            println!(
+                "Initialized Mentat mesh config: {}",
+                res.config_path.display()
+            );
+            println!(
+                "Secret file (mode 0600):        {}",
+                res.secret_path.display()
+            );
+            println!("Bind IP:                        {}", res.config.bind);
+            println!(
+                "Control address:                {}",
+                res.config.control_addr()
+            );
+            println!("HTTP status URL:                {}", res.config.http_url());
+            println!("Universe:                       {}", res.config.universe);
+            println!();
+            println!("Next steps:");
+            println!("  1. Start this node:  kindling mesh up");
+            println!(
+                "  2. Copy {} (mode 0600) to peer nodes and run:",
+                res.secret_path.display()
+            );
+            println!(
+                "     kindling mesh up --peers {} --secret-file <secret-path>",
+                res.config.control_addr()
+            );
+            Ok(())
+        }
+        MeshCommands::Up {
+            bind,
+            port,
+            http_port,
+            peers,
+            secret_file,
+            universe,
+            version,
+            mentat_bin,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let ifaces = interfaces();
+            let existing = load_mesh_config(&paths)?;
+
+            if let Some(ref src_secret) = secret_file {
+                let raw = fs::read_to_string(src_secret).with_context(|| {
+                    format!("failed to read secret file {}", src_secret.display())
+                })?;
+                write_mentat_secret(&paths, &raw)?;
+            }
+
+            let secret = read_trimmed_secret(&paths.mentat_secret_file()).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "mesh secret missing at {}; run `kindling mesh init` or pass `--secret-file`",
+                    paths.mentat_secret_file().display()
+                )
+            })?;
+
+            let bind_str = match bind {
+                Some(b) => b,
+                None => match existing.as_ref() {
+                    Some(cfg) => cfg.bind.clone(),
+                    None => default_lan_bind_ip(&ifaces)
+                        .map(|ip| ip.to_string())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "no private LAN IPv4 interface detected; pass `--bind <lan-ip>`"
+                            )
+                        })?,
+                },
+            };
+            let resolved_port = port
+                .or_else(|| existing.as_ref().map(|c| c.port))
+                .unwrap_or(DEFAULT_MENTAT_PORT);
+            let resolved_http_port = http_port
+                .or_else(|| existing.as_ref().map(|c| c.http_port))
+                .unwrap_or_else(|| resolve_http_port(resolved_port, None));
+            let resolved_router_port = existing
+                .as_ref()
+                .map(|c| c.router_port)
+                .unwrap_or(DEFAULT_MENTAT_ROUTER_PORT);
+            let resolved_universe = universe
+                .or_else(|| existing.as_ref().map(|c| c.universe.clone()))
+                .unwrap_or_else(|| DEFAULT_MENTAT_UNIVERSE.to_string());
+            let resolved_version = version
+                .or_else(|| existing.as_ref().map(|c| c.version.clone()))
+                .unwrap_or_else(|| DEFAULT_MENTAT_VERSION.to_string());
+            let resolved_peers = if !peers.is_empty() {
+                peers
+            } else {
+                existing.map(|c| c.peers).unwrap_or_default()
+            };
+
+            let desired = DesiredMentat {
+                version: resolved_version.clone(),
+                bind: bind_str,
+                port: resolved_port,
+                http_port: Some(resolved_http_port),
+                universe: Some(resolved_universe.clone()),
+                peers: resolved_peers,
+                secret,
+            };
+            let validated = validate_mentat_network(&desired, &ifaces, cfg!(debug_assertions))
+                .map_err(|e| anyhow::anyhow!("refusing mentat start: {e}"))?;
+
+            let cfg = MeshConfig {
+                version: resolved_version,
+                bind: validated.bind.to_string(),
+                port: validated.port,
+                http_port: validated.http_port,
+                router_port: resolved_router_port,
+                universe: resolved_universe,
+                peers: validated.peers.clone(),
+            };
+            save_mesh_config(&paths, &cfg)?;
+
+            let bin_path = match resolve_mentat_bin(&paths, mentat_bin.as_deref()) {
+                Some(p) => p,
+                None => {
+                    let backend = detect_backend_native();
+                    components::ensure(
+                        &portal_url(),
+                        &paths,
+                        COMPONENT_MENTAT,
+                        &cfg.version,
+                        backend,
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("failed to fetch mentat component: {e}"))?
+                }
+            };
+
+            // Stop any previously running standalone mentatd first.
+            let pid_file = paths.mentat_pid_file();
+            if read_live_pid(&pid_file).is_some() {
+                stop_pid_file(&pid_file, Duration::from_secs(10)).await;
+            }
+
+            let mentat_dir = paths.mentat_dir();
+            fs::create_dir_all(&mentat_dir)?;
+            let log_path = mentat_dir.join("log");
+            let head_json = paths.mentat_head_json_file();
+            let _ = fs::remove_file(&head_json);
+            let (stdout_file, stderr_file) = open_truncated_log(&log_path)
+                .map_err(|e| anyhow::anyhow!("failed to open {}: {e}", log_path.display()))?;
+
+            let args = build_mentatd_daemon_args(
+                validated.bind,
+                validated.port,
+                validated.http_port,
+                &head_json,
+                &validated.peers,
+            );
+            let mut cmd = std::process::Command::new(&bin_path);
+            cmd.args(&args);
+            cmd.env_clear();
+            cmd.env("PATH", "/usr/bin:/bin");
+            cmd.env("HOME", &mentat_dir);
+            cmd.env("MENTAT_SECRET_FILE", paths.mentat_secret_file());
+            if !cfg.universe.trim().is_empty() {
+                cmd.env("MENTAT_UNIVERSE", cfg.universe.trim());
+            }
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::from(stdout_file))
+                .stderr(Stdio::from(stderr_file));
+
+            let child = cmd
+                .spawn()
+                .with_context(|| format!("failed to spawn {}", bin_path.display()))?;
+            let pid = child.id();
+            write_atomic(&pid_file, format!("{pid}\n").as_bytes(), false)?;
+
+            let http_url = cfg.http_url();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut healthy = false;
+            while Instant::now() < deadline {
+                if check_mentat_health(&http_url).await {
+                    healthy = true;
+                    break;
+                }
+                if read_live_pid(&pid_file).is_none() {
+                    bail!(
+                        "mentatd exited before becoming ready (see {})",
+                        log_path.display()
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+
+            if healthy {
+                println!(
+                    "Mentat mesh running (pid {pid}, control {}, http {})",
+                    cfg.control_addr(),
+                    http_url
+                );
+            } else {
+                println!(
+                    "Mentat mesh started (pid {pid}, control {}, health check still pending; see {})",
+                    cfg.control_addr(),
+                    log_path.display()
+                );
+            }
+            Ok(())
+        }
+        MeshCommands::Down {
+            purge_secret,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let router_stopped =
+                stop_pid_file(&paths.mentat_router_pid_file(), Duration::from_secs(5)).await;
+            let daemon_stopped =
+                stop_pid_file(&paths.mentat_pid_file(), Duration::from_secs(10)).await;
+            let _ = fs::remove_file(paths.mentat_head_json_file());
+            if purge_secret {
+                remove_mentat_secret(&paths);
+            }
+            if daemon_stopped || router_stopped {
+                println!("Stopped Mentat mesh.");
+            } else {
+                println!("Mentat mesh is not running.");
+            }
+            Ok(())
+        }
+        MeshCommands::Status { json, state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let status = query_standalone_mesh_status(&paths).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                return Ok(());
+            }
+            if !status.initialized {
+                println!("Mentat mesh: not initialized (run `kindling mesh init`)");
+                return Ok(());
+            }
+            println!("State:        {}", status.state);
+            if let Some(pid) = status.pid {
+                println!("PID:          {pid}");
+            }
+            if let Some(ref addr) = status.control_addr {
+                println!("Control addr: {addr}");
+            }
+            if let Some(ref url) = status.http_url {
+                println!("HTTP URL:     {url}");
+            }
+            if let Some(ref u) = status.universe {
+                println!("Universe:     {u}");
+            }
+            println!(
+                "Secret file:  {}",
+                if status.secret_present {
+                    "present (0600)"
+                } else {
+                    "missing"
+                }
+            );
+            println!("Peers seen:   {}", status.peers_seen);
+            if let Some(ref nid) = status.node_id {
+                println!("Node ID:      {nid}");
+            }
+            if let Some(ref head) = status.head {
+                println!("Head:         {head}");
+            }
+            println!(
+                "Router:       {}",
+                if status.router_running {
+                    format!(
+                        "running (port {})",
+                        status.router_port.unwrap_or(DEFAULT_MENTAT_ROUTER_PORT)
+                    )
+                } else {
+                    "off".to_string()
+                }
+            );
+            Ok(())
+        }
+        MeshCommands::Router { action } => match action {
+            MeshRouterCommands::Up {
+                port,
+                mentat_bin,
+                state_dir,
+            } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let ep = detect_running_standalone_mentat(&paths)
+                    .await
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Mentat mesh is not running; run `kindling mesh up` first")
+                    })?;
+                let cfg = load_mesh_config(&paths)?;
+                let router_port = port
+                    .or_else(|| cfg.as_ref().map(|c| c.router_port))
+                    .unwrap_or(DEFAULT_MENTAT_ROUTER_PORT);
+                if router_port == 0 {
+                    bail!("router port must be in 1..=65535");
+                }
+                let mentatd_bin =
+                    resolve_mentat_bin(&paths, mentat_bin.as_deref()).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "mentatd binary not found; install component `mentat` first"
+                        )
+                    })?;
+                let serve_bin = resolve_mentat_serve_bin(&mentatd_bin).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "mentatd-serve binary not found beside {} or on PATH",
+                        mentatd_bin.display()
+                    )
+                })?;
+
+                let router_pid_file = paths.mentat_router_pid_file();
+                if read_live_pid(&router_pid_file).is_some() {
+                    stop_pid_file(&router_pid_file, Duration::from_secs(5)).await;
+                }
+
+                let mentat_dir = paths.mentat_dir();
+                let log_path = mentat_dir.join("router.log");
+                let (stdout_file, stderr_file) = open_truncated_log(&log_path)
+                    .map_err(|e| anyhow::anyhow!("failed to open {}: {e}", log_path.display()))?;
+
+                let mut cmd = std::process::Command::new(&serve_bin);
+                cmd.env_clear();
+                cmd.env("PATH", "/usr/bin:/bin");
+                cmd.env("HOME", &mentat_dir);
+                cmd.env("MENTAT_SECRET_FILE", paths.mentat_secret_file());
+                cmd.env("MENTAT_DAEMONS", format!("{}:{}", ep.bind, ep.http_port));
+                cmd.env("SERVE_PORT", router_port.to_string());
+                cmd.env("ALLOWED_SOURCES", "local");
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::from(stdout_file))
+                    .stderr(Stdio::from(stderr_file));
+
+                let child = cmd
+                    .spawn()
+                    .with_context(|| format!("failed to spawn {}", serve_bin.display()))?;
+                let pid = child.id();
+                write_atomic(&router_pid_file, format!("{pid}\n").as_bytes(), false)?;
+                println!("Mentat router running (pid {pid}, port {router_port})");
+                Ok(())
+            }
+            MeshRouterCommands::Down { state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                if stop_pid_file(&paths.mentat_router_pid_file(), Duration::from_secs(5)).await {
+                    println!("Stopped Mentat router.");
+                } else {
+                    println!("Mentat router is not running.");
+                }
+                Ok(())
+            }
+            MeshRouterCommands::Status { json, state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let pid = read_live_pid(&paths.mentat_router_pid_file());
+                let cfg = load_mesh_config(&paths)?;
+                let port = cfg
+                    .map(|c| c.router_port)
+                    .unwrap_or(DEFAULT_MENTAT_ROUTER_PORT);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "running": pid.is_some(),
+                            "pid": pid,
+                            "port": port,
+                        }))?
+                    );
+                    return Ok(());
+                }
+                if let Some(pid) = pid {
+                    println!("Mentat router: running (pid {pid}, port {port})");
+                } else {
+                    println!("Mentat router: off");
+                }
+                Ok(())
+            }
+        },
+    }
+}
+
+async fn cmd_loader(action: LoaderCommands) -> Result<()> {
+    match action {
+        LoaderCommands::Up {
+            listen,
+            peers,
+            discovery,
+            mentat_url,
+            version,
+            loader_bin,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let ifaces = interfaces();
+            let listen_str = match listen {
+                Some(l) => l,
+                None => match default_lan_bind_ip(&ifaces) {
+                    Some(ip) => format!("{ip}:{DEFAULT_LOADER_PORT}"),
+                    None if cfg!(debug_assertions) => format!("127.0.0.1:{DEFAULT_LOADER_PORT}"),
+                    None => bail!(
+                        "no private LAN IPv4 interface detected; pass `--listen <lan-ip:port>`"
+                    ),
+                },
+            };
+
+            let spec = DesiredModelLoader {
+                version: version.clone(),
+                listen: listen_str.clone(),
+                peers,
+            };
+            let (listen_addr, filtered_peers) =
+                validate_loader_network(&spec, &ifaces, cfg!(debug_assertions))
+                    .map_err(|e| anyhow::anyhow!("refusing model-loader start: {e}"))?;
+
+            let effective_mentat_url = match discovery.trim() {
+                "auto" => match mentat_url {
+                    Some(url) if !url.trim().is_empty() => Some(url),
+                    _ => detect_running_standalone_mentat(&paths)
+                        .await
+                        .map(|ep| ep.http_url()),
+                },
+                "mentat" => match mentat_url {
+                    Some(url) if !url.trim().is_empty() => Some(url),
+                    _ => Some(
+                        detect_running_standalone_mentat(&paths)
+                            .await
+                            .map(|ep| ep.http_url())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "--discovery mentat requested, but Mentat mesh is not running (run `kindling mesh up` or pass `--mentat-url`)"
+                                )
+                            })?,
+                    ),
+                },
+                "static" => None,
+                other => bail!("unsupported --discovery `{other}` (expected auto, mentat, or static)"),
+            };
+
+            let loader_dir = paths.loader_dir();
+            fs::create_dir_all(&loader_dir)?;
+            let catalog_path = loader_dir.join("catalog.toml");
+            if !catalog_path.exists() {
+                let empty = render_catalog_toml(&LoaderCatalog::default())?;
+                write_atomic(&catalog_path, empty.as_bytes(), false)?;
+            }
+
+            let bin_path = match resolve_loader_bin(&paths, loader_bin.as_deref()) {
+                Some(p) => p,
+                None => {
+                    let backend = detect_backend_native();
+                    components::ensure(
+                        &portal_url(),
+                        &paths,
+                        COMPONENT_MODEL_LOADER,
+                        &version,
+                        backend,
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("failed to fetch model-loader component: {e}"))?
+                }
+            };
+
+            let pid_file = paths.loader_pid_file();
+            if read_live_pid(&pid_file).is_some() {
+                stop_pid_file(&pid_file, Duration::from_secs(10)).await;
+            }
+            let sock_path = loader_dir.join("model-loader.sock");
+            let _ = fs::remove_file(&sock_path);
+
+            let cfg = StandaloneLoaderConfig {
+                version,
+                listen: listen_addr.to_string(),
+                peers: filtered_peers.clone(),
+                discovery: if effective_mentat_url.is_some() {
+                    "mentat".to_string()
+                } else {
+                    "static".to_string()
+                },
+                mentat_url: effective_mentat_url.clone(),
+            };
+            save_standalone_loader_config(&paths, &cfg)?;
+
+            let log_path = loader_dir.join("log");
+            let (stdout_file, stderr_file) = open_truncated_log(&log_path)
+                .map_err(|e| anyhow::anyhow!("failed to open {}: {e}", log_path.display()))?;
+
+            let args = build_loader_serve_args(
+                &loader_dir,
+                &catalog_path,
+                listen_addr,
+                &filtered_peers,
+                effective_mentat_url.as_deref(),
+            );
+            let mut cmd = std::process::Command::new(&bin_path);
+            cmd.args(&args);
+            cmd.env_clear();
+            cmd.env("PATH", "/usr/bin:/bin");
+            cmd.env("HOME", &loader_dir);
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::from(stdout_file))
+                .stderr(Stdio::from(stderr_file));
+
+            let child = cmd
+                .spawn()
+                .with_context(|| format!("failed to spawn {}", bin_path.display()))?;
+            let pid = child.id();
+            write_atomic(&pid_file, format!("{pid}\n").as_bytes(), false)?;
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut ready = false;
+            while Instant::now() < deadline {
+                if sock_path.exists() && query_loader_catalog_sync(&sock_path).is_some() {
+                    ready = true;
+                    break;
+                }
+                if read_live_pid(&pid_file).is_none() {
+                    bail!(
+                        "model-loader exited before becoming ready (see {})",
+                        log_path.display()
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+
+            if ready {
+                println!(
+                    "model-loader running (pid {pid}, listen {listen_addr}, discovery {})",
+                    cfg.discovery
+                );
+            } else {
+                println!(
+                    "model-loader started (pid {pid}, listen {listen_addr}, discovery {}; socket pending, see {})",
+                    cfg.discovery,
+                    log_path.display()
+                );
+            }
+            Ok(())
+        }
+        LoaderCommands::Down { state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let stopped = stop_pid_file(&paths.loader_pid_file(), Duration::from_secs(10)).await;
+            let _ = fs::remove_file(paths.loader_dir().join("model-loader.sock"));
+            if stopped {
+                println!("Stopped model-loader.");
+            } else {
+                println!("model-loader is not running.");
+            }
+            Ok(())
+        }
+        LoaderCommands::Status { json, state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let status = query_standalone_loader_status(&paths)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                return Ok(());
+            }
+            println!("State:           {}", status.state);
+            if let Some(pid) = status.pid {
+                println!("PID:             {pid}");
+            }
+            if let Some(ref listen) = status.listen {
+                println!("Listen:          {listen}");
+            }
+            println!("Discovery:       {}", status.discovery);
+            if let Some(ref url) = status.mentat_url {
+                println!("Mentat URL:      {url}");
+            }
+            println!("Catalog models:  {}", status.catalog_models);
+            println!("Active requests: {}", status.active_requests);
+            Ok(())
+        }
+        LoaderCommands::Peers { json, state_dir } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let report = query_loader_peers(&paths).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!("Discovery: {}", report.discovery);
+            if let Some(ref url) = report.mentat_url {
+                println!("Mentat:    {url}");
+            }
+            if report.peers.is_empty() {
+                println!("No LAN peers discovered.");
+                return Ok(());
+            }
+            println!("{:<22} {:<8} {:<6} HOLDINGS", "PEER", "SOURCE", "ALIVE");
+            for p in &report.peers {
+                let holdings = if p.holdings.is_empty() {
+                    "-".to_string()
+                } else {
+                    p.holdings.join(",")
+                };
+                println!(
+                    "{:<22} {:<8} {:<6} {}",
+                    p.addr,
+                    p.source,
+                    if p.alive { "yes" } else { "no" },
+                    holdings
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3280,6 +4127,40 @@ mod tests {
 
         let cli = Cli::try_parse_from(["kindling", "unlink", "--state-dir", "/tmp/s"]).unwrap();
         assert!(matches!(cli.command, Commands::Unlink { .. }));
+
+        let cli = Cli::try_parse_from(["kindling", "mesh", "init", "--bind", "127.0.0.1"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Mesh {
+                action: MeshCommands::Init { .. }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "mentat", "status", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Mesh {
+                action: MeshCommands::Status { json: true, .. }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "mesh", "router", "up"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Mesh {
+                action: MeshCommands::Router {
+                    action: MeshRouterCommands::Up { .. }
+                }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "loader", "peers", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Loader {
+                action: LoaderCommands::Peers { json: true, .. }
+            }
+        ));
     }
 
     #[test]
