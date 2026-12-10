@@ -236,6 +236,7 @@ def build_manifest(
     out_path: pathlib.Path,
     base_url: str,
     bundled_out_path: pathlib.Path | None = None,
+    prefer_bundled: bool = False,
 ) -> None:
     if not SEMVER_RE.fullmatch(version):
         raise SystemExit(f"Invalid release version: {version!r}")
@@ -246,12 +247,13 @@ def build_manifest(
     bundled_assets: dict[str, dict[str, str]] = {}
     base = base_url.rstrip("/")
     for plat in PLATFORM_ORDER:
-        tarball = dist_dir / f"kindling-{version}-{plat}.tar.gz"
-        if tarball.is_file():
-            assets[plat] = {
-                "url": f"{base}/{version}/{tarball.name}",
-                "sha256": sha256_file(tarball),
-            }
+        if not prefer_bundled:
+            tarball = dist_dir / f"kindling-{version}-{plat}.tar.gz"
+            if tarball.is_file():
+                assets[plat] = {
+                    "url": f"{base}/{version}/{tarball.name}",
+                    "sha256": sha256_file(tarball),
+                }
         bundled = dist_dir / f"kindling-{version}-{plat}-bundled.tar.gz"
         if bundled.is_file():
             bundled_assets[plat] = {
@@ -259,14 +261,23 @@ def build_manifest(
                 "sha256": sha256_file(bundled),
             }
 
-    missing = [p for p in REQUIRED_PLATFORMS if p not in assets]
-    if missing:
-        raise SystemExit(f"Missing required platform tarballs in {dist_dir}: {', '.join(missing)}")
+    if prefer_bundled:
+        missing_bundled = [p for p in PLATFORM_ORDER if p not in bundled_assets]
+        if missing_bundled:
+            raise SystemExit(
+                f"Missing required bundled platform tarballs in {dist_dir}: {', '.join(missing_bundled)}"
+            )
+        selected_assets = bundled_assets
+    else:
+        missing = [p for p in REQUIRED_PLATFORMS if p not in assets]
+        if missing:
+            raise SystemExit(f"Missing required platform tarballs in {dist_dir}: {', '.join(missing)}")
+        selected_assets = assets
 
     manifest: dict[str, object] = {
         "version": version,
         "tesserax_version": tesserax_version,
-        "assets": assets,
+        "assets": selected_assets,
     }
     if bundled_assets:
         manifest["bundled_assets"] = bundled_assets
@@ -639,6 +650,11 @@ def main(argv: list[str] | None = None) -> int:
     p_manifest.add_argument("--dist-dir", type=pathlib.Path, required=True)
     p_manifest.add_argument("--out", type=pathlib.Path, required=True)
     p_manifest.add_argument("--bundled-out", type=pathlib.Path, default=None)
+    p_manifest.add_argument(
+        "--prefer-bundled",
+        action="store_true",
+        help="Use -bundled.tar.gz tarballs for manifest.json assets across all platforms",
+    )
     p_manifest.add_argument("--base-url", default=BASE_DOWNLOAD_URL)
 
     p_verify = sub.add_parser("verify-sig", help="Verify manifest.json.sig against raw 32-byte release.pub")
@@ -695,6 +711,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out,
             args.base_url,
             bundled_out_path=args.bundled_out,
+            prefer_bundled=args.prefer_bundled,
         )
     elif args.cmd == "verify-sig":
         verify_signature(args.pubkey, args.manifest, args.sig, args.expect_version)
