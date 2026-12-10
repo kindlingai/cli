@@ -28,7 +28,7 @@ import urllib.request
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 PLATFORM_ORDER = ("linux-x64", "linux-arm64", "darwin-arm64")
 REQUIRED_PLATFORMS = ("linux-x64", "linux-arm64")
-COMPONENT_NAMES = ("exlr8enc", "model-loader")
+COMPONENT_NAMES = ("tesserax", "model-loader", "mentat", "exlr8enc")
 COMPONENT_BACKENDS = ("cuda", "rocm", "metal", "intel")
 COMPONENT_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 SAFE_BIN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -180,33 +180,110 @@ class R2Client:
         dest.write_bytes(data)
 
 
-def build_manifest(version: str, tesserax_version: str, dist_dir: pathlib.Path, out_path: pathlib.Path, base_url: str) -> None:
+def _write_release_tarball(tarball_path: pathlib.Path, files: list[tuple[str, pathlib.Path]]) -> None:
+    tarball_path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tarball_path, mode="w:gz") as tf:
+        for arcname, src_path in files:
+            info = tf.gettarinfo(str(src_path), arcname=arcname)
+            info.mode = 0o755
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            info.mtime = 0
+            with src_path.open("rb") as f:
+                tf.addfile(info, f)
+
+
+def package_release(
+    version: str,
+    platform: str,
+    kindling_bin: pathlib.Path,
+    out_dir: pathlib.Path,
+    tesserax_bin: pathlib.Path | None = None,
+) -> list[pathlib.Path]:
+    if not SEMVER_RE.fullmatch(version):
+        raise SystemExit(f"Invalid release version: {version!r}")
+    if platform not in PLATFORM_ORDER:
+        raise SystemExit(f"Unsupported platform {platform!r}; expected one of {', '.join(PLATFORM_ORDER)}")
+    if not kindling_bin.is_file():
+        raise SystemExit(f"Kindling binary not found: {kindling_bin}")
+    if tesserax_bin is not None and not tesserax_bin.is_file():
+        raise SystemExit(f"Tesserax binary not found: {tesserax_bin}")
+
+    created: list[pathlib.Path] = []
+    slim_path = out_dir / f"kindling-{version}-{platform}.tar.gz"
+    _write_release_tarball(slim_path, [("kindling", kindling_bin)])
+    created.append(slim_path)
+    print(f"{sha256_file(slim_path)}  {slim_path.name}")
+
+    if tesserax_bin is not None:
+        bundled_path = out_dir / f"kindling-{version}-{platform}-bundled.tar.gz"
+        _write_release_tarball(
+            bundled_path,
+            [("kindling", kindling_bin), ("tesserax", tesserax_bin)],
+        )
+        created.append(bundled_path)
+        print(f"{sha256_file(bundled_path)}  {bundled_path.name}")
+
+    return created
+
+
+def build_manifest(
+    version: str,
+    tesserax_version: str,
+    dist_dir: pathlib.Path,
+    out_path: pathlib.Path,
+    base_url: str,
+    bundled_out_path: pathlib.Path | None = None,
+) -> None:
     if not SEMVER_RE.fullmatch(version):
         raise SystemExit(f"Invalid release version: {version!r}")
     if not SEMVER_RE.fullmatch(tesserax_version):
         raise SystemExit(f"Invalid tesserax version: {tesserax_version!r}")
 
     assets: dict[str, dict[str, str]] = {}
+    bundled_assets: dict[str, dict[str, str]] = {}
     base = base_url.rstrip("/")
     for plat in PLATFORM_ORDER:
         tarball = dist_dir / f"kindling-{version}-{plat}.tar.gz"
-        if not tarball.is_file():
-            continue
-        assets[plat] = {
-            "url": f"{base}/{version}/{tarball.name}",
-            "sha256": sha256_file(tarball),
-        }
+        if tarball.is_file():
+            assets[plat] = {
+                "url": f"{base}/{version}/{tarball.name}",
+                "sha256": sha256_file(tarball),
+            }
+        bundled = dist_dir / f"kindling-{version}-{plat}-bundled.tar.gz"
+        if bundled.is_file():
+            bundled_assets[plat] = {
+                "url": f"{base}/{version}/{bundled.name}",
+                "sha256": sha256_file(bundled),
+            }
 
     missing = [p for p in REQUIRED_PLATFORMS if p not in assets]
     if missing:
         raise SystemExit(f"Missing required platform tarballs in {dist_dir}: {', '.join(missing)}")
 
-    manifest = {
+    manifest: dict[str, object] = {
         "version": version,
         "tesserax_version": tesserax_version,
         "assets": assets,
     }
+    if bundled_assets:
+        manifest["bundled_assets"] = bundled_assets
     out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    if bundled_out_path is not None:
+        missing_bundled = [p for p in REQUIRED_PLATFORMS if p not in bundled_assets]
+        if missing_bundled:
+            raise SystemExit(
+                f"Missing required bundled tarballs in {dist_dir}: {', '.join(missing_bundled)}"
+            )
+        bundled_manifest = {
+            "version": version,
+            "tesserax_version": tesserax_version,
+            "assets": bundled_assets,
+        }
+        bundled_out_path.write_text(json.dumps(bundled_manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def verify_signature(
@@ -293,10 +370,19 @@ def sign_manifest_file(signing_key_path: pathlib.Path, manifest_path: pathlib.Pa
         sig_path.write_text(sig_b64 + "\n", encoding="utf-8")
 
 
-def _validate_component_key(key: str) -> None:
-    valid = {f"{plat}-{be}" for plat in PLATFORM_ORDER for be in COMPONENT_BACKENDS}
-    if key not in valid:
-        raise SystemExit(f"Invalid component asset key {key!r}; expected <platform>-<backend>")
+def _validate_component_key(key: str, platform_only: bool = False) -> None:
+    platform_keys = set(PLATFORM_ORDER)
+    backend_keys = {f"{plat}-{be}" for plat in PLATFORM_ORDER for be in COMPONENT_BACKENDS}
+    if platform_only:
+        if key not in platform_keys:
+            raise SystemExit(
+                f"Invalid platform-only component asset key {key!r}; expected one of {', '.join(PLATFORM_ORDER)}"
+            )
+        return
+    if key not in platform_keys and key not in backend_keys:
+        raise SystemExit(
+            f"Invalid component asset key {key!r}; expected <platform> or <platform>-<backend>"
+        )
 
 
 def _download_to_file(url: str, dest: pathlib.Path) -> None:
@@ -326,6 +412,34 @@ def _extract_binary_from_tarball(tarball_path: pathlib.Path, bin_name: str, dest
             shutil.copyfileobj(src, out, length=CHUNK)
 
 
+def _hash_binaries_in_tarball(tarball_path: pathlib.Path, target_files: list[str]) -> dict[str, str]:
+    found: dict[str, str] = {}
+    wanted = set(target_files)
+    with tarfile.open(tarball_path, mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            parts = pathlib.PurePosixPath(member.name).parts
+            if any(p in ("..", "/") for p in parts):
+                raise SystemExit(f"Unsafe path in tarball {tarball_path}: {member.name!r}")
+            if parts and parts[-1] in wanted:
+                name = parts[-1]
+                if name in found:
+                    raise SystemExit(f"Duplicate binary {name!r} in tarball {tarball_path}")
+                src = tf.extractfile(member)
+                if src is None:
+                    raise SystemExit(f"Failed to read {name!r} from tarball {tarball_path}")
+                h = hashlib.sha256()
+                with src:
+                    while chunk := src.read(CHUNK):
+                        h.update(chunk)
+                found[name] = h.hexdigest()
+    missing = [f for f in target_files if f not in found]
+    if missing:
+        raise SystemExit(f"Tarball {tarball_path} missing expected binaries: {', '.join(missing)}")
+    return found
+
+
 def publish_component(
     name: str,
     version: str,
@@ -335,6 +449,9 @@ def publish_component(
     signing_key_file: pathlib.Path | None,
     public_key_file: pathlib.Path,
     dry_run: bool,
+    platform_only: bool = False,
+    files: list[str] | None = None,
+    preserve_archive: bool = False,
 ) -> None:
     if name not in COMPONENT_NAMES:
         raise SystemExit(f"Unsupported component name: {name!r} (expected one of {', '.join(COMPONENT_NAMES)})")
@@ -344,6 +461,17 @@ def publish_component(
     resolved_bin = bin_name or name
     if not SAFE_BIN_RE.fullmatch(resolved_bin) or resolved_bin in (".", "..") or ".." in resolved_bin:
         raise SystemExit(f"Invalid component binary name: {resolved_bin!r}")
+
+    resolved_files: list[str] = []
+    if files:
+        for f in files:
+            f = f.strip()
+            if not SAFE_BIN_RE.fullmatch(f) or f in (".", "..") or ".." in f:
+                raise SystemExit(f"Invalid component file name: {f!r}")
+            if f not in resolved_files:
+                resolved_files.append(f)
+        if resolved_bin not in resolved_files:
+            resolved_files.insert(0, resolved_bin)
 
     if not asset_specs:
         raise SystemExit("At least one --asset KEY=URL is required")
@@ -359,7 +487,7 @@ def publish_component(
         key, src = spec.split("=", 1)
         key = key.strip()
         src = src.strip()
-        _validate_component_key(key)
+        _validate_component_key(key, platform_only=platform_only)
         if not src:
             raise SystemExit(f"Empty asset source for {key}")
         if key in seen_keys:
@@ -372,8 +500,8 @@ def publish_component(
     with tempfile.TemporaryDirectory() as td:
         td_path = pathlib.Path(td)
         download_cache: dict[str, pathlib.Path] = {}
-        uploads: list[tuple[str, pathlib.Path]] = []
-        manifest_assets: dict[str, dict[str, str]] = {}
+        uploads: list[tuple[str, pathlib.Path, str]] = []
+        manifest_assets: dict[str, dict[str, object]] = {}
 
         for idx, (key, src) in enumerate(parsed_assets):
             is_http = src.startswith("https://") or src.startswith("http://")
@@ -391,27 +519,59 @@ def publish_component(
                 src_path_part = raw_source.name
 
             is_tarball = src_path_part.endswith(".tar.gz") or src_path_part.endswith(".tgz")
-            if is_tarball:
+            keep_tarball = is_tarball and (preserve_archive or len(resolved_files) > 1)
+            asset_entry: dict[str, object]
+
+            if keep_tarball:
+                target_list = resolved_files if resolved_files else [resolved_bin]
+                file_hashes = _hash_binaries_in_tarball(raw_source, target_list)
+                if not is_http:
+                    archive_name = f"{name}-{version}-{key}.tar.gz"
+                    r2_key = f"components/{name}/{version}/{key}/{archive_name}"
+                    uploads.append((r2_key, raw_source, "application/gzip"))
+                    asset_url = f"{base}/{r2_key}"
+                else:
+                    asset_url = src
+                asset_entry = {
+                    "url": asset_url,
+                    "sha256": sha256_file(raw_source),
+                    "bin": resolved_bin,
+                    "format": "tar.gz",
+                    "files": target_list,
+                    "file_sha256s": file_hashes,
+                }
+            elif is_tarball:
                 extracted = td_path / f"bin-{key}"
                 _extract_binary_from_tarball(raw_source, resolved_bin, extracted)
                 final_bin_path = extracted
                 r2_bin_key = f"components/{name}/{version}/{key}/{resolved_bin}"
-                uploads.append((r2_bin_key, final_bin_path))
+                uploads.append((r2_bin_key, final_bin_path, "application/octet-stream"))
                 asset_url = f"{base}/{r2_bin_key}"
+                asset_entry = {
+                    "url": asset_url,
+                    "sha256": sha256_file(final_bin_path),
+                    "bin": resolved_bin,
+                }
             elif not is_http:
                 final_bin_path = raw_source
                 r2_bin_key = f"components/{name}/{version}/{key}/{resolved_bin}"
-                uploads.append((r2_bin_key, final_bin_path))
+                uploads.append((r2_bin_key, final_bin_path, "application/octet-stream"))
                 asset_url = f"{base}/{r2_bin_key}"
+                asset_entry = {
+                    "url": asset_url,
+                    "sha256": sha256_file(final_bin_path),
+                    "bin": resolved_bin,
+                }
             else:
                 final_bin_path = raw_source
                 asset_url = src
+                asset_entry = {
+                    "url": asset_url,
+                    "sha256": sha256_file(final_bin_path),
+                    "bin": resolved_bin,
+                }
 
-            manifest_assets[key] = {
-                "url": asset_url,
-                "sha256": sha256_file(final_bin_path),
-                "bin": resolved_bin,
-            }
+            manifest_assets[key] = asset_entry
 
         manifest = {
             "name": name,
@@ -438,8 +598,8 @@ def publish_component(
 
         client = client_from_env()
         # Upload extracted/local binaries first so manifest URLs are never dangling.
-        for r2_key, file_path in uploads:
-            client.put_file(r2_key, file_path, "application/octet-stream")
+        for r2_key, file_path, content_type in uploads:
+            client.put_file(r2_key, file_path, content_type)
             print(f"Uploaded {file_path.name} -> {r2_key}")
 
         prefix = f"components/{name}/{version}"
@@ -463,11 +623,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    p_pkg = sub.add_parser(
+        "package",
+        help="Package slim kindling-<ver>-<platform>.tar.gz and optional legacy bundled tarball",
+    )
+    p_pkg.add_argument("--version", required=True)
+    p_pkg.add_argument("--platform", required=True, choices=PLATFORM_ORDER)
+    p_pkg.add_argument("--kindling", type=pathlib.Path, required=True)
+    p_pkg.add_argument("--tesserax", type=pathlib.Path, default=None)
+    p_pkg.add_argument("--out-dir", type=pathlib.Path, required=True)
+
     p_manifest = sub.add_parser("manifest", help="Generate manifest.json from built tarballs")
     p_manifest.add_argument("--version", required=True)
     p_manifest.add_argument("--tesserax-version", required=True)
     p_manifest.add_argument("--dist-dir", type=pathlib.Path, required=True)
     p_manifest.add_argument("--out", type=pathlib.Path, required=True)
+    p_manifest.add_argument("--bundled-out", type=pathlib.Path, default=None)
     p_manifest.add_argument("--base-url", default=BASE_DOWNLOAD_URL)
 
     p_verify = sub.add_parser("verify-sig", help="Verify manifest.json.sig against raw 32-byte release.pub")
@@ -491,14 +662,40 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("--version", required=True)
     p_comp.add_argument("--asset", action="append", required=True, help="Asset mapping KEY=URL (or local path)")
     p_comp.add_argument("--bin", default=None, help="Executable filename inside manifest/tarball (defaults to --name)")
+    p_comp.add_argument(
+        "--file",
+        dest="files",
+        action="append",
+        default=None,
+        help="Additional executable filename to extract from a .tar.gz component archive (repeatable)",
+    )
+    p_comp.add_argument(
+        "--platform-only",
+        action="store_true",
+        help="Require platform-only asset keys (linux-x64, linux-arm64, darwin-arm64) without backend suffix",
+    )
+    p_comp.add_argument(
+        "--preserve-archive",
+        action="store_true",
+        help="Keep .tar.gz archive format in component manifest instead of extracting a single raw binary",
+    )
     p_comp.add_argument("--base-url", default=BASE_DOWNLOAD_URL)
     p_comp.add_argument("--signing-key-file", type=pathlib.Path, default=None)
     p_comp.add_argument("--public-key-file", type=pathlib.Path, default=default_pubkey)
     p_comp.add_argument("--dry-run", action="store_true")
 
     args = parser.parse_args(argv)
-    if args.cmd == "manifest":
-        build_manifest(args.version, args.tesserax_version, args.dist_dir, args.out, args.base_url)
+    if args.cmd == "package":
+        package_release(args.version, args.platform, args.kindling, args.out_dir, args.tesserax)
+    elif args.cmd == "manifest":
+        build_manifest(
+            args.version,
+            args.tesserax_version,
+            args.dist_dir,
+            args.out,
+            args.base_url,
+            bundled_out_path=args.bundled_out,
+        )
     elif args.cmd == "verify-sig":
         verify_signature(args.pubkey, args.manifest, args.sig, args.expect_version)
     elif args.cmd == "put":
@@ -517,6 +714,9 @@ def main(argv: list[str] | None = None) -> int:
             signing_key_file=args.signing_key_file,
             public_key_file=args.public_key_file,
             dry_run=args.dry_run,
+            platform_only=args.platform_only,
+            files=args.files,
+            preserve_archive=args.preserve_archive,
         )
     return 0
 

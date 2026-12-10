@@ -11,6 +11,11 @@ on:
         required: false
         type: string
         default: ''
+      bundle_tesserax:
+        description: 'Also build legacy bundled tarballs (kindling-<ver>-<platform>-bundled.tar.gz) alongside slim tarballs'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -90,6 +95,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           TARGET: ${{ matrix.target }}
+          BUNDLE_TESSERAX: ${{ inputs.bundle_tesserax || false }}
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/stage-${PLATFORM}"
@@ -100,9 +106,21 @@ jobs:
           install -m 0755 "target/${TARGET}/release/kindling" "${stage}/kindling"
           strip "${stage}/kindling"
 
-          tarball="${out_dir}/kindling-${VERSION}-${PLATFORM}.tar.gz"
-          tar -czf "$tarball" -C "$stage" kindling
-          sha256sum "$tarball"
+          pkg_args=(
+            --version "$VERSION"
+            --platform "$PLATFORM"
+            --kindling "${stage}/kindling"
+            --out-dir "$out_dir"
+          )
+          if [ "$BUNDLE_TESSERAX" = "true" ]; then
+            tesserax_ver=$(tr -d '[:space:]' < TESSERAX_VERSION)
+            tesserax_url="https://github.com/kindlingai/tessera/releases/download/v${tesserax_ver}/tesserax-${PLATFORM}"
+            curl --proto '=https' --tlsv1.2 -fsSL "$tesserax_url" -o "${stage}/tesserax"
+            chmod 0755 "${stage}/tesserax"
+            pkg_args+=(--tesserax "${stage}/tesserax")
+          fi
+
+          python3 scripts/r2_release.py package "${pkg_args[@]}"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -158,6 +176,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           COPYFILE_DISABLE: '1'
+          BUNDLE_TESSERAX: ${{ inputs.bundle_tesserax || false }}
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/stage-darwin-arm64"
@@ -168,9 +187,21 @@ jobs:
           install -m 0755 "target/aarch64-apple-darwin/release/kindling" "${stage}/kindling"
           strip -x "${stage}/kindling"
 
-          tarball="${out_dir}/kindling-${VERSION}-darwin-arm64.tar.gz"
-          tar -czf "$tarball" -C "$stage" kindling
-          shasum -a 256 "$tarball"
+          pkg_args=(
+            --version "$VERSION"
+            --platform darwin-arm64
+            --kindling "${stage}/kindling"
+            --out-dir "$out_dir"
+          )
+          if [ "$BUNDLE_TESSERAX" = "true" ]; then
+            tesserax_ver=$(tr -d '[:space:]' < TESSERAX_VERSION)
+            tesserax_url="https://github.com/kindlingai/tessera/releases/download/v${tesserax_ver}/tesserax-darwin-arm64"
+            curl --proto '=https' --tlsv1.2 -fsSL "$tesserax_url" -o "${stage}/tesserax"
+            chmod 0755 "${stage}/tesserax"
+            pkg_args+=(--tesserax "${stage}/tesserax")
+          fi
+
+          python3 scripts/r2_release.py package "${pkg_args[@]}"
 
       - uses: actions/upload-artifact@v4
         with:

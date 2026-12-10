@@ -1,6 +1,7 @@
 // shortcut: no automatic rollback; staged by canary channel, add boot-health rollback before the fleet is large
 
 use crate::DAEMON_VERSION;
+use crate::install_origin::{InstallOrigin, detect_install_origin};
 use crate::paths::Paths;
 use crate::proto::UpdateSpec;
 use crate::proxy::IdleTracker;
@@ -32,6 +33,7 @@ const RETRY_DELAY_ON_ERROR: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseManifest {
     pub version: String,
+    #[serde(default)]
     pub tesserax_version: String,
     pub assets: BTreeMap<String, ReleaseAsset>,
 }
@@ -159,7 +161,9 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 /// Unpacks a verified `.tar.gz` release archive into a temporary staging dir and moves it
-/// into `<state>/versions/<version>/`. Only regular files `kindling` and `tesserax` are allowed.
+/// into `<state>/versions/<version>/`. Supports both slim (`kindling` only) and legacy bundled
+/// (`kindling` + `tesserax`) archives. Only regular top-level files `kindling` and optional
+/// `tesserax` are allowed.
 pub fn unpack_and_stage_version(
     paths: &Paths,
     version: &str,
@@ -203,7 +207,6 @@ fn unpack_tarball_into(tarball_bytes: &[u8], stage_dir: &Path) -> Result<()> {
         .context("failed to read release tar entries")?;
 
     let mut saw_kindling = false;
-    let mut saw_tesserax = false;
 
     for entry_res in entries {
         let mut entry = entry_res.context("corrupt tar entry")?;
@@ -214,7 +217,7 @@ fn unpack_tarball_into(tarball_bytes: &[u8], stage_dir: &Path) -> Result<()> {
         let name = extract_safe_top_level_name(&rel_path)?;
         match name {
             "kindling" => saw_kindling = true,
-            "tesserax" => saw_tesserax = true,
+            "tesserax" => {}
             other => bail!("unexpected file `{other}` in release archive"),
         }
 
@@ -231,8 +234,8 @@ fn unpack_tarball_into(tarball_bytes: &[u8], stage_dir: &Path) -> Result<()> {
         out_file.sync_all()?;
     }
 
-    if !saw_kindling || !saw_tesserax {
-        bail!("release archive must contain both `kindling` and `tesserax` binaries");
+    if !saw_kindling {
+        bail!("release archive must contain a `kindling` binary");
     }
 
     Ok(())
@@ -465,8 +468,171 @@ pub async fn download_and_install_update(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliUpdateOutcome {
+    PackageManager {
+        origin: InstallOrigin,
+        upgrade_command: &'static str,
+        current_version: String,
+        latest_version: Option<String>,
+    },
+    ExternallyManaged {
+        current_version: String,
+        latest_version: Option<String>,
+    },
+    UpToDate {
+        current_version: String,
+        latest_version: String,
+    },
+    UpdateAvailable {
+        current_version: String,
+        latest_version: String,
+    },
+    Updated {
+        previous_version: String,
+        new_version: String,
+    },
+}
+
+/// Fetches and Ed25519-verifies the latest release manifest for `channel` from `portal_url`.
+pub async fn fetch_latest_manifest(
+    client: &Client,
+    portal_url: &str,
+    channel: &str,
+    pubkey_bytes: &[u8; 32],
+) -> Result<(Vec<u8>, String, ReleaseManifest)> {
+    let channel = resolve_channel(Some(channel))?;
+    let base = portal_url.trim_end_matches('/');
+    let manifest_url = format!("{base}/dl/{channel}/manifest.json");
+    let sig_url = format!("{base}/dl/{channel}/manifest.json.sig");
+
+    let manifest_bytes = client
+        .get(&manifest_url)
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch {manifest_url}"))?
+        .error_for_status()
+        .with_context(|| format!("non-success status from {manifest_url}"))?
+        .bytes()
+        .await?
+        .to_vec();
+
+    let sig_b64 = client
+        .get(&sig_url)
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch {sig_url}"))?
+        .error_for_status()
+        .with_context(|| format!("non-success status from {sig_url}"))?
+        .text()
+        .await?;
+
+    verify_manifest_signature(&manifest_bytes, &sig_b64, pubkey_bytes)?;
+    let manifest: ReleaseManifest =
+        serde_json::from_slice(&manifest_bytes).context("failed to parse release manifest JSON")?;
+    if !is_safe_version_name(&manifest.version) {
+        bail!("invalid version string in manifest: {}", manifest.version);
+    }
+
+    Ok((manifest_bytes, sig_b64, manifest))
+}
+
+/// Origin-aware CLI update handler for `kindling update`.
+/// Never overwrites Homebrew, npm, or externally-managed binaries.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_cli_update(
+    client: &Client,
+    portal_url: &str,
+    paths: &Paths,
+    origin: InstallOrigin,
+    channel: Option<&str>,
+    check_only: bool,
+    pubkey_bytes: &[u8; 32],
+    current_version: &str,
+    platform: &str,
+) -> Result<CliUpdateOutcome> {
+    let resolved_channel = resolve_channel(channel)?;
+
+    if let Some(upgrade_command) = origin.upgrade_command() {
+        let latest_version =
+            fetch_latest_manifest(client, portal_url, resolved_channel, pubkey_bytes)
+                .await
+                .ok()
+                .map(|(_, _, m)| m.version);
+        return Ok(CliUpdateOutcome::PackageManager {
+            origin,
+            upgrade_command,
+            current_version: current_version.to_string(),
+            latest_version,
+        });
+    }
+
+    if !origin.is_self_managed() {
+        let latest_version =
+            fetch_latest_manifest(client, portal_url, resolved_channel, pubkey_bytes)
+                .await
+                .ok()
+                .map(|(_, _, m)| m.version);
+        return Ok(CliUpdateOutcome::ExternallyManaged {
+            current_version: current_version.to_string(),
+            latest_version,
+        });
+    }
+
+    let (manifest_bytes, sig_b64, manifest) =
+        fetch_latest_manifest(client, portal_url, resolved_channel, pubkey_bytes).await?;
+
+    if !semver_gt(&manifest.version, current_version)? {
+        return Ok(CliUpdateOutcome::UpToDate {
+            current_version: current_version.to_string(),
+            latest_version: manifest.version,
+        });
+    }
+
+    if check_only {
+        return Ok(CliUpdateOutcome::UpdateAvailable {
+            current_version: current_version.to_string(),
+            latest_version: manifest.version,
+        });
+    }
+
+    let asset = manifest
+        .assets
+        .get(platform)
+        .with_context(|| format!("release manifest has no asset for platform `{platform}`"))?;
+    validate_asset_url(&asset.url)?;
+
+    let tarball_bytes = client
+        .get(&asset.url)
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch release asset {}", asset.url))?
+        .error_for_status()
+        .with_context(|| format!("non-success status from {}", asset.url))?
+        .bytes()
+        .await?;
+
+    let applied = apply_verified_update(
+        paths,
+        &manifest_bytes,
+        &sig_b64,
+        pubkey_bytes,
+        &manifest.version,
+        current_version,
+        platform,
+        &tarball_bytes,
+    )?;
+
+    Ok(CliUpdateOutcome::Updated {
+        previous_version: current_version.to_string(),
+        new_version: applied.version,
+    })
+}
+
 /// Watches update directives emitted by the sync loop, waits for idle unless `now`,
 /// applies the verified update, stops running instances, and triggers clean daemon exit 0.
+/// For package-manager or externally-managed installs, binary self-replacement is skipped while
+/// signed `<state>/components/` updates remain active.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_update_watcher(
     client: Client,
@@ -478,10 +644,12 @@ pub async fn run_update_watcher(
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
 ) {
-    run_update_watcher_with_config(
+    let origin = detect_install_origin(&paths);
+    run_update_watcher_with_origin(
         client,
         portal_url,
         paths,
+        origin,
         supervisor,
         idle,
         *RELEASE_PUBKEY,
@@ -500,6 +668,41 @@ pub async fn run_update_watcher_with_config(
     client: Client,
     portal_url: String,
     paths: Paths,
+    supervisor: Arc<Supervisor>,
+    idle: Arc<IdleTracker>,
+    pubkey_bytes: [u8; 32],
+    current_version: String,
+    idle_window: Duration,
+    idle_poll_interval: Duration,
+    update_rx: watch::Receiver<Option<UpdateSpec>>,
+    shutdown_tx: watch::Sender<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+) {
+    let origin = detect_install_origin(&paths);
+    run_update_watcher_with_origin(
+        client,
+        portal_url,
+        paths,
+        origin,
+        supervisor,
+        idle,
+        pubkey_bytes,
+        current_version,
+        idle_window,
+        idle_poll_interval,
+        update_rx,
+        shutdown_tx,
+        shutdown_rx,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_update_watcher_with_origin(
+    client: Client,
+    portal_url: String,
+    paths: Paths,
+    origin: InstallOrigin,
     supervisor: Arc<Supervisor>,
     idle: Arc<IdleTracker>,
     pubkey_bytes: [u8; 32],
@@ -531,6 +734,33 @@ pub async fn run_update_watcher_with_config(
             }
             continue;
         };
+
+        if !origin.is_self_managed() {
+            if let Some(cmd) = origin.upgrade_command() {
+                eprintln!(
+                    "kindling: skipping binary auto-update to {} (installed via {}; upgrade with: {cmd}); signed component updates remain enabled",
+                    spec.version, origin
+                );
+            } else {
+                eprintln!(
+                    "kindling: skipping binary auto-update to {} (externally managed); signed component updates remain enabled",
+                    spec.version
+                );
+            }
+            tokio::select! {
+                res = update_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                }
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        return;
+                    }
+                }
+            }
+            continue;
+        }
 
         if !spec.now
             && !wait_until_idle(
@@ -571,8 +801,8 @@ pub async fn run_update_watcher_with_config(
         {
             Ok(manifest) => {
                 eprintln!(
-                    "kindling: updated current -> versions/{} (tesserax {}); stopping instances to restart",
-                    manifest.version, manifest.tesserax_version
+                    "kindling: updated current -> versions/{}; stopping instances to restart",
+                    manifest.version
                 );
                 supervisor.stop_all().await;
                 let _ = shutdown_tx.send(true);

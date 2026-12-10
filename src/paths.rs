@@ -147,12 +147,24 @@ impl Paths {
         self.root.join("versions")
     }
 
+    pub fn install_origin_file(&self) -> PathBuf {
+        self.root.join("install-origin.json")
+    }
+
     pub fn components_dir(&self) -> PathBuf {
         self.root.join("components")
     }
 
     pub fn component_dir(&self, name: &str) -> PathBuf {
         self.components_dir().join(name)
+    }
+
+    pub fn component_lock_file(&self, name: &str) -> PathBuf {
+        self.component_dir(name).join(".lock")
+    }
+
+    pub fn component_current_link(&self, name: &str) -> PathBuf {
+        self.component_dir(name).join("current")
     }
 
     pub fn component_version_dir(&self, name: &str, version: &str) -> PathBuf {

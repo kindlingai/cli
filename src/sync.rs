@@ -134,6 +134,11 @@ pub async fn run_control_loop(
                 daemon_version: DAEMON_VERSION.to_string(),
                 tesserax_version: tesserax_version.clone(),
                 install_mode: paths.install_mode().as_str().to_string(),
+                install_origin: Some(
+                    crate::install_origin::detect_install_origin(&paths)
+                        .as_str()
+                        .to_string(),
+                ),
                 applied_generation,
                 hf_token_set: read_trimmed_secret(&paths.hf_token_file()).is_some(),
                 machine: probe.inventory.clone(),
