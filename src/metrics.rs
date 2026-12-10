@@ -1,12 +1,20 @@
 use crate::proto::{RouteBucket, UsageBucket};
 use reqwest::Client;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 
 pub const BUCKET_SECS: u64 = 300;
 pub const MAX_UNSENT_BUCKETS_PER_INSTANCE: usize = 288;
+
+/// Returns true for text generation routes whose decode time and TTFT should be tracked.
+pub fn is_generation_route(route: &str) -> bool {
+    matches!(
+        route,
+        "/v1/chat/completions" | "/v1/completions" | "/v1/messages" | "/v1/responses"
+    )
+}
 
 /// 12 finite upper bounds in ms; index 12 is +inf.
 pub const HIST_BOUNDS_MS: [u64; 12] = [
@@ -56,6 +64,7 @@ struct ActiveBucket {
     prompt_tokens: u64,
     generation_tokens: u64,
     busy_ms: u64,
+    busy_intervals: Vec<(u64, u64)>,
     routes: BTreeMap<String, RouteAgg>,
     by_key: BTreeMap<String, u64>,
     requests: u64,
@@ -70,6 +79,7 @@ impl ActiveBucket {
             prompt_tokens: 0,
             generation_tokens: 0,
             busy_ms: 0,
+            busy_intervals: Vec::new(),
             routes: BTreeMap::new(),
             by_key: BTreeMap::new(),
             requests: 0,
@@ -79,7 +89,40 @@ impl ActiveBucket {
     }
 
     fn has_activity(&self) -> bool {
-        self.requests > 0 || self.prompt_tokens > 0 || self.generation_tokens > 0
+        self.requests > 0
+            || self.prompt_tokens > 0
+            || self.generation_tokens > 0
+            || self.busy_ms > 0
+    }
+
+    fn add_busy_interval(&mut self, from_ms: u64, to_ms: u64) {
+        if to_ms <= from_ms {
+            return;
+        }
+        let old_busy = self.busy_ms;
+        self.busy_intervals.push((from_ms, to_ms));
+        self.busy_intervals.sort_unstable_by_key(|&(s, _)| s);
+
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(self.busy_intervals.len());
+        for (s, e) in self.busy_intervals.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && s <= last.1
+            {
+                last.1 = last.1.max(e);
+            } else {
+                merged.push((s, e));
+            }
+        }
+        self.busy_intervals = merged;
+
+        let new_busy = self
+            .busy_intervals
+            .iter()
+            .fold(0u64, |acc, &(s, e)| acc.saturating_add(e.saturating_sub(s)));
+        self.busy_ms = new_busy;
+        if new_busy > old_busy {
+            self.revision = self.revision.saturating_add(1);
+        }
     }
 
     fn to_usage_bucket(&self, instance_id: String) -> UsageBucket {
@@ -142,8 +185,9 @@ pub struct PendingSyncBuckets {
 
 #[derive(Debug, Default)]
 struct InstanceMetrics {
-    in_flight: usize,
+    busy_in_flight: usize,
     busy_since_ms: Option<u64>,
+    sealed_before_start: u64,
     active: BTreeMap<u64, ActiveBucket>,
     unsent: VecDeque<UsageBucket>,
 }
@@ -152,6 +196,13 @@ impl InstanceMetrics {
     fn add_busy_interval(&mut self, mut from_ms: u64, to_ms: u64) {
         if to_ms <= from_ms {
             return;
+        }
+        let min_ms = self.sealed_before_start.saturating_mul(1000);
+        if from_ms < min_ms {
+            from_ms = min_ms;
+            if to_ms <= from_ms {
+                return;
+            }
         }
         let bucket_ms = BUCKET_SECS * 1000;
         while from_ms < to_ms {
@@ -163,17 +214,13 @@ impl InstanceMetrics {
                 .active
                 .entry(b_start_s)
                 .or_insert_with(|| ActiveBucket::new(b_start_s));
-            let delta = seg_end - from_ms;
-            if delta > 0 {
-                bucket.busy_ms = bucket.busy_ms.saturating_add(delta);
-                bucket.revision = bucket.revision.saturating_add(1);
-            }
+            bucket.add_busy_interval(from_ms, seg_end);
             from_ms = seg_end;
         }
     }
 
     fn flush_busy_to(&mut self, now_ms: u64) {
-        if self.in_flight > 0
+        if self.busy_in_flight > 0
             && let Some(since) = self.busy_since_ms
             && now_ms > since
         {
@@ -183,6 +230,7 @@ impl InstanceMetrics {
     }
 
     fn seal_before(&mut self, instance_id: &str, current_bucket_start: u64) {
+        self.sealed_before_start = self.sealed_before_start.max(current_bucket_start);
         let older_starts: Vec<u64> = self
             .active
             .keys()
@@ -210,6 +258,59 @@ struct MetricsInner {
     targets: HashMap<String, ScrapeTarget>,
 }
 
+fn apply_scraped_tokens(
+    inner: &mut MetricsInner,
+    id: &str,
+    prompt: u64,
+    generation: u64,
+    current_start: u64,
+) {
+    let (dp, dg) = if let Some(target) = inner.targets.get_mut(id) {
+        let dp = match target.last_prompt_tokens {
+            Some(prev) if prompt >= prev => prompt - prev,
+            Some(_) => prompt,
+            None => prompt,
+        };
+        let dg = match target.last_generation_tokens {
+            Some(prev) if generation >= prev => generation - prev,
+            Some(_) => generation,
+            None => generation,
+        };
+        target.last_prompt_tokens = Some(prompt);
+        target.last_generation_tokens = Some(generation);
+        (dp, dg)
+    } else {
+        (0, 0)
+    };
+
+    if dp > 0 || dg > 0 {
+        let inst = inner.instances.entry(id.to_string()).or_default();
+        // Attribute scraped token deltas to `current_start` when it already has activity
+        // (or when no older unsealed bucket has activity); only attribute to the latest
+        // older unsealed bucket when `current_start` has no activity yet.
+        let current_has_activity = inst
+            .active
+            .get(&current_start)
+            .is_some_and(ActiveBucket::has_activity);
+        let target_start = if current_has_activity {
+            current_start
+        } else {
+            inst.active
+                .iter()
+                .rfind(|&(&s, b)| s < current_start && b.has_activity())
+                .map(|(&s, _)| s)
+                .unwrap_or(current_start)
+        };
+        let bucket = inst
+            .active
+            .entry(target_start)
+            .or_insert_with(|| ActiveBucket::new(target_start));
+        bucket.prompt_tokens = bucket.prompt_tokens.saturating_add(dp);
+        bucket.generation_tokens = bucket.generation_tokens.saturating_add(dg);
+        bucket.revision = bucket.revision.saturating_add(1);
+    }
+}
+
 pub struct MetricsStore {
     inner: Mutex<MetricsInner>,
     http: Client,
@@ -228,8 +329,22 @@ impl MetricsStore {
         })
     }
 
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, MetricsInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn scrape_target(&self, port: u16, api_key: &str) -> Option<(u64, u64)> {
+        let url = format!("http://127.0.0.1:{port}/metrics");
+        let resp = self.http.get(&url).bearer_auth(api_key).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let text = resp.text().await.ok()?;
+        Some(parse_prometheus_tokens(&text))
+    }
+
     pub async fn register_scrape_target(&self, instance_id: String, port: u16, api_key: String) {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.lock_inner();
         inner.targets.insert(
             instance_id,
             ScrapeTarget {
@@ -242,39 +357,89 @@ impl MetricsStore {
     }
 
     pub async fn unregister_scrape_target(&self, instance_id: &str) {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.lock_inner();
         inner.targets.remove(instance_id);
     }
 
-    pub async fn begin_request(&self, instance_id: &str, now_ms: u64) {
-        let mut inner = self.inner.lock().await;
+    /// Scrapes final token counters from the target before removing it so tokens generated
+    /// since the last periodic sync are captured before the instance exits or reloads.
+    pub async fn scrape_and_unregister(&self, instance_id: &str, now_ms: u64) {
+        let target = {
+            let inner = self.lock_inner();
+            inner
+                .targets
+                .get(instance_id)
+                .map(|t| (t.port, t.api_key.clone()))
+        };
+        let scraped = if let Some((port, api_key)) = target {
+            self.scrape_target(port, &api_key).await
+        } else {
+            None
+        };
+
+        let current_start = bucket_start_for(now_ms / 1000);
+        let mut inner = self.lock_inner();
+        if let Some(inst) = inner.instances.get_mut(instance_id) {
+            inst.flush_busy_to(now_ms);
+        }
+        if let Some((prompt, generation)) = scraped {
+            apply_scraped_tokens(&mut inner, instance_id, prompt, generation, current_start);
+        }
+        inner.targets.remove(instance_id);
+    }
+
+    pub fn begin_busy_sync(&self, instance_id: &str, now_ms: u64) {
+        let mut inner = self.lock_inner();
         let inst = inner.instances.entry(instance_id.to_string()).or_default();
-        if inst.in_flight == 0 {
+        if inst.busy_in_flight == 0 {
             inst.busy_since_ms = Some(now_ms);
         } else {
             inst.flush_busy_to(now_ms);
         }
-        inst.in_flight += 1;
+        inst.busy_in_flight += 1;
+    }
+
+    pub async fn begin_busy(&self, instance_id: &str, now_ms: u64) {
+        self.begin_busy_sync(instance_id, now_ms);
+    }
+
+    pub fn end_busy_sync(&self, instance_id: &str, now_ms: u64) {
+        let mut inner = self.lock_inner();
+        let inst = inner.instances.entry(instance_id.to_string()).or_default();
+        inst.flush_busy_to(now_ms);
+        inst.busy_in_flight = inst.busy_in_flight.saturating_sub(1);
+        if inst.busy_in_flight == 0 {
+            inst.busy_since_ms = None;
+        }
+    }
+
+    pub async fn end_busy(&self, instance_id: &str, now_ms: u64) {
+        self.end_busy_sync(instance_id, now_ms);
+    }
+
+    pub fn record_busy_interval_sync(&self, instance_id: &str, from_ms: u64, to_ms: u64) {
+        let mut inner = self.lock_inner();
+        let inst = inner.instances.entry(instance_id.to_string()).or_default();
+        inst.add_busy_interval(from_ms, to_ms);
+    }
+
+    pub async fn record_busy_interval(&self, instance_id: &str, from_ms: u64, to_ms: u64) {
+        self.record_busy_interval_sync(instance_id, from_ms, to_ms);
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn end_request(
+    pub fn end_request_sync(
         &self,
         instance_id: &str,
         route: &str,
         status: u16,
         duration_ms: u64,
-        ttfb_ms: u64,
+        ttfb_ms: Option<u64>,
         key_id: Option<&str>,
         now_ms: u64,
     ) {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.lock_inner();
         let inst = inner.instances.entry(instance_id.to_string()).or_default();
-        inst.flush_busy_to(now_ms);
-        inst.in_flight = inst.in_flight.saturating_sub(1);
-        if inst.in_flight == 0 {
-            inst.busy_since_ms = None;
-        }
 
         let b_start = bucket_start_for(now_ms / 1000);
         let bucket = inst
@@ -291,7 +456,11 @@ impl MetricsStore {
             _ => {}
         }
         route_agg.duration_hist[hist_index(duration_ms)] += 1;
-        route_agg.ttfb_hist[hist_index(ttfb_ms)] += 1;
+        if (200..=299).contains(&status)
+            && let Some(ms) = ttfb_ms
+        {
+            route_agg.ttfb_hist[hist_index(ms)] += 1;
+        }
 
         if let Some(kid) = key_id {
             *bucket.by_key.entry(kid.to_string()).or_insert(0) += 1;
@@ -299,10 +468,32 @@ impl MetricsStore {
         bucket.revision = bucket.revision.saturating_add(1);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn end_request(
+        &self,
+        instance_id: &str,
+        route: &str,
+        status: u16,
+        duration_ms: u64,
+        ttfb_ms: Option<u64>,
+        key_id: Option<&str>,
+        now_ms: u64,
+    ) {
+        self.end_request_sync(
+            instance_id,
+            route,
+            status,
+            duration_ms,
+            ttfb_ms,
+            key_id,
+            now_ms,
+        );
+    }
+
     pub async fn flush_and_scrape(&self, now_ms: u64) {
         let current_start = bucket_start_for(now_ms / 1000);
         let targets: Vec<(String, u16, String)> = {
-            let inner = self.inner.lock().await;
+            let inner = self.lock_inner();
             inner
                 .targets
                 .iter()
@@ -312,58 +503,19 @@ impl MetricsStore {
 
         let mut scraped: Vec<(String, u64, u64)> = Vec::new();
         for (id, port, api_key) in targets {
-            let url = format!("http://127.0.0.1:{port}/metrics");
-            if let Ok(resp) = self.http.get(&url).bearer_auth(&api_key).send().await
-                && resp.status().is_success()
-                && let Ok(text) = resp.text().await
-            {
-                let (prompt, generation) = parse_prometheus_tokens(&text);
+            if let Some((prompt, generation)) = self.scrape_target(port, &api_key).await {
                 scraped.push((id, prompt, generation));
             }
         }
 
-        let mut inner = self.inner.lock().await;
-        for (id, prompt, generation) in scraped {
-            let (dp, dg) = if let Some(target) = inner.targets.get_mut(&id) {
-                let dp = match target.last_prompt_tokens {
-                    Some(prev) if prompt >= prev => prompt - prev,
-                    Some(_) => prompt,
-                    None => prompt,
-                };
-                let dg = match target.last_generation_tokens {
-                    Some(prev) if generation >= prev => generation - prev,
-                    Some(_) => generation,
-                    None => generation,
-                };
-                target.last_prompt_tokens = Some(prompt);
-                target.last_generation_tokens = Some(generation);
-                (dp, dg)
-            } else {
-                (0, 0)
-            };
-
-            if dp > 0 || dg > 0 {
-                let inst = inner.instances.entry(id.clone()).or_default();
-                // Attribute scraped token deltas to the latest active bucket before current_start if any,
-                // otherwise the current bucket.
-                let target_start = inst
-                    .active
-                    .keys()
-                    .copied()
-                    .rfind(|&s| s < current_start)
-                    .unwrap_or(current_start);
-                let bucket = inst
-                    .active
-                    .entry(target_start)
-                    .or_insert_with(|| ActiveBucket::new(target_start));
-                bucket.prompt_tokens = bucket.prompt_tokens.saturating_add(dp);
-                bucket.generation_tokens = bucket.generation_tokens.saturating_add(dg);
-                bucket.revision = bucket.revision.saturating_add(1);
-            }
-        }
-
-        for (id, inst) in inner.instances.iter_mut() {
+        let mut inner = self.lock_inner();
+        for inst in inner.instances.values_mut() {
             inst.flush_busy_to(now_ms);
+        }
+        for (id, prompt, generation) in scraped {
+            apply_scraped_tokens(&mut inner, &id, prompt, generation, current_start);
+        }
+        for (id, inst) in inner.instances.iter_mut() {
             inst.seal_before(id, current_start);
         }
     }
@@ -374,7 +526,7 @@ impl MetricsStore {
     pub async fn prepare_sync_buckets(&self, now_ms: u64) -> PendingSyncBuckets {
         self.flush_and_scrape(now_ms).await;
 
-        let inner = self.inner.lock().await;
+        let inner = self.lock_inner();
         let mut out = PendingSyncBuckets::default();
         for (id, inst) in &inner.instances {
             for b in &inst.unsent {
@@ -394,7 +546,7 @@ impl MetricsStore {
     /// Marks sealed buckets delivered and advances `last_acked_revision` on active buckets
     /// without clearing any concurrent updates that arrived while sync was in flight.
     pub async fn ack_sync_buckets(&self, pending: &PendingSyncBuckets) {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.lock_inner();
         for (id, start) in &pending.sealed_acks {
             if let Some(inst) = inner.instances.get_mut(id) {
                 inst.unsent.retain(|b| b.start != *start);
@@ -410,7 +562,7 @@ impl MetricsStore {
     }
 
     pub async fn pending_buckets(&self) -> Vec<UsageBucket> {
-        let inner = self.inner.lock().await;
+        let inner = self.lock_inner();
         let mut out = Vec::new();
         for inst in inner.instances.values() {
             for b in &inst.unsent {
@@ -421,7 +573,7 @@ impl MetricsStore {
     }
 
     pub async fn ack_buckets(&self, acked: &[(String, u64)]) {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.lock_inner();
         for (id, start) in acked {
             if let Some(inst) = inner.instances.get_mut(id) {
                 inst.unsent.retain(|b| b.start != *start);
@@ -488,5 +640,260 @@ pub async fn run_metrics_flusher(metrics: Arc<MetricsStore>, mut shutdown: watch
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_metrics_server(
+        prompt: Arc<AtomicU64>,
+        generation: Arc<AtomicU64>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let p = prompt.load(Ordering::SeqCst);
+                let g = generation.load(Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let body = format!(
+                        "tessera:prompt_tokens_total {p}\ntessera:generation_tokens_total {g}\n"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn generation_route_classification() {
+        assert!(is_generation_route("/v1/chat/completions"));
+        assert!(is_generation_route("/v1/completions"));
+        assert!(is_generation_route("/v1/messages"));
+        assert!(is_generation_route("/v1/responses"));
+
+        assert!(!is_generation_route("/v1/realtime"));
+        assert!(!is_generation_route("/tokenize"));
+        assert!(!is_generation_route("/v1/embeddings"));
+        assert!(!is_generation_route("/v1/audio/transcriptions"));
+        assert!(!is_generation_route("/v1/audio/speech"));
+        assert!(!is_generation_route("/v1/diarize"));
+        assert!(!is_generation_route("/v1/images/generations"));
+    }
+
+    #[tokio::test]
+    async fn ttfb_hist_records_only_some_2xx() {
+        let store = MetricsStore::new();
+        let bucket_s = bucket_start_for(1_700_001_000);
+        let t_ms = (bucket_s + 10) * 1000;
+
+        // 200 with Some(45) -> recorded in ttfb_hist and duration_hist.
+        store
+            .end_request(
+                "inst1",
+                "/v1/chat/completions",
+                200,
+                500,
+                Some(45),
+                None,
+                t_ms,
+            )
+            .await;
+        // 200 with None (non-streaming JSON) -> NOT recorded in ttfb_hist, recorded in duration_hist.
+        store
+            .end_request(
+                "inst1",
+                "/v1/chat/completions",
+                200,
+                1_200,
+                None,
+                None,
+                t_ms + 100,
+            )
+            .await;
+        // 500 even if Some(30) -> NOT recorded in ttfb_hist, recorded in duration_hist.
+        store
+            .end_request(
+                "inst1",
+                "/v1/chat/completions",
+                500,
+                30,
+                Some(30),
+                None,
+                t_ms + 200,
+            )
+            .await;
+        // 400 with Some(20) -> NOT recorded in ttfb_hist, recorded in duration_hist.
+        store
+            .end_request(
+                "inst1",
+                "/v1/chat/completions",
+                400,
+                20,
+                Some(20),
+                None,
+                t_ms + 300,
+            )
+            .await;
+
+        let pending = store.prepare_sync_buckets(t_ms + 1_000).await;
+        assert_eq!(pending.buckets.len(), 1);
+        let route = &pending.buckets[0].routes[0];
+        assert_eq!(route.r2xx, 2);
+        assert_eq!(route.r4xx, 1);
+        assert_eq!(route.r5xx, 1);
+        assert_eq!(route.duration_hist.iter().sum::<u64>(), 4);
+        assert_eq!(route.ttfb_hist.iter().sum::<u64>(), 1);
+        assert_eq!(route.ttfb_hist[hist_index(45)], 1);
+    }
+
+    #[tokio::test]
+    async fn busy_intervals_merge_concurrent_streaming_and_non_streaming() {
+        let store = MetricsStore::new();
+        let bucket_s = bucket_start_for(1_700_001_000);
+        let base_ms = (bucket_s + 10) * 1000;
+
+        // Stream A starts decoding at +100ms, still running when non-streaming B [150, 350) completes.
+        store.begin_busy("inst1", base_ms + 100).await;
+        store
+            .record_busy_interval("inst1", base_ms + 150, base_ms + 350)
+            .await;
+        // Stream B starts decoding at +200ms.
+        store.begin_busy("inst1", base_ms + 200).await;
+        // Stream A ends at +500ms, Stream B ends at +700ms.
+        store.end_busy("inst1", base_ms + 500).await;
+        store.end_busy("inst1", base_ms + 700).await;
+        // Disjoint non-streaming C [900, 1000).
+        store
+            .record_busy_interval("inst1", base_ms + 900, base_ms + 1_000)
+            .await;
+
+        let pending = store.prepare_sync_buckets(base_ms + 2_000).await;
+        assert_eq!(pending.buckets.len(), 1);
+        // Union of [100, 700) (600ms) and [900, 1000) (100ms) = 700ms (zero double-counting).
+        assert_eq!(pending.buckets[0].busy_ms, 700);
+    }
+
+    #[tokio::test]
+    async fn token_attribution_prefers_active_current_bucket_over_older_bucket() {
+        let prompt = Arc::new(AtomicU64::new(100));
+        let generation = Arc::new(AtomicU64::new(200));
+        let (port, server) =
+            spawn_metrics_server(Arc::clone(&prompt), Arc::clone(&generation)).await;
+
+        let store = MetricsStore::new();
+        store
+            .register_scrape_target("inst1".to_string(), port, "secret".to_string())
+            .await;
+
+        let b0 = bucket_start_for(1_700_001_000);
+        let b1 = b0 + BUCKET_SECS;
+
+        // Activity in older unsealed bucket b0, AND new activity in current bucket b1.
+        store
+            .end_request(
+                "inst1",
+                "/v1/chat/completions",
+                200,
+                100,
+                None,
+                None,
+                (b0 + 10) * 1000,
+            )
+            .await;
+        store
+            .end_request(
+                "inst1",
+                "/v1/chat/completions",
+                200,
+                100,
+                None,
+                None,
+                (b1 + 5) * 1000,
+            )
+            .await;
+
+        let pending = store.prepare_sync_buckets((b1 + 10) * 1000).await;
+        assert_eq!(pending.buckets.len(), 2);
+        let bucket0 = pending.buckets.iter().find(|b| b.start == b0).unwrap();
+        let bucket1 = pending.buckets.iter().find(|b| b.start == b1).unwrap();
+        assert_eq!(bucket0.prompt_tokens, 0);
+        assert_eq!(bucket0.generation_tokens, 0);
+        assert_eq!(bucket1.prompt_tokens, 100);
+        assert_eq!(bucket1.generation_tokens, 200);
+
+        // Next rollover: b2 has NO activity yet, b1 has activity -> delta attributes to b1.
+        prompt.store(150, Ordering::SeqCst);
+        generation.store(280, Ordering::SeqCst);
+        let b2 = b1 + BUCKET_SECS;
+        store.ack_sync_buckets(&pending).await;
+        let pending2 = store.prepare_sync_buckets((b2 + 1) * 1000).await;
+        let sealed_b1 = pending2.buckets.iter().find(|b| b.start == b1).unwrap();
+        assert_eq!(sealed_b1.prompt_tokens, 150);
+        assert_eq!(sealed_b1.generation_tokens, 280);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn scrape_and_unregister_captures_final_tokens_before_removal() {
+        let prompt = Arc::new(AtomicU64::new(50));
+        let generation = Arc::new(AtomicU64::new(120));
+        let (port, server) =
+            spawn_metrics_server(Arc::clone(&prompt), Arc::clone(&generation)).await;
+
+        let store = MetricsStore::new();
+        store
+            .register_scrape_target("inst1".to_string(), port, "secret".to_string())
+            .await;
+
+        let b0 = bucket_start_for(1_700_001_000);
+        let t_ms = (b0 + 20) * 1000;
+        store
+            .record_busy_interval("inst1", t_ms, t_ms + 1_000)
+            .await;
+        store
+            .end_request(
+                "inst1",
+                "/v1/chat/completions",
+                200,
+                1_000,
+                None,
+                None,
+                t_ms + 1_000,
+            )
+            .await;
+
+        // First periodic sync sees (50, 120).
+        let p1 = store.prepare_sync_buckets(t_ms + 2_000).await;
+        assert_eq!(p1.buckets[0].prompt_tokens, 50);
+        assert_eq!(p1.buckets[0].generation_tokens, 120);
+        store.ack_sync_buckets(&p1).await;
+
+        // More tokens generated right before instance stops.
+        prompt.store(90, Ordering::SeqCst);
+        generation.store(300, Ordering::SeqCst);
+        store.scrape_and_unregister("inst1", t_ms + 5_000).await;
+
+        // Even after target server stops, final tokens were captured and target was removed.
+        server.abort();
+        let p2 = store.prepare_sync_buckets(t_ms + 6_000).await;
+        assert_eq!(p2.buckets.len(), 1);
+        assert_eq!(p2.buckets[0].prompt_tokens, 90);
+        assert_eq!(p2.buckets[0].generation_tokens, 300);
     }
 }

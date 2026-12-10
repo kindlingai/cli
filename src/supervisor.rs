@@ -166,6 +166,12 @@ impl ManagedInstance {
                 | InstanceState::Running
         )
     }
+
+    fn effective_budget_bytes(&self) -> u64 {
+        self.need_bytes.map_or(self.desired.budget_bytes, |need| {
+            self.desired.budget_bytes.max(need)
+        })
+    }
 }
 
 #[derive(Default)]
@@ -340,7 +346,7 @@ impl Supervisor {
         let map = self.instances.read().await;
         map.values()
             .filter(|m| m.is_active())
-            .map(|m| m.desired.budget_bytes)
+            .map(ManagedInstance::effective_budget_bytes)
             .fold(0u64, u64::saturating_add)
     }
 
@@ -885,7 +891,7 @@ impl Supervisor {
                 let map = self.instances.read().await;
                 map.values()
                     .filter(|m| m.is_active())
-                    .map(|m| m.desired.budget_bytes)
+                    .map(ManagedInstance::effective_budget_bytes)
                     .fold(0u64, u64::saturating_add)
             };
             let instance_dir = self.paths.instance_dir(&inst.instance_id);
@@ -1220,6 +1226,8 @@ impl Supervisor {
         let instance_dir = self.paths.instance_dir(&id);
         let log_path = self.paths.instance_log_file(&id);
         let port_path = self.paths.instance_port_file(&id);
+        let effective_budget =
+            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
 
         // Step 1: Fetch weights via `tesserax --recipe <dir> fetch`.
         let mut crash_times: VecDeque<Instant> = VecDeque::new();
@@ -1245,7 +1253,7 @@ impl Supervisor {
                     &log_path,
                     &validated,
                     inst.disk_bytes,
-                    inst.budget_bytes,
+                    effective_budget,
                     loader_store.as_deref(),
                     &mut stop_rx,
                 )
@@ -1356,7 +1364,7 @@ impl Supervisor {
             apply_tesserax_env(
                 &mut cmd,
                 &self.paths,
-                Some(inst.budget_bytes),
+                Some(effective_budget),
                 loader_store.as_deref(),
             );
             cmd.stdin(Stdio::null())
@@ -1387,7 +1395,7 @@ impl Supervisor {
                 apply_linux_isolation(
                     &id,
                     pid,
-                    inst.budget_bytes,
+                    effective_budget,
                     INSTANCE_OOM_SCORE_ADJ,
                     self.paths.install_mode(),
                 )
@@ -1472,14 +1480,16 @@ impl Supervisor {
                     _ = child.wait() => {}
                     _ = stop_rx.changed() => {
                         if let Some(grace) = stop_grace(&stop_rx) {
-                            self.metrics.unregister_scrape_target(&id).await;
+                            self.metrics.scrape_and_unregister(&id, now_epoch_ms()).await;
                             terminate_child_with_grace(&mut child, grace).await;
                             cleanup_linux_cgroup(cgroup_dir.as_deref());
                             return;
                         }
                     }
                 }
-                self.metrics.unregister_scrape_target(&id).await;
+                self.metrics
+                    .scrape_and_unregister(&id, now_epoch_ms())
+                    .await;
             }
 
             cleanup_linux_cgroup(cgroup_dir.as_deref());
@@ -1660,10 +1670,12 @@ impl Supervisor {
             &self.tesserax_version,
         );
         let loader_store = self.loader_store_for_instance(&inst).await;
+        let effective_budget =
+            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
         apply_tesserax_env(
             &mut cmd,
             &self.paths,
-            Some(inst.budget_bytes),
+            Some(effective_budget),
             loader_store.as_deref(),
         );
         cmd.stdin(Stdio::null())
@@ -1696,7 +1708,7 @@ impl Supervisor {
             apply_linux_isolation(
                 &id,
                 pid,
-                inst.budget_bytes,
+                effective_budget,
                 INSTANCE_OOM_SCORE_ADJ,
                 self.paths.install_mode(),
             )
@@ -1783,7 +1795,7 @@ impl Supervisor {
                     _ = child.wait() => {}
                     _ = stop_rx.changed() => {
                         if let Some(grace) = stop_grace(&stop_rx) {
-                            self.metrics.unregister_scrape_target(&id).await;
+                            self.metrics.scrape_and_unregister(&id, now_epoch_ms()).await;
                             terminate_child_with_grace(&mut child, grace).await;
                             cleanup_linux_cgroup(cgroup_dir.as_deref());
                             return;
@@ -1806,7 +1818,9 @@ impl Supervisor {
         }
 
         if registered_metrics {
-            self.metrics.unregister_scrape_target(&id).await;
+            self.metrics
+                .scrape_and_unregister(&id, now_epoch_ms())
+                .await;
         }
         cleanup_linux_cgroup(cgroup_dir.as_deref());
 

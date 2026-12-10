@@ -629,14 +629,15 @@ async fn metrics_buckets_histograms_and_cap() {
     let base_s: u64 = 1_700_000_100; // multiple of 300
     for i in 0..(MAX_UNSENT_BUCKETS_PER_INSTANCE as u64 + 10) {
         let t_ms = (base_s + i * 300 + 10) * 1000;
-        store.begin_request("inst00000001", t_ms).await;
+        store.begin_busy("inst00000001", t_ms).await;
+        store.end_busy("inst00000001", t_ms + 120).await;
         store
             .end_request(
                 "inst00000001",
                 "/v1/chat/completions",
                 200,
                 120,
-                40,
+                Some(40),
                 Some("key_1a2b3c4d"),
                 t_ms + 120,
             )

@@ -2,7 +2,7 @@ use crate::DAEMON_VERSION;
 use crate::donate::DonateManager;
 use crate::link::ActiveLink;
 use crate::machine::MachineProbe;
-use crate::metrics::{MetricsStore, now_epoch_ms};
+use crate::metrics::{MetricsStore, is_generation_route, now_epoch_ms};
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{DesiredSettings, HealthResponse, LocalStatus, RouterRoute};
 use crate::supervisor::{DecodedApiKey, RunningEndpoint, Supervisor};
@@ -351,6 +351,18 @@ async fn record_bound_listener(ctx: &ProxyContext, listener: &TcpListener) {
     }
 }
 
+/// Returns true when the HTTP response `Content-Type` is `text/event-stream` (case-insensitive).
+pub fn is_sse_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
 pub fn match_workload_route(method: &Method, path: &str) -> Option<(&'static str, &'static str)> {
     match path {
         "/v1/chat/completions" => Some(("llm", "/v1/chat/completions")),
@@ -685,13 +697,11 @@ async fn handle_realtime_request(
 
     let client_upgrade = hyper::upgrade::on(&mut req);
     let start_instant = Instant::now();
+    let req_start_epoch_ms = now_epoch_ms();
     if let Some(ref donate) = ctx.donate {
         donate.mark_busy();
     }
     let in_flight_guard = ctx.idle.begin();
-    ctx.metrics
-        .begin_request(&chosen.instance_id, now_epoch_ms())
-        .await;
 
     let stream = match TcpStream::connect(("127.0.0.1", chosen.port)).await {
         Ok(s) => s,
@@ -704,7 +714,7 @@ async fn handle_realtime_request(
                     "/v1/realtime",
                     502,
                     elapsed,
-                    elapsed,
+                    None,
                     key_id.as_deref(),
                     now_epoch_ms(),
                 )
@@ -728,7 +738,7 @@ async fn handle_realtime_request(
                     "/v1/realtime",
                     502,
                     elapsed,
-                    elapsed,
+                    None,
                     key_id.as_deref(),
                     now_epoch_ms(),
                 )
@@ -755,7 +765,7 @@ async fn handle_realtime_request(
                     "/v1/realtime",
                     502,
                     elapsed,
-                    elapsed,
+                    None,
                     key_id.as_deref(),
                     now_epoch_ms(),
                 )
@@ -779,7 +789,10 @@ async fn handle_realtime_request(
             key_id,
             status: status.as_u16(),
             started_at: start_instant,
+            req_start_epoch_ms,
+            track_streaming_metrics: false,
             first_byte_ms: None,
+            busy_started: false,
             finished: false,
             _in_flight: Some(in_flight_guard),
         };
@@ -801,7 +814,6 @@ async fn handle_realtime_request(
     }
 
     // 5. 101 Switching Protocols: bridge upgrades bidirectionally and record lifetime metric on close.
-    let handshake_ms = start_instant.elapsed().as_millis() as u64;
     let mut out = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
     if let Some(headers) = out.headers_mut() {
         for hdr_name in [
@@ -835,7 +847,7 @@ async fn handle_realtime_request(
                 "/v1/realtime",
                 101,
                 duration_ms,
-                handshake_ms,
+                None,
                 key_id.as_deref(),
                 now_epoch_ms(),
             )
@@ -1080,13 +1092,11 @@ async fn forward_to_upstream(
 
     let instance_id = target.instance_id.unwrap();
     let start_instant = Instant::now();
+    let req_start_epoch_ms = now_epoch_ms();
     if let Some(ref donate) = ctx.donate {
         donate.mark_busy();
     }
     let in_flight_guard = ctx.idle.begin();
-    ctx.metrics
-        .begin_request(&instance_id, now_epoch_ms())
-        .await;
 
     let upstream_resp = match ctx.client.request(upstream_req).await {
         Ok(resp) => resp,
@@ -1099,7 +1109,7 @@ async fn forward_to_upstream(
                     route_pattern,
                     502,
                     elapsed,
-                    elapsed,
+                    None,
                     key_id.as_deref(),
                     now_epoch_ms(),
                 )
@@ -1112,7 +1122,17 @@ async fn forward_to_upstream(
     };
 
     let status = upstream_resp.status();
+    let status_u16 = status.as_u16();
     let (resp_parts, resp_body) = upstream_resp.into_parts();
+    let is_streaming = is_sse_content_type(&resp_parts.headers);
+    let is_gen_2xx = is_generation_route(route_pattern) && (200..=299).contains(&status_u16);
+
+    if is_gen_2xx && !is_streaming {
+        let headers_epoch_ms =
+            req_start_epoch_ms.saturating_add(start_instant.elapsed().as_millis() as u64);
+        ctx.metrics
+            .record_busy_interval_sync(&instance_id, req_start_epoch_ms, headers_epoch_ms);
+    }
 
     let tracked = MetricsTrackingBody {
         inner: resp_body,
@@ -1120,9 +1140,12 @@ async fn forward_to_upstream(
         instance_id,
         route: route_pattern,
         key_id,
-        status: status.as_u16(),
+        status: status_u16,
         started_at: start_instant,
+        req_start_epoch_ms,
+        track_streaming_metrics: is_gen_2xx && is_streaming,
         first_byte_ms: None,
+        busy_started: false,
         finished: false,
         _in_flight: Some(in_flight_guard),
     };
@@ -1152,7 +1175,10 @@ struct MetricsTrackingBody {
     key_id: Option<String>,
     status: u16,
     started_at: Instant,
+    req_start_epoch_ms: u64,
+    track_streaming_metrics: bool,
     first_byte_ms: Option<u64>,
+    busy_started: bool,
     finished: bool,
     _in_flight: Option<InFlightGuard>,
 }
@@ -1165,26 +1191,25 @@ impl MetricsTrackingBody {
         self.finished = true;
         self._in_flight = None;
         let total_ms = self.started_at.elapsed().as_millis() as u64;
-        let ttfb_ms = self.first_byte_ms.unwrap_or(total_ms);
-        let metrics = Arc::clone(&self.metrics);
-        let instance_id = self.instance_id.clone();
-        let route = self.route;
-        let key_id = self.key_id.clone();
-        let status = self.status;
-        let now_ms = now_epoch_ms();
-        tokio::spawn(async move {
-            metrics
-                .end_request(
-                    &instance_id,
-                    route,
-                    status,
-                    total_ms,
-                    ttfb_ms,
-                    key_id.as_deref(),
-                    now_ms,
-                )
-                .await;
-        });
+        let now_ms = self.req_start_epoch_ms.saturating_add(total_ms);
+        if self.busy_started {
+            self.metrics.end_busy_sync(&self.instance_id, now_ms);
+            self.busy_started = false;
+        }
+        let ttfb_ms = if self.track_streaming_metrics {
+            self.first_byte_ms
+        } else {
+            None
+        };
+        self.metrics.end_request_sync(
+            &self.instance_id,
+            self.route,
+            self.status,
+            total_ms,
+            ttfb_ms,
+            self.key_id.as_deref(),
+            now_ms,
+        );
     }
 }
 
@@ -1201,7 +1226,14 @@ impl Body for MetricsTrackingBody {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(frame))) => {
                 if this.first_byte_ms.is_none() && frame.data_ref().is_some_and(|d| !d.is_empty()) {
-                    this.first_byte_ms = Some(this.started_at.elapsed().as_millis() as u64);
+                    let first_ms = this.started_at.elapsed().as_millis() as u64;
+                    this.first_byte_ms = Some(first_ms);
+                    if this.track_streaming_metrics {
+                        let frame_epoch_ms = this.req_start_epoch_ms.saturating_add(first_ms);
+                        this.metrics
+                            .begin_busy_sync(&this.instance_id, frame_epoch_ms);
+                        this.busy_started = true;
+                    }
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
@@ -1375,4 +1407,301 @@ fn json_response<T: serde::Serialize>(status: StatusCode, payload: &T) -> Respon
         .header(CONTENT_TYPE, "application/json")
         .body(full_body(bytes))
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::InstallMode;
+    use crate::proto::MachineInventory;
+    use std::path::PathBuf;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::RwLock;
+
+    fn test_proxy_context(metrics: Arc<MetricsStore>) -> ProxyContext {
+        let paths = Paths::with_root(PathBuf::from("/tmp/kindling-proxy-unit"), InstallMode::User);
+        let probe = MachineProbe {
+            inventory: MachineInventory {
+                hostname: "test-host".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                device: "RTX 3090".to_string(),
+                backend: "cuda".to_string(),
+                device_arch: "sm_86".to_string(),
+                driver: "550.0".to_string(),
+                shares_host_memory: false,
+                device_memory_bytes: 24 * (1u64 << 30),
+                host_memory_bytes: 64 * (1u64 << 30),
+            },
+            device_free_bytes: Some(22 * (1u64 << 30)),
+            host_available_bytes: 50 * (1u64 << 30),
+            supported: true,
+        };
+        let supervisor = Supervisor::new(
+            paths.clone(),
+            PathBuf::from("/bin/true"),
+            "0.6.11".to_string(),
+            true,
+            probe.inventory.device_memory_bytes,
+            false,
+            Arc::clone(&metrics),
+        );
+        ProxyContext::new(
+            paths,
+            probe,
+            "0.6.11".to_string(),
+            supervisor,
+            metrics,
+            Arc::new(RwLock::new(None)),
+            IdleTracker::new(),
+        )
+    }
+
+    async fn drain_response(resp: Response<ProxyBody>) -> (StatusCode, Bytes) {
+        let status = resp.status();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, body)
+    }
+
+    async fn send_forwarded(
+        ctx: &ProxyContext,
+        port: u16,
+        instance_id: &str,
+        path: &str,
+        route_pattern: &'static str,
+    ) -> StatusCode {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json")
+            .body(full_body(Bytes::from_static(b"{}")))
+            .unwrap();
+        let (parts, body) = req.into_parts();
+        let target = Target {
+            authority: format!("127.0.0.1:{port}"),
+            bearer: "internal-secret".to_string(),
+            instance_id: Some(instance_id.to_string()),
+        };
+        let resp = forward_to_upstream(ctx.clone(), target, route_pattern, None, parts, body).await;
+        let (status, _) = drain_response(resp).await;
+        status
+    }
+
+    #[test]
+    fn sse_content_type_detection() {
+        let mut h = HeaderMap::new();
+        assert!(!is_sse_content_type(&h));
+
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        assert!(!is_sse_content_type(&h));
+
+        h.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        assert!(is_sse_content_type(&h));
+
+        h.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("Text/Event-Stream; charset=utf-8"),
+        );
+        assert!(is_sse_content_type(&h));
+    }
+
+    #[tokio::test]
+    async fn proxy_metrics_ttfb_and_busy_exclude_non_streaming_errors_and_prefill() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req_head = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req_head.lines().next().unwrap_or("");
+                    if first_line.contains("/v1/chat/completions?mode=json") {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        let body = r#"{"id":"1","choices":[]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else if first_line.contains("/v1/chat/completions?mode=sse") {
+                        // Send SSE headers immediately, simulate 150ms prefill before 1st chunk,
+                        // then 70ms decode before 2nd chunk and EOF.
+                        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(headers.as_bytes()).await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        let c1 = "data: {\"tok\":1}\n\n";
+                        let _ = stream
+                            .write_all(format!("{:x}\r\n{}\r\n", c1.len(), c1).as_bytes())
+                            .await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(70)).await;
+                        let c2 = "data: [DONE]\n\n";
+                        let _ = stream
+                            .write_all(format!("{:x}\r\n{}\r\n0\r\n\r\n", c2.len(), c2).as_bytes())
+                            .await;
+                    } else if first_line.contains("/v1/chat/completions?mode=err500") {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        let body = r#"{"error":"boom"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else if first_line.contains("/v1/chat/completions?mode=err400") {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        let body = r#"{"error":"bad"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else if first_line.contains("/v1/embeddings") {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        let body = r#"{"data":[]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        // 1. Non-streaming JSON 200 on generation route: busy_ms tracked, ttfb_hist NOT populated.
+        let m_json = MetricsStore::new();
+        let ctx_json = test_proxy_context(Arc::clone(&m_json));
+        assert_eq!(
+            send_forwarded(
+                &ctx_json,
+                port,
+                "inst-json",
+                "/v1/chat/completions?mode=json",
+                "/v1/chat/completions"
+            )
+            .await,
+            StatusCode::OK
+        );
+        let p_json = m_json.prepare_sync_buckets(now_epoch_ms()).await;
+        assert_eq!(p_json.buckets.len(), 1);
+        assert!(
+            p_json.buckets[0].busy_ms >= 40,
+            "non-streaming 2xx generation should track busy_ms, got {}",
+            p_json.buckets[0].busy_ms
+        );
+        assert_eq!(
+            p_json.buckets[0].routes[0].ttfb_hist.iter().sum::<u64>(),
+            0,
+            "non-streaming JSON must NOT populate ttfb_hist"
+        );
+        assert_eq!(
+            p_json.buckets[0].routes[0]
+                .duration_hist
+                .iter()
+                .sum::<u64>(),
+            1
+        );
+
+        // 2. Streaming SSE 200 on generation route: ttfb_hist populated, prefill excluded from busy_ms.
+        let m_sse = MetricsStore::new();
+        let ctx_sse = test_proxy_context(Arc::clone(&m_sse));
+        assert_eq!(
+            send_forwarded(
+                &ctx_sse,
+                port,
+                "inst-sse",
+                "/v1/chat/completions?mode=sse",
+                "/v1/chat/completions"
+            )
+            .await,
+            StatusCode::OK
+        );
+        let p_sse = m_sse.prepare_sync_buckets(now_epoch_ms()).await;
+        assert_eq!(p_sse.buckets.len(), 1);
+        let sse_busy = p_sse.buckets[0].busy_ms;
+        assert!(
+            (40..145).contains(&sse_busy),
+            "streaming busy_ms should exclude ~150ms prefill and reflect ~70ms decode, got {sse_busy}ms"
+        );
+        assert_eq!(
+            p_sse.buckets[0].routes[0].ttfb_hist.iter().sum::<u64>(),
+            1,
+            "streaming 2xx SSE must populate ttfb_hist"
+        );
+        // TTFT ~150ms should fall in the 250ms bucket (index 3) or higher, not <=100ms.
+        assert_eq!(
+            p_sse.buckets[0].routes[0].ttfb_hist[..3]
+                .iter()
+                .sum::<u64>(),
+            0
+        );
+
+        // 3. 5xx and 4xx errors must NOT populate ttfb_hist or busy_ms.
+        let m_err = MetricsStore::new();
+        let ctx_err = test_proxy_context(Arc::clone(&m_err));
+        assert_eq!(
+            send_forwarded(
+                &ctx_err,
+                port,
+                "inst-err",
+                "/v1/chat/completions?mode=err500",
+                "/v1/chat/completions"
+            )
+            .await,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            send_forwarded(
+                &ctx_err,
+                port,
+                "inst-err",
+                "/v1/chat/completions?mode=err400",
+                "/v1/chat/completions"
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        let p_err = m_err.prepare_sync_buckets(now_epoch_ms()).await;
+        assert_eq!(p_err.buckets.len(), 1);
+        assert_eq!(p_err.buckets[0].busy_ms, 0);
+        assert_eq!(p_err.buckets[0].routes[0].ttfb_hist.iter().sum::<u64>(), 0);
+        assert_eq!(p_err.buckets[0].routes[0].r4xx, 1);
+        assert_eq!(p_err.buckets[0].routes[0].r5xx, 1);
+        assert_eq!(
+            p_err.buckets[0].routes[0].duration_hist.iter().sum::<u64>(),
+            2
+        );
+
+        // 4. Non-generation route (/v1/embeddings) must NOT populate ttfb_hist or busy_ms.
+        let m_embed = MetricsStore::new();
+        let ctx_embed = test_proxy_context(Arc::clone(&m_embed));
+        assert_eq!(
+            send_forwarded(
+                &ctx_embed,
+                port,
+                "inst-embed",
+                "/v1/embeddings",
+                "/v1/embeddings"
+            )
+            .await,
+            StatusCode::OK
+        );
+        let p_embed = m_embed.prepare_sync_buckets(now_epoch_ms()).await;
+        assert_eq!(p_embed.buckets.len(), 1);
+        assert_eq!(p_embed.buckets[0].busy_ms, 0);
+        assert_eq!(
+            p_embed.buckets[0].routes[0].ttfb_hist.iter().sum::<u64>(),
+            0
+        );
+        assert_eq!(p_embed.buckets[0].routes[0].r2xx, 1);
+
+        server.abort();
+    }
 }
