@@ -374,13 +374,13 @@ pub struct RouterRoute {
 }
 
 pub const GIB: u64 = 1u64 << 30;
-pub const MIN_HEADROOM_BYTES: u64 = 4 * GIB;
-pub const DEFAULT_HEADROOM_BYTES: u64 = 8 * GIB;
+pub const MIN_HEADROOM_BYTES: u64 = 2 * GIB;
+pub const DEFAULT_HEADROOM_BYTES: u64 = 2 * GIB;
 
 /// Default headroom for a machine with `device_memory_bytes` of GPU/unified working set:
 /// - Discrete GPU (`!shares_host_memory`): `0` (dedicated VRAM does not share host OS memory).
-/// - Unified memory (`shares_host_memory`): `min(max(8 GiB, device / 10), device / 2)`,
-///   clamped to `>= 4 GiB` when `device >= 8 GiB` (falls back to `8 GiB` when unknown).
+/// - Unified memory (`shares_host_memory`): `2 GiB`, capped at `device / 2` for tiny (< 4 GiB)
+///   devices (falls back to `2 GiB` when unknown).
 pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool) -> u64 {
     if !shares_host_memory {
         return 0;
@@ -388,13 +388,7 @@ pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool
     if device_memory_bytes == 0 {
         return DEFAULT_HEADROOM_BYTES;
     }
-    let base = DEFAULT_HEADROOM_BYTES.max(device_memory_bytes / 10);
-    let capped = base.min(device_memory_bytes / 2);
-    if device_memory_bytes >= 8 * GIB {
-        capped.max(MIN_HEADROOM_BYTES)
-    } else {
-        capped
-    }
+    DEFAULT_HEADROOM_BYTES.min(device_memory_bytes / 2)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -512,9 +506,11 @@ mod tests {
         for gib in [0, 2, 4, 8, 16, 24, 32, 96] {
             assert_eq!(default_headroom_bytes(gib * GIB, false), 0);
         }
-        assert_eq!(default_headroom_bytes(0, true), 8 * GIB);
-        assert_eq!(default_headroom_bytes(8 * GIB, true), 4 * GIB);
-        assert_eq!(default_headroom_bytes(16 * GIB, true), 8 * GIB);
-        assert_eq!(default_headroom_bytes(128 * GIB, true), (128 * GIB) / 10);
+        assert_eq!(default_headroom_bytes(0, true), 2 * GIB);
+        assert_eq!(default_headroom_bytes(2 * GIB, true), GIB);
+        assert_eq!(default_headroom_bytes(4 * GIB, true), 2 * GIB);
+        assert_eq!(default_headroom_bytes(8 * GIB, true), 2 * GIB);
+        assert_eq!(default_headroom_bytes(16 * GIB, true), 2 * GIB);
+        assert_eq!(default_headroom_bytes(128 * GIB, true), 2 * GIB);
     }
 }
