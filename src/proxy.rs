@@ -394,6 +394,11 @@ pub async fn handle_request(
             return empty_response(StatusCode::NOT_FOUND);
         }
         let linked = ctx.paths.token_file().exists();
+        let machine_id = if linked {
+            crate::paths::read_trimmed_secret(&ctx.paths.machine_id_file())
+        } else {
+            None
+        };
         let link = ctx.active_link.read().await.clone();
         let hardware_status = if ctx.probe.supported {
             None
@@ -402,6 +407,7 @@ pub async fn handle_request(
         };
         let status = LocalStatus {
             linked,
+            machine_id,
             link,
             machine: ctx.probe.inventory.clone(),
             hardware_status,

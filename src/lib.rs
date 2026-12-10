@@ -1,3 +1,4 @@
+pub mod auth_cli;
 pub mod components;
 pub mod control;
 pub mod doctor;

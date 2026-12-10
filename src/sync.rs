@@ -161,6 +161,11 @@ pub async fn run_control_loop_with_local(
             if *shutdown.borrow() {
                 break;
             }
+            if read_trimmed_secret(&paths.token_file()).is_none() {
+                let _ = ws_cfg_tx.send(None);
+                applied_generation = 0;
+                break;
+            }
 
             let pending_sync = metrics.prepare_sync_buckets(now_epoch_ms()).await;
             last_device_free =
@@ -252,10 +257,11 @@ pub async fn run_control_loop_with_local(
                         }
                     }
 
-                    if sleep_or_shutdown(
+                    if sleep_or_shutdown_multi(
                         Duration::from_secs(interval_s),
                         &mut shutdown,
                         &wake_notify,
+                        &local_reload,
                     )
                     .await
                     {
@@ -274,6 +280,7 @@ pub async fn run_control_loop_with_local(
                         let _ = ws_cfg_tx.send(None);
                         supervisor.handle_machine_revoked().await;
                         let _ = fs::remove_file(paths.token_file());
+                        let _ = fs::remove_file(paths.machine_id_file());
                         let _ = fs::remove_file(paths.desired_file());
                         let _ = fs::remove_file(paths.halted_file());
                         applied_generation = 0;
@@ -281,8 +288,13 @@ pub async fn run_control_loop_with_local(
                     }
                     let delay = BACKOFF_SECS[fail_streak.min(BACKOFF_SECS.len() - 1)];
                     fail_streak = fail_streak.saturating_add(1);
-                    if sleep_or_shutdown(Duration::from_secs(delay), &mut shutdown, &wake_notify)
-                        .await
+                    if sleep_or_shutdown_multi(
+                        Duration::from_secs(delay),
+                        &mut shutdown,
+                        &wake_notify,
+                        &local_reload,
+                    )
+                    .await
                     {
                         break;
                     }
@@ -291,8 +303,13 @@ pub async fn run_control_loop_with_local(
                     eprintln!("kindling: sync returned HTTP {}", resp.status().as_u16());
                     let delay = BACKOFF_SECS[fail_streak.min(BACKOFF_SECS.len() - 1)];
                     fail_streak = fail_streak.saturating_add(1);
-                    if sleep_or_shutdown(Duration::from_secs(delay), &mut shutdown, &wake_notify)
-                        .await
+                    if sleep_or_shutdown_multi(
+                        Duration::from_secs(delay),
+                        &mut shutdown,
+                        &wake_notify,
+                        &local_reload,
+                    )
+                    .await
                     {
                         break;
                     }
@@ -301,8 +318,13 @@ pub async fn run_control_loop_with_local(
                     eprintln!("kindling: sync request failed: {err}");
                     let delay = BACKOFF_SECS[fail_streak.min(BACKOFF_SECS.len() - 1)];
                     fail_streak = fail_streak.saturating_add(1);
-                    if sleep_or_shutdown(Duration::from_secs(delay), &mut shutdown, &wake_notify)
-                        .await
+                    if sleep_or_shutdown_multi(
+                        Duration::from_secs(delay),
+                        &mut shutdown,
+                        &wake_notify,
+                        &local_reload,
+                    )
+                    .await
                     {
                         break;
                     }
@@ -323,6 +345,20 @@ async fn sleep_or_shutdown(
     tokio::select! {
         _ = tokio::time::sleep(dur) => false,
         _ = wake.notified() => false,
+        _ = shutdown.changed() => *shutdown.borrow(),
+    }
+}
+
+async fn sleep_or_shutdown_multi(
+    dur: Duration,
+    shutdown: &mut watch::Receiver<bool>,
+    wake_a: &Notify,
+    wake_b: &Notify,
+) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(dur) => false,
+        _ = wake_a.notified() => false,
+        _ = wake_b.notified() => false,
         _ = shutdown.changed() => *shutdown.borrow(),
     }
 }

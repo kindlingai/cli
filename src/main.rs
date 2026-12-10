@@ -1,5 +1,11 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use kindling::auth_cli::{
+    CLI_TOKEN_ENV, build_cli_http_client, build_whoami_report, delete_credentials,
+    exchange_campfire_key, load_credentials, login_with_device_code, login_with_pkce,
+    login_with_token, portal_serve_instance, portal_stop_instances, resolve_auth_url,
+    resolve_cli_portal_url, resolve_linked_machine_id, revoke_cli_token, save_credentials,
+};
 use kindling::components::{
     self, ALLOWED_COMPONENTS, COMPONENT_TESSERAX, build_http_client, components_status,
     ensure_with_config, export_components_from_cache, export_components_from_portal,
@@ -14,10 +20,14 @@ use kindling::doctor::{collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
 use kindling::guard::{SysinfoMemoryReader, append_knob_flags, run_watchdog};
 use kindling::install_origin::detect_install_origin;
-use kindling::link::{ActiveLink, run_device_link_flow};
+use kindling::link::{
+    ActiveLink, AdoptLocalInstance, archive_local_config_adopted, clear_local_config_instances,
+    link_machine_with_user_token, run_device_link_flow, unlink_machine,
+};
 use kindling::loader::LoaderManager;
 use kindling::local_state::{
-    LocalInstance, generate_instance_id, is_linked, load_or_default_local_config, save_local_config,
+    LocalInstance, generate_instance_id, is_linked, load_local_config,
+    load_or_default_local_config, save_local_config,
 };
 use kindling::logs;
 use kindling::machine::{
@@ -29,7 +39,7 @@ use kindling::models_cli::{
     clear_hf_token, hf_token_status, list_cached_models, pull_model, remove_cached_model,
     set_hf_token, set_hf_token_from_stdin,
 };
-use kindling::paths::{Paths, system_user_name, write_atomic};
+use kindling::paths::{Paths, read_trimmed_secret, write_atomic};
 use kindling::proto::{GIB, InstanceKnobs, LocalStatus, MachineInventory, UpdateSpec};
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
 use kindling::recipe::validate_knobs;
@@ -207,11 +217,17 @@ enum Commands {
         #[command(subcommand)]
         action: DaemonCommands,
     },
-    /// Wait for this machine to be linked via the portal device code flow.
+    /// Sign in to your Kindling account (stores CLI credentials separately from machine link).
     Login {
-        /// Override the state directory path.
+        /// Use the RFC 8628 device code flow instead of opening a local browser callback.
+        #[arg(long, alias = "no-browser")]
+        device: bool,
+        /// Authenticate non-interactively with a `kdu_*` CLI token (or set KINDLING_CLI_TOKEN).
         #[arg(long)]
-        state_dir: Option<PathBuf>,
+        token: Option<String>,
+        /// Override the Portal base URL.
+        #[arg(long)]
+        portal: Option<String>,
     },
     /// Show the running daemon's local status.
     Status {
@@ -236,8 +252,59 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Remove local machine credentials and desired state.
+    /// Revoke user CLI credentials and remove credentials.json.
     Logout {
+        /// Also unlink this machine from Kindling Portal (equivalent to `kindling unlink`).
+        #[arg(long)]
+        machine: bool,
+        /// Revoke CLI credentials and unlink this machine.
+        #[arg(long)]
+        all: bool,
+        /// Override the Portal base URL.
+        #[arg(long)]
+        portal: Option<String>,
+        /// Override the state directory path (used with --machine or --all).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show the signed-in Kindling user, Campfire handle, and machine link status.
+    Whoami {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the Portal base URL.
+        #[arg(long)]
+        portal: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Link this machine to Kindling Portal for managed deployment and fleet sync.
+    Link {
+        /// Adopt running local.toml instances into Portal desired state on link.
+        #[arg(long, conflicts_with = "replace")]
+        adopt: bool,
+        /// Clear local.toml instances and let Portal desired state take over.
+        #[arg(long, conflicts_with = "adopt")]
+        replace: bool,
+        /// Display name for this machine in Portal.
+        #[arg(long)]
+        name: Option<String>,
+        /// Use the legacy device-code link flow instead of direct CLI-token linking.
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        code: Option<String>,
+        /// Override the Portal base URL.
+        #[arg(long)]
+        portal: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary for hardware probing.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
+    },
+    /// Unlink this machine from Kindling Portal and return to standalone mode (keeps cached weights).
+    Unlink {
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -705,7 +772,11 @@ async fn main() -> Result<()> {
         Commands::Recipes { action } => cmd_recipes(action).await,
         Commands::Models { action } => cmd_models(action).await,
         Commands::Daemon { action } => cmd_daemon(action).await,
-        Commands::Login { state_dir } => cmd_login(state_dir).await,
+        Commands::Login {
+            device,
+            token,
+            portal,
+        } => cmd_login(device, token, portal).await,
         Commands::Status { json, state_dir } => cmd_status(json, state_dir).await,
         Commands::Logs {
             target,
@@ -713,7 +784,27 @@ async fn main() -> Result<()> {
             follow,
             state_dir,
         } => cmd_logs(target, lines, follow, state_dir).await,
-        Commands::Logout { state_dir } => cmd_logout(state_dir),
+        Commands::Logout {
+            machine,
+            all,
+            portal,
+            state_dir,
+        } => cmd_logout(machine, all, portal, state_dir).await,
+        Commands::Whoami {
+            json,
+            portal,
+            state_dir,
+        } => cmd_whoami(json, portal, state_dir).await,
+        Commands::Link {
+            adopt,
+            replace,
+            name,
+            code,
+            portal,
+            state_dir,
+            tesserax,
+        } => cmd_link(adopt, replace, name, code, portal, state_dir, tesserax).await,
+        Commands::Unlink { state_dir } => cmd_unlink(state_dir).await,
         Commands::HfToken { state_dir } => cmd_hf_token(state_dir),
         Commands::CheckRecipe { file } => cmd_check_recipe(file),
         Commands::Uninstall {
@@ -1420,6 +1511,41 @@ async fn cmd_serve(
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     paths.ensure_layout()?;
 
+    if detach && is_linked(&paths) {
+        let Some(creds) = load_credentials()? else {
+            bail!("{PORTAL_MANAGED_MESSAGE}");
+        };
+        let portal_base = resolve_cli_portal_url(None, Some(&creds));
+        let client = build_cli_http_client(&portal_base, Duration::from_secs(30))?;
+        let status_machine_id = fetch_unified_status(&paths)
+            .await
+            .ok()
+            .and_then(|s| s.machine_id);
+        let machine_id = resolve_linked_machine_id(
+            &paths,
+            &client,
+            &portal_base,
+            &creds.token,
+            status_machine_id.as_deref(),
+        )
+        .await?;
+        let created = portal_serve_instance(
+            &client,
+            &portal_base,
+            &creds.token,
+            &machine_id,
+            &model,
+            &knobs,
+        )
+        .await?;
+        let display_name = created.model_name.as_deref().unwrap_or(&created.catalog_id);
+        println!(
+            "Scheduled `{display_name}` on Portal (machine {machine_id}, instance {}).",
+            created.id
+        );
+        return Ok(());
+    }
+
     let resolved = resolve_recipe_target(
         &paths,
         &model,
@@ -1430,10 +1556,6 @@ async fn cmd_serve(
     .await?;
 
     if detach {
-        if is_linked(&paths) {
-            bail!("{PORTAL_MANAGED_MESSAGE}");
-        }
-
         let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
         let sock = paths.control_sock_file();
         if is_socket_reachable(&sock).await {
@@ -1599,6 +1721,7 @@ async fn fetch_unified_status(paths: &Paths) -> Result<ControlStatusResponse> {
     Ok(ControlStatusResponse {
         mode,
         linked: legacy.linked,
+        machine_id: legacy.machine_id,
         pid: 0,
         daemon_version: legacy.daemon_version,
         tesserax_version: legacy.tesserax_version,
@@ -1676,7 +1799,47 @@ async fn cmd_stop(target: Option<String>, all: bool, state_dir: Option<PathBuf>)
     }
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     if is_linked(&paths) {
-        bail!("{PORTAL_MANAGED_MESSAGE}");
+        let Some(creds) = load_credentials()? else {
+            bail!("{PORTAL_MANAGED_MESSAGE}");
+        };
+        let portal_base = resolve_cli_portal_url(None, Some(&creds));
+        let client = build_cli_http_client(&portal_base, Duration::from_secs(30))?;
+        let unified = fetch_unified_status(&paths).await.ok();
+        let status_machine_id = unified.as_ref().and_then(|s| s.machine_id.clone());
+        let fallback_instances: Vec<(String, String, String)> = unified
+            .map(|s| {
+                s.instances
+                    .into_iter()
+                    .map(|i| (i.instance_id, i.model_name, i.catalog_id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let machine_id = resolve_linked_machine_id(
+            &paths,
+            &client,
+            &portal_base,
+            &creds.token,
+            status_machine_id.as_deref(),
+        )
+        .await?;
+        let stopped = portal_stop_instances(
+            &client,
+            &portal_base,
+            &creds.token,
+            &machine_id,
+            target.as_deref(),
+            all,
+            &fallback_instances,
+        )
+        .await?;
+        if stopped.is_empty() {
+            println!("No active Portal instances to stop on machine {machine_id}.");
+        } else {
+            for inst in stopped {
+                println!("Stopped `{}` ({}) on Portal.", inst.label, inst.id);
+            }
+        }
+        return Ok(());
     }
 
     let sock = paths.control_sock_file();
@@ -2153,63 +2316,299 @@ async fn cmd_status(json_out: bool, state_dir: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_login(state_dir: Option<PathBuf>) -> Result<()> {
+async fn cmd_login(device: bool, token: Option<String>, portal: Option<String>) -> Result<()> {
+    let portal_base = resolve_cli_portal_url(portal.as_deref(), None);
+    let client = build_cli_http_client(&portal_base, Duration::from_secs(30))?;
+
+    let env_token = if token.is_none() && !device {
+        std::env::var(CLI_TOKEN_ENV)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    let mut creds = if let Some(tok) = token.or(env_token) {
+        login_with_token(&client, &portal_base, &tok).await?
+    } else if device || !io::stdin().is_terminal() {
+        login_with_device_code(&client, &portal_base).await?
+    } else {
+        let auth_base = resolve_auth_url(&portal_base);
+        login_with_pkce(&client, &portal_base, &auth_base).await?
+    };
+
+    match exchange_campfire_key(&creds.token).await {
+        Ok(cf) => {
+            creds.campfire_key = Some(cf.key);
+            creds.campfire_handle = cf.handle;
+        }
+        Err(err) => {
+            eprintln!("kindling: Campfire contributor key exchange skipped ({err})");
+        }
+    }
+
+    let cred_path = save_credentials(&creds)?;
+    match (&creds.name, &creds.email) {
+        (Some(name), Some(email)) => println!("Signed in as {name} <{email}>."),
+        (None, Some(email)) => println!("Signed in as {email}."),
+        (Some(name), None) => println!("Signed in as {name}."),
+        (None, None) => println!("Signed in to Kindling ({portal_base})."),
+    }
+    if let Some(ref handle) = creds.campfire_handle {
+        println!("Campfire contributor handle: @{handle}");
+    }
+    println!("Saved credentials to {} (mode 0600).", cred_path.display());
+    Ok(())
+}
+
+async fn cmd_logout(
+    machine: bool,
+    all: bool,
+    portal: Option<String>,
+    state_dir: Option<PathBuf>,
+) -> Result<()> {
+    let existing = load_credentials()?;
+    if let Some(creds) = existing {
+        let portal_base = resolve_cli_portal_url(portal.as_deref(), Some(&creds));
+        if let Err(err) = revoke_cli_token(&portal_base, &creds.token).await {
+            eprintln!("kindling: remote token revocation skipped ({err})");
+        }
+        delete_credentials()?;
+        println!("Signed out and removed CLI credentials.");
+    } else {
+        let _ = delete_credentials()?;
+        println!("No CLI credentials were stored.");
+    }
+
+    if machine || all {
+        cmd_unlink(state_dir).await?;
+    }
+    Ok(())
+}
+
+async fn cmd_whoami(
+    json_out: bool,
+    portal: Option<String>,
+    state_dir: Option<PathBuf>,
+) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    let report = build_whoami_report(&paths, portal.as_deref()).await?;
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    if report.logged_in {
+        match (&report.name, &report.email) {
+            (Some(name), Some(email)) => println!("User: {name} <{email}>"),
+            (None, Some(email)) => println!("User: {email}"),
+            (Some(name), None) => println!("User: {name}"),
+            (None, None) => println!("User: signed in"),
+        }
+        if let Some(ref plan) = report.plan {
+            if let Some(ref acc) = report.account_id {
+                println!("Account: {acc} (plan: {plan})");
+            } else {
+                println!("Plan: {plan}");
+            }
+        }
+        if let Some(ref handle) = report.campfire_handle {
+            println!("Campfire: @{handle}");
+        } else if report.campfire_configured {
+            println!("Campfire: configured");
+        } else {
+            println!("Campfire: not configured");
+        }
+        if let Some(ref url) = report.portal_url {
+            println!("Portal: {url}");
+        }
+        if let Some(ref err) = report.portal_error {
+            println!("Portal check: {err}");
+        }
+    } else {
+        println!("User: not logged in (run `kindling login`)");
+    }
+
+    if report.machine_linked {
+        if let Some(ref id) = report.machine_id {
+            println!("Machine: linked to Portal (id: {id})");
+        } else {
+            println!("Machine: linked to Portal");
+        }
+    } else {
+        println!("Machine: standalone (not linked)");
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalHandoffMode {
+    None,
+    Adopt,
+    Replace,
+}
+
+async fn cmd_link(
+    adopt: bool,
+    replace: bool,
+    name: Option<String>,
+    code: Option<String>,
+    portal: Option<String>,
+    state_dir: Option<PathBuf>,
+    tesserax: Option<PathBuf>,
+) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     paths.ensure_layout()?;
 
     if is_linked(&paths) {
-        println!("Machine is linked.");
+        if let Some(id) = read_trimmed_secret(&paths.machine_id_file()) {
+            println!("Machine is already linked to Kindling Portal (id: {id}).");
+        } else {
+            println!("Machine is already linked to Kindling Portal.");
+        }
         return Ok(());
     }
 
-    // If a daemon is already running an active link prompt (legacy flow), follow it.
-    if let Ok(status) = fetch_unified_status(&paths).await {
-        if status.linked {
-            println!("Machine is linked.");
+    let local_instances = load_local_config(&paths)?
+        .map(|cfg| cfg.instances)
+        .unwrap_or_default();
+
+    let handoff = if local_instances.is_empty() {
+        if adopt {
+            LocalHandoffMode::Adopt
+        } else if replace {
+            LocalHandoffMode::Replace
+        } else {
+            LocalHandoffMode::None
+        }
+    } else if adopt {
+        LocalHandoffMode::Adopt
+    } else if replace {
+        LocalHandoffMode::Replace
+    } else {
+        let names: Vec<&str> = local_instances
+            .iter()
+            .map(|i| i.model_name.as_str())
+            .collect();
+        if io::stdin().is_terminal() {
+            println!(
+                "Found {} active local instance(s) in {}: {}",
+                local_instances.len(),
+                paths.local_state_file().display(),
+                names.join(", ")
+            );
+            print!("Adopt into Portal [a], replace with Portal state [r], or cancel [c]? ");
+            io::stdout().flush()?;
+            let mut answer = String::new();
+            io::stdin().read_line(&mut answer)?;
+            match answer.trim().to_ascii_lowercase().as_str() {
+                "a" | "adopt" => LocalHandoffMode::Adopt,
+                "r" | "replace" => LocalHandoffMode::Replace,
+                _ => bail!("machine link cancelled"),
+            }
+        } else {
+            bail!(
+                "found {} local instance(s) in {} ({}). Re-run `kindling link` with `--adopt` to hand them off to Portal or `--replace` to clear local.toml.",
+                local_instances.len(),
+                paths.local_state_file().display(),
+                names.join(", ")
+            );
+        }
+    };
+
+    let inventory = match resolve_tesserax_bin_with_override(&paths, tesserax.as_deref()) {
+        Some(bin) => match probe_machine(&bin, &paths).await {
+            Ok(probe) => probe.inventory,
+            Err(_) => fallback_native_probe().inventory,
+        },
+        None => fallback_native_probe().inventory,
+    };
+
+    let creds = load_credentials()?;
+    let portal_base = resolve_cli_portal_url(portal.as_deref(), creds.as_ref());
+    let client = build_cli_http_client(&portal_base, Duration::from_secs(30))?;
+
+    let linked_machine_id = if code.is_none()
+        && let Some(ref creds) = creds
+    {
+        let adopt_payload = if handoff == LocalHandoffMode::Adopt && !local_instances.is_empty() {
+            Some(
+                local_instances
+                    .iter()
+                    .map(AdoptLocalInstance::from)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
+        let linked = link_machine_with_user_token(
+            &client,
+            &portal_base,
+            &paths,
+            &creds.token,
+            &inventory,
+            name,
+            adopt_payload,
+        )
+        .await?;
+        Some(linked.machine_id)
+    } else {
+        let active_link: ActiveLink = Arc::new(RwLock::new(None));
+        let (_tx, rx) = watch::channel(false);
+        let tok = run_device_link_flow(&client, &portal_base, &paths, &inventory, &active_link, rx)
+            .await?;
+        if tok.is_none() {
             return Ok(());
         }
-        if status.link.is_some() {
-            let mut printed_code: Option<String> = None;
-            loop {
-                let st = fetch_unified_status(&paths).await?;
-                if st.linked {
-                    println!("Machine is linked.");
-                    return Ok(());
-                }
-                if let Some(link) = st.link
-                    && printed_code.as_deref() != Some(link.user_code.as_str())
-                {
-                    println!(
-                        "Open {} to link this machine.",
-                        link.verification_uri_complete
-                    );
-                    println!("Code: {}", link.user_code);
-                    printed_code = Some(link.user_code);
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+        read_trimmed_secret(&paths.machine_id_file())
+    };
+
+    match handoff {
+        LocalHandoffMode::Adopt => {
+            if archive_local_config_adopted(&paths)? {
+                println!(
+                    "Archived {} to {}.",
+                    paths.local_state_file().display(),
+                    paths.local_state_adopted_file().display()
+                );
             }
         }
-    }
-
-    // Standalone daemon does not auto-link; run the device link flow directly from CLI.
-    let portal_base = portal_url();
-    let mut builder = Client::builder().timeout(Duration::from_secs(30));
-    if portal_base.starts_with("http://127.0.0.1") || portal_base.starts_with("http://localhost") {
-        builder = builder.no_proxy();
-    }
-    let client = builder.build()?;
-    let inventory = fallback_native_probe().inventory;
-    let active_link: ActiveLink = Arc::new(RwLock::new(None));
-    let (_tx, rx) = watch::channel(false);
-
-    if let Some(_tok) =
-        run_device_link_flow(&client, &portal_base, &paths, &inventory, &active_link, rx).await?
-    {
-        let sock = paths.control_sock_file();
-        if is_socket_reachable(&sock).await {
-            let _ = client_reload(&sock).await;
+        LocalHandoffMode::Replace => {
+            let cleared = clear_local_config_instances(&paths)?;
+            if cleared > 0 {
+                println!("Cleared {cleared} local instance(s) from local.toml.");
+            }
         }
-        println!("Machine is linked.");
+        LocalHandoffMode::None => {}
+    }
+
+    let sock = paths.control_sock_file();
+    if is_socket_reachable(&sock).await {
+        let _ = client_reload(&sock).await;
+    }
+
+    if let Some(id) = linked_machine_id {
+        println!("Machine linked to Kindling Portal (id: {id}).");
+    } else {
+        println!("Machine linked to Kindling Portal.");
+    }
+    Ok(())
+}
+
+async fn cmd_unlink(state_dir: Option<PathBuf>) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    let removed = unlink_machine(&paths)?;
+    let sock = paths.control_sock_file();
+    if is_socket_reachable(&sock).await {
+        let _ = client_reload(&sock).await;
+    }
+    if removed {
+        println!("Unlinked this machine from Kindling Portal (cached weights were kept).");
+    } else {
+        println!("This machine was not linked to Kindling Portal.");
     }
     Ok(())
 }
@@ -2253,32 +2652,6 @@ async fn cmd_logs(
             logs::stream_log_file(&resolved.log_path, lines, follow).await
         }
     }
-}
-
-fn cmd_logout(state_dir: Option<PathBuf>) -> Result<()> {
-    let paths = Paths::resolve(state_dir)?;
-    for path in [
-        paths.token_file(),
-        paths.desired_file(),
-        paths.halted_file(),
-    ] {
-        if let Err(err) = fs::remove_file(&path)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            if err.kind() == io::ErrorKind::PermissionDenied {
-                bail!(
-                    "permission denied removing {}. For a system install, run: sudo -u {} kindling logout",
-                    path.display(),
-                    system_user_name()
-                );
-            }
-            return Err(err).with_context(|| format!("failed to remove {}", path.display()));
-        }
-    }
-    println!(
-        "Removed local credentials and desired state. Restart the kindling service to complete logout."
-    );
-    Ok(())
 }
 
 fn cmd_hf_token(state_dir: Option<PathBuf>) -> Result<()> {
@@ -2859,6 +3232,54 @@ mod tests {
                 action: DaemonCommands::Run { .. }
             }
         ));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "login",
+            "--device",
+            "--portal",
+            "https://app.kindlingai.dev",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Login {
+                device: true,
+                token: None,
+                ..
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "whoami", "--json"]).unwrap();
+        assert!(matches!(cli.command, Commands::Whoami { json: true, .. }));
+
+        let cli = Cli::try_parse_from(["kindling", "logout", "--all"]).unwrap();
+        assert!(matches!(cli.command, Commands::Logout { all: true, .. }));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "link",
+            "--adopt",
+            "--name",
+            "my-box",
+            "--state-dir",
+            "/tmp/s",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Link {
+                adopt: true,
+                replace: false,
+                ..
+            }
+        ));
+
+        // --adopt and --replace must conflict.
+        assert!(Cli::try_parse_from(["kindling", "link", "--adopt", "--replace"]).is_err());
+
+        let cli = Cli::try_parse_from(["kindling", "unlink", "--state-dir", "/tmp/s"]).unwrap();
+        assert!(matches!(cli.command, Commands::Unlink { .. }));
     }
 
     #[test]

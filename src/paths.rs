@@ -79,6 +79,10 @@ impl Paths {
         self.root.join("token")
     }
 
+    pub fn machine_id_file(&self) -> PathBuf {
+        self.root.join("machine_id")
+    }
+
     pub fn hf_token_file(&self) -> PathBuf {
         self.root.join("hf_token")
     }
@@ -89,6 +93,10 @@ impl Paths {
 
     pub fn local_state_file(&self) -> PathBuf {
         self.root.join("local.toml")
+    }
+
+    pub fn local_state_adopted_file(&self) -> PathBuf {
+        self.root.join("local.toml.adopted")
     }
 
     pub fn control_sock_file(&self) -> PathBuf {

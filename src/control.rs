@@ -33,7 +33,7 @@ use tokio::sync::{Mutex, Notify, watch};
 
 const MAX_CONTROL_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-pub const PORTAL_MANAGED_MESSAGE: &str = "This machine is linked to Kindling Portal. Manage deployed instances through Portal, or run `kindling serve <model>` in the foreground without `-d` for an unmanaged local session.";
+pub const PORTAL_MANAGED_MESSAGE: &str = "This machine is linked to Kindling Portal. Run `kindling login` to manage Portal instances from the CLI, manage them in the Portal web UI, or run `kindling serve <model>` in the foreground without `-d` for an unmanaged local session.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlInstanceView {
@@ -60,6 +60,8 @@ pub struct ControlInstanceView {
 pub struct ControlStatusResponse {
     pub mode: String,
     pub linked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
     pub pid: u32,
     pub daemon_version: String,
     pub tesserax_version: String,
@@ -506,6 +508,11 @@ async fn collect_instance_views(ctx: &ControlContext) -> Vec<ControlInstanceView
 
 async fn build_control_status(ctx: &ControlContext) -> ControlStatusResponse {
     let linked = is_linked(&ctx.paths);
+    let machine_id = if linked {
+        crate::paths::read_trimmed_secret(&ctx.paths.machine_id_file())
+    } else {
+        None
+    };
     let link = if linked {
         None
     } else {
@@ -518,6 +525,7 @@ async fn build_control_status(ctx: &ControlContext) -> ControlStatusResponse {
             "standalone".to_string()
         },
         linked,
+        machine_id,
         pid: std::process::id(),
         daemon_version: DAEMON_VERSION.to_string(),
         tesserax_version: ctx.tesserax_version.clone(),
