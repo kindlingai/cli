@@ -1,4 +1,5 @@
-use crate::link::{ActiveLink, run_device_link_flow};
+use crate::link::ActiveLink;
+use crate::local_state::{LocalConfig, load_or_default_local_config};
 use crate::machine::{MachineProbe, disk_free_bytes, host_available_bytes, probe_machine};
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::to_net_inventory;
@@ -53,12 +54,44 @@ pub async fn run_control_loop(
     metrics: Arc<MetricsStore>,
     active_link: ActiveLink,
     update_tx: watch::Sender<Option<UpdateSpec>>,
+    shutdown: watch::Receiver<bool>,
+) {
+    run_control_loop_with_local(
+        client,
+        portal_url,
+        paths,
+        probe,
+        tesserax_version,
+        supervisor,
+        metrics,
+        active_link,
+        update_tx,
+        Arc::new(Notify::new()),
+        shutdown,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_control_loop_with_local(
+    client: Client,
+    portal_url: String,
+    paths: Paths,
+    probe: MachineProbe,
+    tesserax_version: String,
+    supervisor: Arc<Supervisor>,
+    metrics: Arc<MetricsStore>,
+    active_link: ActiveLink,
+    update_tx: watch::Sender<Option<UpdateSpec>>,
+    local_reload: Arc<Notify>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut applied_generation: u64 = 0;
 
-    // On start, load desired.json and apply it before the first sync (offline resilience).
-    if let Some(persisted) = load_persisted_desired(&paths) {
+    // On start in linked mode, load desired.json and apply it before the first sync (offline resilience).
+    if read_trimmed_secret(&paths.token_file()).is_some()
+        && let Some(persisted) = load_persisted_desired(&paths)
+    {
         applied_generation = persisted.generation;
         supervisor.apply_desired(persisted.desired).await;
     }
@@ -83,29 +116,40 @@ pub async fn run_control_loop(
                 tok
             }
             None => {
+                // Standalone mode: reconcile <state>/local.toml without contacting Portal.
                 let _ = ws_cfg_tx.send(None);
-                match run_device_link_flow(
-                    &client,
-                    &portal_url,
-                    &paths,
-                    &probe.inventory,
-                    &active_link,
-                    shutdown.clone(),
-                )
-                .await
-                {
-                    Ok(Some(tok)) => tok,
-                    Ok(None) => break,
-                    Err(err) => {
-                        eprintln!("kindling: device linking failed: {err}");
-                        if sleep_or_shutdown(Duration::from_secs(5), &mut shutdown, &wake_notify)
-                            .await
-                        {
-                            break;
+                *active_link.write().await = None;
+                let mut last_applied: Option<LocalConfig> = None;
+
+                loop {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                    if read_trimmed_secret(&paths.token_file()).is_some() {
+                        break;
+                    }
+                    match load_or_default_local_config(&paths) {
+                        Ok(cfg) => {
+                            if last_applied.as_ref() != Some(&cfg) {
+                                let desired = cfg.to_desired_state(
+                                    probe.inventory.device_memory_bytes,
+                                    probe.inventory.shares_host_memory,
+                                );
+                                supervisor.apply_desired(desired).await;
+                                last_applied = Some(cfg);
+                            }
                         }
-                        continue;
+                        Err(err) => {
+                            eprintln!("kindling: failed to read local.toml: {err}");
+                        }
+                    }
+
+                    if sleep_or_shutdown(Duration::from_secs(1), &mut shutdown, &local_reload).await
+                    {
+                        break;
                     }
                 }
+                continue;
             }
         };
 

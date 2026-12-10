@@ -5,35 +5,63 @@ use kindling::components::{
     ensure_with_config, export_components_from_cache, export_components_from_portal,
     import_components, prune_components, resolve_channel_version, verify_components,
 };
+use kindling::control::{
+    AddInstanceRequest, ControlContext, ControlInstanceView, ControlStatusResponse,
+    PORTAL_MANAGED_MESSAGE, client_add_instance, client_delete_instance, client_get_status,
+    client_reload, client_shutdown, client_stop_all, is_socket_reachable, run_control_server,
+};
+use kindling::doctor::{collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
-use kindling::guard::{SysinfoMemoryReader, run_watchdog};
+use kindling::guard::{SysinfoMemoryReader, append_knob_flags, run_watchdog};
 use kindling::install_origin::detect_install_origin;
-use kindling::link::ActiveLink;
+use kindling::link::{ActiveLink, run_device_link_flow};
 use kindling::loader::LoaderManager;
+use kindling::local_state::{
+    LocalInstance, generate_instance_id, is_linked, load_or_default_local_config, save_local_config,
+};
 use kindling::logs;
-use kindling::machine::{detect_backend_native, probe_machine};
+use kindling::machine::{
+    MachineProbe, apply_tesserax_env, detect_backend_native, get_hostname, host_available_bytes,
+    probe_machine,
+};
 use kindling::metrics::{MetricsStore, run_metrics_flusher};
+use kindling::models_cli::{
+    clear_hf_token, hf_token_status, list_cached_models, pull_model, remove_cached_model,
+    set_hf_token, set_hf_token_from_stdin,
+};
 use kindling::paths::{Paths, system_user_name, write_atomic};
-use kindling::proto::{LocalStatus, UpdateSpec};
+use kindling::proto::{GIB, InstanceKnobs, LocalStatus, MachineInventory, UpdateSpec};
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
-use kindling::recipe::validate_recipe;
-use kindling::supervisor::Supervisor;
-use kindling::sync::run_control_loop;
+use kindling::recipe::validate_knobs;
+use kindling::recipes_cli::{
+    ListFilters, check_recipe_path, fetch_entry_recipe_toml, fetch_index, fetch_recipe_folder,
+    filter_recipes, find_recipe, resolve_recipe_target, run_recipe_size,
+};
+use kindling::supervisor::{Supervisor, terminate_child};
+use kindling::sync::run_control_loop_with_local;
 use kindling::uninstall::{self, HostEnv, OsCommandRunner};
 use kindling::update::{
     CliUpdateOutcome, RELEASE_PUBKEY, current_platform, run_cli_update, run_update_watcher,
 };
 use kindling::{DAEMON_VERSION, portal_url, resolve_tesserax_bin_with_override, tesserax_version};
 use reqwest::Client;
+use serde_json::{Value, json};
 use std::fs;
-use std::io::{self, BufRead};
-use std::path::PathBuf;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{RwLock, watch};
+use std::time::{Duration, Instant};
+use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+use tokio::process::Command as TokioCommand;
+use tokio::sync::{Notify, RwLock, watch};
 
 #[derive(Parser)]
-#[command(name = "kindling", version = DAEMON_VERSION, about = "Kindling host daemon")]
+#[command(
+    name = "kindling",
+    version = DAEMON_VERSION,
+    about = "Kindling CLI and local inference host daemon"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -41,14 +69,143 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run the Kindling daemon service.
+    /// Run a model interactively / one-shot, or start the daemon when invoked with no model in service mode.
     Run {
+        /// Recipe ID, local recipe TOML/directory, or pinned Hugging Face repo (`owner/name@<sha>`).
+        model: Option<String>,
+        /// Optional one-shot prompt (omit for interactive chat or foreground serving).
+        prompt: Option<String>,
+        /// Bind host for local serving.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Port for local serving (0 picks an ephemeral port).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Optional recipe profile name.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Runtime knobs as `key=value` pairs (e.g. `max_model_len=8192,slots=4`).
+        #[arg(long = "knobs", value_delimiter = ',')]
+        knobs: Vec<String>,
+        /// Override max_model_len knob.
+        #[arg(long)]
+        max_model_len: Option<u64>,
+        /// Override concurrent slots knob.
+        #[arg(long)]
+        slots: Option<u64>,
+        /// Override kv_cache_tokens knob.
+        #[arg(long)]
+        kv_cache_tokens: Option<u64>,
+        /// Override served model name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Override recipes repository (e.g. `owner/repo`, local path, or HTTP URL).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override recipes git ref (branch, tag, or commit).
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
         /// Explicit path to the tesserax binary.
         #[arg(long)]
         tesserax: Option<PathBuf>,
+    },
+    /// Serve a model over an OpenAI-compatible HTTP API (foreground or detached via local daemon).
+    Serve {
+        /// Recipe ID, local recipe TOML/directory, or pinned Hugging Face repo (`owner/name@<sha>`).
+        model: String,
+        /// Run in the background via the local Kindling daemon (`local.toml` / `control.sock`).
+        #[arg(short = 'd', long = "detach")]
+        detach: bool,
+        /// Bind host address.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Listening port (default: 8080).
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+        /// Optional recipe profile name.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Runtime knobs as `key=value` pairs (e.g. `max_model_len=8192,slots=4`).
+        #[arg(long = "knobs", value_delimiter = ',')]
+        knobs: Vec<String>,
+        /// Override max_model_len knob.
+        #[arg(long)]
+        max_model_len: Option<u64>,
+        /// Override concurrent slots knob.
+        #[arg(long)]
+        slots: Option<u64>,
+        /// Override kv_cache_tokens knob.
+        #[arg(long)]
+        kv_cache_tokens: Option<u64>,
+        /// Override served model name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Memory budget in GiB for detached daemon admission (0 = auto).
+        #[arg(long)]
+        budget_gb: Option<u64>,
+        /// Override recipes repository.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override recipes git ref.
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
+    },
+    /// List running local model instances and daemon status.
+    Ps {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Stop one or all local model instances managed by the standalone daemon.
+    Stop {
+        /// Instance ID, unique ID prefix, model name, or recipe source.
+        target: Option<String>,
+        /// Stop all local model instances.
+        #[arg(long)]
+        all: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Inspect hardware, GPU backend, RDMA, memlock, components, and daemon health.
+    #[command(visible_alias = "hw")]
+    Doctor {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
+    },
+    /// Browse, fetch, size, and validate Kindling recipes.
+    Recipes {
+        #[command(subcommand)]
+        action: RecipeCommands,
+    },
+    /// Manage cached model weights and Hugging Face credentials.
+    Models {
+        #[command(subcommand)]
+        action: ModelCommands,
+    },
+    /// Manage the local Kindling daemon process.
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonCommands,
     },
     /// Wait for this machine to be linked via the portal device code flow.
     Login {
@@ -58,6 +215,9 @@ enum Commands {
     },
     /// Show the running daemon's local status.
     Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -82,13 +242,13 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Store a Hugging Face token on this machine (read from stdin).
+    /// Store a Hugging Face token on this machine (read from stdin; alias for `models hf-token set`).
     HfToken {
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Validate a recipe TOML file against the daemon allowlist.
+    /// Validate a recipe TOML file against the daemon allowlist (alias for `recipes check`).
     CheckRecipe {
         /// Path to the recipe TOML file.
         file: PathBuf,
@@ -127,6 +287,206 @@ enum Commands {
     },
     /// Print CLI, tesserax, and install origin information.
     Version {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DaemonCommands {
+    /// Run the Kindling daemon in the foreground (systemd/launchd ExecStart target).
+    Run {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
+    },
+    /// Show whether the local daemon is running and its current mode.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Stop the running local daemon cleanly.
+    Stop {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RecipeCommands {
+    /// List available recipes from kindlingai/recipes index.json.
+    List {
+        /// Filter by hardware ID, name, or alias (substring match).
+        #[arg(long)]
+        hardware: Option<String>,
+        /// Filter by compute backend (cuda, metal, rocm, intel).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Filter by model ID or title (substring match).
+        #[arg(long)]
+        model: Option<String>,
+        /// Include retired recipes.
+        #[arg(long)]
+        all: bool,
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override recipes repository (`owner/repo`, local path, or HTTP URL).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override recipes git ref (branch, tag, or commit).
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show metadata and recipe.toml for a recipe ID or local path.
+    Show {
+        /// Recipe ID, index path, or local file/directory path.
+        id: String,
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override recipes repository.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override recipes git ref.
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Fetch a recipe folder into a local directory (parity with @kindlingai/recipe).
+    Fetch {
+        /// Recipe ID or index path.
+        id: String,
+        /// Optional destination directory (defaults to ./<id>).
+        dir: Option<PathBuf>,
+        /// Destination directory (overrides positional dir).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Create a git repo containing the recipe's own history rooted at the folder.
+        #[arg(long)]
+        history: bool,
+        /// Override recipes repository (`owner/repo`, local path, or HTTP URL).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override recipes git ref (branch, tag, or commit).
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Estimate memory requirements and hardware fit using `tesserax size`.
+    Size {
+        /// Recipe ID, index path, or local recipe TOML/directory path.
+        target: String,
+        /// Optional recipe profile name.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override recipes repository.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override recipes git ref.
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
+    },
+    /// Validate a recipe TOML file or directory against the allowlist.
+    Check {
+        /// Path to recipe.toml or a recipe directory.
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelCommands {
+    /// List cached model weights with disk sizes.
+    Ls {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Pre-fetch model weights using `tesserax fetch`.
+    Pull {
+        /// Hugging Face repo (`owner/name[@rev]`), recipe ID, or local recipe path.
+        target: String,
+        /// Override recipes repository (when pulling by recipe ID).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override recipes git ref.
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
+    },
+    /// Remove cached model weights from disk.
+    Rm {
+        /// Model repository (`owner/name`) or cached model name.
+        repo: String,
+        /// Remove even if referenced by local.toml.
+        #[arg(long)]
+        force: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Manage the Hugging Face access token (`<state>/hf_token`, mode 0600).
+    HfToken {
+        #[command(subcommand)]
+        action: HfTokenCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum HfTokenCommands {
+    /// Store a Hugging Face token (from `--token` or stdin) with mode 0600.
+    Set {
+        /// Token value (if omitted, reads one line from stdin).
+        #[arg(long)]
+        token: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Check whether a Hugging Face token is configured.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Remove the stored Hugging Face token.
+    Clear {
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -209,17 +569,144 @@ enum ComponentCommands {
     },
 }
 
+/// Pure dispatch helper deciding whether zero-arg `kindling run` should execute the
+/// background daemon loop for backwards compatibility with existing systemd/launchd units.
+fn should_run_as_daemon(
+    model: Option<&str>,
+    state_dir: Option<&Path>,
+    stdin_is_tty: bool,
+    invocation_id: Option<&str>,
+    xpc_service_name: Option<&str>,
+) -> bool {
+    if model.is_some() {
+        return false;
+    }
+    !stdin_is_tty
+        || state_dir.is_some()
+        || invocation_id.is_some_and(|s| !s.trim().is_empty())
+        || xpc_service_name.is_some_and(|s| !s.trim().is_empty())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
         Commands::Run {
+            model,
+            prompt,
+            host,
+            port,
+            profile,
+            knobs,
+            max_model_len,
+            slots,
+            kv_cache_tokens,
+            name,
+            repo,
+            git_ref,
             state_dir,
             tesserax,
-        } => cmd_run(state_dir, tesserax).await,
+        } => {
+            let stdin_is_tty = io::stdin().is_terminal();
+            let invocation_id = std::env::var("INVOCATION_ID").ok();
+            let xpc_service = std::env::var("XPC_SERVICE_NAME").ok();
+            if should_run_as_daemon(
+                model.as_deref(),
+                state_dir.as_deref(),
+                stdin_is_tty,
+                invocation_id.as_deref(),
+                xpc_service.as_deref(),
+            ) {
+                cmd_daemon_run(state_dir, tesserax).await
+            } else if let Some(model_arg) = model {
+                let parsed_knobs = parse_knobs(
+                    &knobs,
+                    max_model_len,
+                    slots,
+                    kv_cache_tokens,
+                    name.as_deref(),
+                )?;
+                cmd_run_model(
+                    model_arg,
+                    prompt,
+                    host,
+                    port,
+                    profile,
+                    parsed_knobs,
+                    repo,
+                    git_ref,
+                    state_dir,
+                    tesserax,
+                )
+                .await
+            } else {
+                println!(
+                    "Usage: kindling run <model|recipe> [prompt]\n\n\
+                     Examples:\n  \
+                       kindling run ./recipe.toml\n  \
+                       kindling run <recipe-id> \"Hello\"\n\n\
+                     To run the background host daemon directly, use:\n  \
+                       kindling daemon run"
+                );
+                Ok(())
+            }
+        }
+        Commands::Serve {
+            model,
+            detach,
+            host,
+            port,
+            profile,
+            knobs,
+            max_model_len,
+            slots,
+            kv_cache_tokens,
+            name,
+            budget_gb,
+            repo,
+            git_ref,
+            state_dir,
+            tesserax,
+        } => {
+            let parsed_knobs = parse_knobs(
+                &knobs,
+                max_model_len,
+                slots,
+                kv_cache_tokens,
+                name.as_deref(),
+            )?;
+            cmd_serve(
+                model,
+                detach,
+                host,
+                port,
+                profile,
+                parsed_knobs,
+                budget_gb,
+                repo,
+                git_ref,
+                state_dir,
+                tesserax,
+            )
+            .await
+        }
+        Commands::Ps { json, state_dir } => cmd_ps(json, state_dir).await,
+        Commands::Stop {
+            target,
+            all,
+            state_dir,
+        } => cmd_stop(target, all, state_dir).await,
+        Commands::Doctor {
+            json,
+            state_dir,
+            tesserax,
+        } => cmd_doctor(json, state_dir, tesserax).await,
+        Commands::Recipes { action } => cmd_recipes(action).await,
+        Commands::Models { action } => cmd_models(action).await,
+        Commands::Daemon { action } => cmd_daemon(action).await,
         Commands::Login { state_dir } => cmd_login(state_dir).await,
-        Commands::Status { state_dir } => cmd_status(state_dir).await,
+        Commands::Status { json, state_dir } => cmd_status(json, state_dir).await,
         Commands::Logs {
             target,
             lines,
@@ -254,18 +741,176 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn cmd_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Result<()> {
+fn parse_knobs(
+    pairs: &[String],
+    max_model_len: Option<u64>,
+    slots: Option<u64>,
+    kv_cache_tokens: Option<u64>,
+    served_model_name: Option<&str>,
+) -> Result<InstanceKnobs> {
+    let mut out = InstanceKnobs::default();
+    for raw in pairs {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = entry.split_once('=') else {
+            bail!("invalid --knobs entry `{entry}` (expected `key=value`)");
+        };
+        let key = k.trim().replace('-', "_");
+        let val = v.trim();
+        match key.as_str() {
+            "max_model_len" => {
+                out.max_model_len = Some(
+                    val.parse::<u64>()
+                        .with_context(|| format!("invalid integer for max_model_len: `{val}`"))?,
+                );
+            }
+            "slots" => {
+                out.slots = Some(
+                    val.parse::<u64>()
+                        .with_context(|| format!("invalid integer for slots: `{val}`"))?,
+                );
+            }
+            "kv_cache_tokens" => {
+                out.kv_cache_tokens =
+                    Some(val.parse::<u64>().with_context(|| {
+                        format!("invalid integer for kv_cache_tokens: `{val}`")
+                    })?);
+            }
+            "served_model_name" | "name" => {
+                if val.is_empty() {
+                    bail!("empty value for served_model_name");
+                }
+                out.served_model_name = Some(val.to_string());
+            }
+            other => {
+                bail!(
+                    "unknown knob `{other}` (supported: max_model_len, slots, kv_cache_tokens, served_model_name)"
+                );
+            }
+        }
+    }
+    if max_model_len.is_some() {
+        out.max_model_len = max_model_len;
+    }
+    if slots.is_some() {
+        out.slots = slots;
+    }
+    if kv_cache_tokens.is_some() {
+        out.kv_cache_tokens = kv_cache_tokens;
+    }
+    if let Some(name) = served_model_name {
+        out.served_model_name = Some(name.to_string());
+    }
+    validate_knobs(&out).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(out)
+}
+
+async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(found) = resolve_tesserax_bin_with_override(paths, explicit) {
+        return Ok(found);
+    }
+    if std::env::var("KINDLING_OFFLINE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
+    {
+        bail!(
+            "tesserax binary not found and KINDLING_OFFLINE is set. Install it with `kindling components import <bundle>` or pass `--tesserax <path>`."
+        );
+    }
+
+    let portal_base = portal_url();
+    let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let platform = current_platform()?;
+    let backend = resolve_cli_backend(None);
+    let version = tesserax_version();
+    eprintln!("kindling: installing tesserax {version} ({platform})...");
+    ensure_with_config(
+        &client,
+        &portal_base,
+        paths,
+        COMPONENT_TESSERAX,
+        version,
+        &backend,
+        platform,
+        RELEASE_PUBKEY,
+    )
+    .await
+    .map_err(|e| {
+        anyhow::anyhow!(
+            "tesserax is not installed and automatic download failed: {e}\nRun `kindling components install tesserax` or pass `--tesserax <path>`."
+        )
+    })
+}
+
+fn fallback_native_probe() -> MachineProbe {
+    let backend = detect_backend_native().to_string();
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    let host_total = sys.total_memory();
+    let host_avail = host_available_bytes();
+    let shares_host_memory = backend == "metal";
+    MachineProbe {
+        inventory: MachineInventory {
+            hostname: get_hostname(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            device: format!("{} (tesserax not installed)", backend),
+            backend: backend.clone(),
+            device_arch: String::new(),
+            driver: String::new(),
+            shares_host_memory,
+            device_memory_bytes: if shares_host_memory { host_total } else { 0 },
+            host_memory_bytes: host_total,
+        },
+        device_free_bytes: None,
+        host_available_bytes: host_avail,
+        supported: false,
+    }
+}
+
+async fn cmd_daemon(action: DaemonCommands) -> Result<()> {
+    match action {
+        DaemonCommands::Run {
+            state_dir,
+            tesserax,
+        } => cmd_daemon_run(state_dir, tesserax).await,
+        DaemonCommands::Status { json, state_dir } => cmd_daemon_status(json, state_dir).await,
+        DaemonCommands::Stop { state_dir } => cmd_daemon_stop(state_dir).await,
+    }
+}
+
+async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve(state_dir)?;
     paths.ensure_layout()?;
 
-    let tesserax_bin = resolve_tesserax_bin_with_override(&paths, tesserax.as_deref())
-        .unwrap_or_else(|| paths.tesserax_bin());
+    let pid_path = paths.daemon_pid_file();
+    let _ = write_atomic(
+        &pid_path,
+        format!("{}\n", std::process::id()).as_bytes(),
+        false,
+    );
+
+    let resolved_tesserax = resolve_tesserax_bin_with_override(&paths, tesserax.as_deref());
+    let (tesserax_bin, probe) = match resolved_tesserax {
+        Some(bin) => {
+            let probe = probe_machine(&bin, &paths).await?;
+            (bin, probe)
+        }
+        None => {
+            eprintln!(
+                "kindling: tesserax binary not found; starting in standalone mode without inference runtime (run `kindling components install tesserax`)"
+            );
+            (paths.tesserax_bin(), fallback_native_probe())
+        }
+    };
     let tesserax_ver = tesserax_version().to_string();
-    let probe = probe_machine(&tesserax_bin, &paths).await?;
 
     if !probe.supported {
         eprintln!(
-            "kindling: unsupported_hardware (backend={}); inventory will still sync, no models will run",
+            "kindling: unsupported_hardware (backend={}); daemon will stay up, no models will run",
             probe.inventory.backend
         );
     }
@@ -284,6 +929,7 @@ async fn cmd_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Resul
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (update_tx, update_rx) = watch::channel::<Option<UpdateSpec>>(None);
+    let local_reload = Arc::new(Notify::new());
     let idle = IdleTracker::new();
 
     let portal_base = portal_url();
@@ -323,6 +969,18 @@ async fn cmd_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Resul
     )
     .with_donate(Arc::clone(&donate));
     let proxy_task = tokio::spawn(run_proxy(proxy_ctx, shutdown_rx.clone()));
+
+    let control_ctx = ControlContext::new(
+        paths.clone(),
+        probe.clone(),
+        tesserax_ver.clone(),
+        Arc::clone(&supervisor),
+        Arc::clone(&active_link),
+        Arc::clone(&local_reload),
+        shutdown_tx.clone(),
+    );
+    let control_sock_task = tokio::spawn(run_control_server(control_ctx, shutdown_rx.clone()));
+
     let metrics_task = tokio::spawn(run_metrics_flusher(
         Arc::clone(&metrics),
         shutdown_rx.clone(),
@@ -346,16 +1004,17 @@ async fn cmd_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Resul
         shutdown_tx.clone(),
         shutdown_rx.clone(),
     ));
-    let control_task = tokio::spawn(run_control_loop(
+    let control_task = tokio::spawn(run_control_loop_with_local(
         portal_client,
         portal_base,
-        paths,
+        paths.clone(),
         probe,
         tesserax_ver,
         Arc::clone(&supervisor),
         metrics,
         active_link,
         update_tx,
+        local_reload,
         shutdown_rx.clone(),
     ));
 
@@ -372,19 +1031,1026 @@ async fn cmd_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Resul
                 }
             }
         } => {
-            eprintln!("kindling: exiting cleanly for restart");
+            eprintln!("kindling: exiting cleanly");
         }
     }
 
     let _ = control_task.await;
+    let _ = control_sock_task.await;
     let _ = watchdog_task.await;
     let _ = donate_task.await;
     let _ = update_task.await;
     let _ = metrics_task.await;
     let _ = proxy_task.await;
     supervisor.stop_all().await;
+    let _ = fs::remove_file(&pid_path);
 
     Ok(())
+}
+
+async fn cmd_daemon_status(json_out: bool, state_dir: Option<PathBuf>) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    let sock = paths.control_sock_file();
+
+    if is_socket_reachable(&sock).await
+        && let Ok(st) = client_get_status(&sock).await
+    {
+        if json_out {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "running": true,
+                    "status": st,
+                }))?
+            );
+        } else {
+            println!(
+                "Daemon: running (pid {}, mode: {}, version: {})",
+                st.pid, st.mode, st.daemon_version
+            );
+            println!("Proxy: {}:{}", st.settings.bind, st.settings.port);
+            println!("Control socket: {}", sock.display());
+            println!("Instances: {}", st.instances.len());
+        }
+        return Ok(());
+    }
+
+    if let Ok(st) = fetch_tcp_local_status(&paths).await {
+        let mode = if st.linked { "portal" } else { "standalone" };
+        if json_out {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "running": true,
+                    "mode": mode,
+                    "status": st,
+                }))?
+            );
+        } else {
+            println!(
+                "Daemon: running (mode: {}, version: {})",
+                mode, st.daemon_version
+            );
+            println!("Proxy: {}:{}", st.settings.bind, st.settings.port);
+            println!("Instances: {}", st.instances.len());
+        }
+        return Ok(());
+    }
+
+    let mode = if is_linked(&paths) {
+        "portal"
+    } else {
+        "standalone"
+    };
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "running": false,
+                "mode": mode,
+                "state_dir": paths.root(),
+            }))?
+        );
+    } else {
+        println!("Daemon: stopped (mode: {mode})");
+    }
+    Ok(())
+}
+
+async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    let sock = paths.control_sock_file();
+
+    if is_socket_reachable(&sock).await {
+        client_shutdown(&sock).await?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && is_socket_reachable(&sock).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        println!("Stopped Kindling daemon.");
+        return Ok(());
+    }
+
+    let pid_path = paths.daemon_pid_file();
+    if let Ok(raw) = fs::read_to_string(&pid_path)
+        && let Ok(pid_num) = raw.trim().parse::<i32>()
+        && pid_num > 0
+    {
+        let pid = nix::unistd::Pid::from_raw(pid_num);
+        if nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).is_ok() {
+            println!("Sent SIGTERM to Kindling daemon (pid {pid_num}).");
+            return Ok(());
+        }
+    }
+
+    println!("Kindling daemon is not running.");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_run_model(
+    model: String,
+    prompt: Option<String>,
+    host: String,
+    port: u16,
+    profile: Option<String>,
+    knobs: InstanceKnobs,
+    repo: Option<String>,
+    git_ref: Option<String>,
+    state_dir: Option<PathBuf>,
+    tesserax: Option<PathBuf>,
+) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    paths.ensure_layout()?;
+    let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+    let resolved = resolve_recipe_target(
+        &paths,
+        &model,
+        knobs.served_model_name.as_deref(),
+        repo.as_deref(),
+        git_ref.as_deref(),
+    )
+    .await?;
+
+    let bind_port = if port == 0 {
+        pick_ephemeral_port(&host)?
+    } else {
+        port
+    };
+    let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
+
+    let mut cmd = TokioCommand::new(&tesserax_bin);
+    cmd.arg("--recipe").arg(&tmp_dir);
+    if let Some(ref p) = profile {
+        cmd.arg("--profile").arg(p);
+    }
+    cmd.arg("serve")
+        .arg("--host")
+        .arg(&host)
+        .arg("--port")
+        .arg(bind_port.to_string());
+    append_knob_flags(&mut cmd, &knobs);
+    apply_tesserax_env(&mut cmd, &paths, None, None);
+    cmd.stdin(Stdio::null());
+    if prompt.is_some() {
+        cmd.stdout(Stdio::null());
+        cmd.stderr(Stdio::inherit());
+    } else {
+        cmd.stdout(Stdio::inherit());
+        cmd.stderr(Stdio::inherit());
+    }
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to spawn {}", tesserax_bin.display()))?;
+
+    let base_url = format!("http://{host}:{bind_port}");
+    let http = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(300))
+        .build()?;
+
+    let ready_res = wait_for_tesserax_ready(&mut child, &http, &base_url).await;
+    if let Err(err) = ready_res {
+        terminate_child(&mut child).await;
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(err);
+    }
+
+    let run_res = if let Some(user_prompt) = prompt {
+        send_chat_completion(
+            &http,
+            &base_url,
+            &resolved.model_name,
+            &[json!({
+                "role": "user",
+                "content": user_prompt
+            })],
+        )
+        .await
+        .map(|reply| println!("{reply}"))
+    } else if io::stdin().is_terminal() {
+        eprintln!(
+            "Model `{}` ready at {base_url}. Type a message (or `/exit` to quit).",
+            resolved.model_name
+        );
+        run_interactive_chat(&http, &base_url, &resolved.model_name).await
+    } else {
+        eprintln!("Serving `{}` at {base_url}/v1", resolved.model_name);
+        tokio::select! {
+            _ = wait_for_shutdown_signal() => Ok(()),
+            status = child.wait() => {
+                let s = status?;
+                if !s.success() {
+                    bail!("tesserax exited with status {s}");
+                }
+                Ok(())
+            }
+        }
+    };
+
+    terminate_child(&mut child).await;
+    let _ = fs::remove_dir_all(&tmp_dir);
+    run_res
+}
+
+async fn run_interactive_chat(http: &Client, base_url: &str, model: &str) -> Result<()> {
+    let mut history: Vec<Value> = Vec::new();
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+
+    loop {
+        print!("> ");
+        stdout.flush()?;
+        let mut line = String::new();
+        let n = stdin.lock().read_line(&mut line)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if matches!(trimmed, "/exit" | "/quit" | "exit" | "quit") {
+            break;
+        }
+        history.push(json!({"role": "user", "content": trimmed}));
+        match send_chat_completion(http, base_url, model, &history).await {
+            Ok(reply) => {
+                println!("{reply}\n");
+                history.push(json!({"role": "assistant", "content": reply}));
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                history.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn send_chat_completion(
+    http: &Client,
+    base_url: &str,
+    model: &str,
+    messages: &[Value],
+) -> Result<String> {
+    let resp = http
+        .post(format!("{base_url}/v1/chat/completions"))
+        .json(&json!({
+            "model": model,
+            "messages": messages,
+            "stream": false,
+        }))
+        .send()
+        .await
+        .context("chat completion request failed")?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("chat completion returned HTTP {code}: {}", body.trim());
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let body_text = resp
+        .text()
+        .await
+        .context("failed to read chat completion response")?;
+
+    if content_type.contains("text/event-stream") || body_text.trim_start().starts_with("data:") {
+        let mut out = String::new();
+        for line in body_text.lines() {
+            let Some(data) = line.trim().strip_prefix("data:") else {
+                continue;
+            };
+            let payload = data.trim();
+            if payload.is_empty() || payload == "[DONE]" {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(payload) {
+                if let Some(delta) = val
+                    .get("choices")
+                    .and_then(|c| c.get(0))
+                    .and_then(|c| c.get("delta"))
+                    .and_then(|d| d.get("content"))
+                    .and_then(|s| s.as_str())
+                {
+                    out.push_str(delta);
+                } else if let Some(msg) = val
+                    .get("choices")
+                    .and_then(|c| c.get(0))
+                    .and_then(|c| c.get("message"))
+                    .and_then(|m| m.get("content"))
+                    .and_then(|s| s.as_str())
+                {
+                    out.push_str(msg);
+                }
+            }
+        }
+        return Ok(out);
+    }
+
+    let val: Value =
+        serde_json::from_str(&body_text).context("failed to decode chat completion JSON")?;
+    let content = val
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+    Ok(content.to_string())
+}
+
+async fn wait_for_tesserax_ready(
+    child: &mut tokio::process::Child,
+    http: &Client,
+    base_url: &str,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            bail!("tesserax exited before becoming ready (status {status})");
+        }
+        if let Ok(resp) = http.get(format!("{base_url}/health")).send().await
+            && resp.status().is_success()
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bail!("timed out waiting for tesserax to become ready at {base_url}");
+}
+
+fn pick_ephemeral_port(host: &str) -> Result<u16> {
+    let listener = std::net::TcpListener::bind((host, 0))
+        .with_context(|| format!("failed to bind ephemeral port on {host}"))?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn make_temp_recipe_dir(recipe_toml: &str) -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!(
+        "kindling-run-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("recipe.toml"), recipe_toml.as_bytes())?;
+    Ok(dir)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cmd_serve(
+    model: String,
+    detach: bool,
+    host: String,
+    port: u16,
+    profile: Option<String>,
+    knobs: InstanceKnobs,
+    budget_gb: Option<u64>,
+    repo: Option<String>,
+    git_ref: Option<String>,
+    state_dir: Option<PathBuf>,
+    tesserax: Option<PathBuf>,
+) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    paths.ensure_layout()?;
+
+    let resolved = resolve_recipe_target(
+        &paths,
+        &model,
+        knobs.served_model_name.as_deref(),
+        repo.as_deref(),
+        git_ref.as_deref(),
+    )
+    .await?;
+
+    if detach {
+        if is_linked(&paths) {
+            bail!("{PORTAL_MANAGED_MESSAGE}");
+        }
+
+        let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
+        let sock = paths.control_sock_file();
+        if is_socket_reachable(&sock).await {
+            let created = client_add_instance(
+                &sock,
+                &AddInstanceRequest {
+                    id: None,
+                    model_name: resolved.model_name.clone(),
+                    recipe_source: resolved.recipe_source.clone(),
+                    recipe_toml: resolved.recipe_toml.clone(),
+                    workload: Some("llm".to_string()),
+                    budget_bytes,
+                    disk_bytes: None,
+                    gated: false,
+                    knobs,
+                    bind: Some(host.clone()),
+                    port: Some(port),
+                },
+            )
+            .await?;
+            let status = client_get_status(&sock).await.ok();
+            let endpoint = status
+                .map(|s| format!("http://{}:{}/v1", s.settings.bind, s.settings.port))
+                .unwrap_or_else(|| format!("http://{host}:{port}/v1"));
+            println!(
+                "Serving `{}` (instance {}) via local daemon at {endpoint}",
+                created.model_name, created.id
+            );
+            return Ok(());
+        }
+
+        // Daemon not running: write local.toml and spawn detached `kindling daemon run`.
+        let mut cfg = load_or_default_local_config(&paths)?;
+        cfg.settings.bind = host.clone();
+        cfg.settings.port = port;
+        let created = cfg.upsert_instance(LocalInstance {
+            id: generate_instance_id(),
+            model_name: resolved.model_name.clone(),
+            recipe_source: resolved.recipe_source.clone(),
+            recipe_toml: resolved.recipe_toml.clone(),
+            workload: "llm".to_string(),
+            budget_bytes: budget_bytes.unwrap_or(0),
+            disk_bytes: 0,
+            gated: false,
+            start_seq: 1,
+            knobs,
+        });
+        save_local_config(&paths, &cfg)?;
+
+        spawn_detached_daemon(&paths, tesserax.as_deref())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !is_socket_reachable(&sock).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        println!(
+            "Started standalone daemon serving `{}` (instance {}) at http://{host}:{port}/v1",
+            created.model_name, created.id
+        );
+        return Ok(());
+    }
+
+    // Foreground serve (no auth required, works whether or not machine is linked).
+    let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+    let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
+
+    let mut cmd = TokioCommand::new(&tesserax_bin);
+    cmd.arg("--recipe").arg(&tmp_dir);
+    if let Some(ref p) = profile {
+        cmd.arg("--profile").arg(p);
+    }
+    cmd.arg("serve")
+        .arg("--host")
+        .arg(&host)
+        .arg("--port")
+        .arg(port.to_string());
+    append_knob_flags(&mut cmd, &knobs);
+    apply_tesserax_env(&mut cmd, &paths, None, None);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::inherit());
+    cmd.stderr(Stdio::inherit());
+
+    eprintln!(
+        "Serving `{}` in foreground at http://{host}:{port}/v1 (Ctrl-C to stop)",
+        resolved.model_name
+    );
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to spawn {}", tesserax_bin.display()))?;
+
+    let exit_res = tokio::select! {
+        _ = wait_for_shutdown_signal() => {
+            terminate_child(&mut child).await;
+            Ok(())
+        }
+        status = child.wait() => {
+            let s = status?;
+            if !s.success() {
+                bail!("tesserax serve exited with status {s}");
+            }
+            Ok(())
+        }
+    };
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+    exit_res
+}
+
+fn spawn_detached_daemon(paths: &Paths, tesserax: Option<&Path>) -> Result<()> {
+    let exe = std::env::current_exe().context("failed to locate current kindling executable")?;
+    let log_file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths.daemon_log_file())
+        .with_context(|| format!("failed to open {}", paths.daemon_log_file().display()))?;
+    let err_file = log_file.try_clone()?;
+
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("daemon")
+        .arg("run")
+        .arg("--state-dir")
+        .arg(paths.root());
+    if let Some(t) = tesserax {
+        cmd.arg("--tesserax").arg(t);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(err_file));
+    cmd.spawn()
+        .context("failed to spawn detached kindling daemon")?;
+    Ok(())
+}
+
+async fn fetch_unified_status(paths: &Paths) -> Result<ControlStatusResponse> {
+    let sock = paths.control_sock_file();
+    if is_socket_reachable(&sock).await {
+        return client_get_status(&sock).await;
+    }
+    let legacy = fetch_tcp_local_status(paths).await?;
+    let mode = if legacy.linked {
+        "portal".to_string()
+    } else {
+        "standalone".to_string()
+    };
+    let instances = legacy
+        .instances
+        .into_iter()
+        .map(|st| ControlInstanceView {
+            instance_id: st.instance_id.clone(),
+            model_name: st.instance_id,
+            catalog_id: String::new(),
+            workload: "llm".to_string(),
+            start_seq: st.start_seq,
+            state: st.state,
+            reason: st.reason,
+            progress: st.progress,
+            resident_bytes: st.resident_bytes,
+            load_seconds: st.load_seconds,
+            need_bytes: st.need_bytes,
+            port: None,
+        })
+        .collect();
+    Ok(ControlStatusResponse {
+        mode,
+        linked: legacy.linked,
+        pid: 0,
+        daemon_version: legacy.daemon_version,
+        tesserax_version: legacy.tesserax_version,
+        install_origin: detect_install_origin(paths).as_str().to_string(),
+        machine: legacy.machine,
+        hardware_status: legacy.hardware_status,
+        settings: legacy.settings,
+        instances,
+        link: legacy.link,
+    })
+}
+
+async fn cmd_ps(json_out: bool, state_dir: Option<PathBuf>) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    match fetch_unified_status(&paths).await {
+        Ok(status) => {
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                return Ok(());
+            }
+            println!(
+                "Daemon: running (mode: {}, proxy: {}:{})",
+                status.mode, status.settings.bind, status.settings.port
+            );
+            if status.instances.is_empty() {
+                println!("No running instances.");
+                return Ok(());
+            }
+            println!(
+                "{:<14} {:<24} {:<10} {:<12} REASON",
+                "ID", "MODEL", "STATE", "RESIDENT"
+            );
+            for inst in &status.instances {
+                let reason = inst
+                    .reason
+                    .map(|r| format!("{r:?}"))
+                    .unwrap_or_else(|| "-".to_string());
+                println!(
+                    "{:<14} {:<24} {:<10} {:<12} {}",
+                    inst.instance_id,
+                    inst.model_name,
+                    format!("{:?}", inst.state).to_ascii_lowercase(),
+                    format_bytes(inst.resident_bytes),
+                    reason
+                );
+            }
+            Ok(())
+        }
+        Err(_) => {
+            let mode = if is_linked(&paths) {
+                "portal"
+            } else {
+                "standalone"
+            };
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "running": false,
+                        "mode": mode,
+                        "instances": [],
+                    }))?
+                );
+            } else {
+                println!("Daemon: stopped (mode: {mode}). No running instances.");
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn cmd_stop(target: Option<String>, all: bool, state_dir: Option<PathBuf>) -> Result<()> {
+    if !all && target.is_none() {
+        bail!("specify an instance ID / model name or pass --all");
+    }
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    if is_linked(&paths) {
+        bail!("{PORTAL_MANAGED_MESSAGE}");
+    }
+
+    let sock = paths.control_sock_file();
+    if is_socket_reachable(&sock).await {
+        if all {
+            let stopped = client_stop_all(&sock).await?;
+            println!("Stopped {stopped} instance(s).");
+        } else if let Some(t) = target {
+            let removed = client_delete_instance(&sock, &t).await?;
+            for inst in removed {
+                println!("Stopped `{}` ({}).", inst.model_name, inst.id);
+            }
+        }
+        return Ok(());
+    }
+
+    // Daemon not running: update local.toml directly.
+    let mut cfg = load_or_default_local_config(&paths)?;
+    if all {
+        let count = cfg.clear_instances();
+        save_local_config(&paths, &cfg)?;
+        println!("Removed {count} instance(s) from local.toml.");
+    } else if let Some(t) = target {
+        let removed = cfg.remove_matching(&t)?;
+        if removed.is_empty() {
+            bail!("no local instance matches `{t}`");
+        }
+        save_local_config(&paths, &cfg)?;
+        for inst in removed {
+            println!(
+                "Removed `{}` ({}) from local.toml.",
+                inst.model_name, inst.id
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_doctor(
+    json_out: bool,
+    state_dir: Option<PathBuf>,
+    tesserax: Option<PathBuf>,
+) -> Result<()> {
+    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    let report = collect_doctor_report(&paths, tesserax.as_deref()).await;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("{}", format_doctor_report(&report));
+    }
+    Ok(())
+}
+
+async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
+    match action {
+        RecipeCommands::List {
+            hardware,
+            backend,
+            model,
+            all,
+            json: json_out,
+            repo,
+            git_ref,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let index = fetch_index(&paths, repo.as_deref(), git_ref.as_deref()).await?;
+            let entries = filter_recipes(
+                &index,
+                &ListFilters {
+                    hardware,
+                    backend,
+                    model,
+                    include_retired: all,
+                },
+            );
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+                return Ok(());
+            }
+            if entries.is_empty() {
+                println!("No matching recipes.");
+                return Ok(());
+            }
+            let rows: Vec<[String; 5]> = entries
+                .iter()
+                .map(|r| {
+                    [
+                        r.id.clone(),
+                        r.hardware_display(),
+                        r.backend().unwrap_or("-").to_string(),
+                        r.status.clone(),
+                        r.path.clone(),
+                    ]
+                })
+                .collect();
+            let w0 = rows.iter().map(|r| r[0].len()).max().unwrap_or(2).max(2);
+            let w1 = rows.iter().map(|r| r[1].len()).max().unwrap_or(8).max(8);
+            let w2 = rows.iter().map(|r| r[2].len()).max().unwrap_or(7).max(7);
+            let w3 = rows.iter().map(|r| r[3].len()).max().unwrap_or(6).max(6);
+            println!(
+                "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  PATH",
+                "ID", "HARDWARE", "BACKEND", "STATUS"
+            );
+            for row in rows {
+                println!(
+                    "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}",
+                    row[0], row[1], row[2], row[3], row[4]
+                );
+            }
+            Ok(())
+        }
+        RecipeCommands::Show {
+            id,
+            json: json_out,
+            repo,
+            git_ref,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let as_path = Path::new(&id);
+            if as_path.is_file() || (as_path.is_dir() && as_path.join("recipe.toml").is_file()) {
+                let target = if as_path.is_dir() {
+                    as_path.join("recipe.toml")
+                } else {
+                    as_path.to_path_buf()
+                };
+                let toml_text = fs::read_to_string(&target)
+                    .with_context(|| format!("failed to read {}", target.display()))?;
+                if json_out {
+                    let parsed: Option<toml::Value> = toml::from_str(&toml_text).ok();
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "path": target,
+                            "recipe_toml": toml_text,
+                            "parsed": parsed,
+                        }))?
+                    );
+                } else {
+                    print!("{toml_text}");
+                }
+                return Ok(());
+            }
+
+            let index = fetch_index(&paths, repo.as_deref(), git_ref.as_deref()).await?;
+            let entry = find_recipe(&index, &id)?.clone();
+            let toml_text =
+                fetch_entry_recipe_toml(&paths, &entry, repo.as_deref(), git_ref.as_deref())
+                    .await?;
+            if json_out {
+                let parsed: Option<toml::Value> = toml::from_str(&toml_text).ok();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "entry": entry,
+                        "recipe_toml": toml_text,
+                        "parsed": parsed,
+                    }))?
+                );
+            } else {
+                println!(
+                    "# {} ({}, backend: {}, status: {})",
+                    entry.id,
+                    entry.hardware_display(),
+                    entry.backend().unwrap_or("-"),
+                    entry.status
+                );
+                if let Some(title) = entry.title() {
+                    println!("# {title}");
+                }
+                if !entry.url.is_empty() {
+                    println!("# {}", entry.url);
+                }
+                println!();
+                print!("{toml_text}");
+            }
+            Ok(())
+        }
+        RecipeCommands::Fetch {
+            id,
+            dir,
+            out,
+            history,
+            repo,
+            git_ref,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let out_dir = out.or(dir);
+            let res = fetch_recipe_folder(
+                &paths,
+                &id,
+                out_dir,
+                history,
+                repo.as_deref(),
+                git_ref.as_deref(),
+            )
+            .await?;
+
+            let title = res.entry.title().unwrap_or(&res.entry.id);
+            let variant = res
+                .entry
+                .kindling_variant()
+                .map(|v| format!(", {v}"))
+                .unwrap_or_default();
+            println!("{}: {title}{variant}", res.entry.id);
+            println!("on {} ({})", res.entry.hardware_display(), res.entry.status);
+            println!("Fetched to: {}", res.dest_dir.display());
+            if res.copied_env {
+                println!("Copied .env.example to .env.");
+            }
+            if !res.entry.url.is_empty() {
+                println!("Browse: {}", res.entry.url);
+            }
+            Ok(())
+        }
+        RecipeCommands::Size {
+            target,
+            profile,
+            json: json_out,
+            repo,
+            git_ref,
+            state_dir,
+            tesserax,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+            let summary = run_recipe_size(
+                &paths,
+                &tesserax_bin,
+                &target,
+                profile.as_deref(),
+                repo.as_deref(),
+                git_ref.as_deref(),
+            )
+            .await?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!("Target: {}", summary.target);
+                println!("Backend: {}", summary.device_backend);
+                println!("Needed memory: {}", format_bytes(summary.need_bytes));
+                println!(
+                    "Device memory: {} total{}",
+                    format_bytes(summary.device_total_bytes),
+                    summary
+                        .device_free_bytes
+                        .map(|f| format!(", {} free", format_bytes(f)))
+                        .unwrap_or_default()
+                );
+                println!("Fits: {}", if summary.fits { "yes" } else { "no" });
+                let headroom_str = if summary.headroom_bytes >= 0 {
+                    format_bytes(summary.headroom_bytes as u64)
+                } else {
+                    format!("-{}", format_bytes(summary.headroom_bytes.unsigned_abs()))
+                };
+                println!("Headroom: {headroom_str}");
+            }
+            Ok(())
+        }
+        RecipeCommands::Check { path } => cmd_check_recipe(path),
+    }
+}
+
+async fn cmd_models(action: ModelCommands) -> Result<()> {
+    match action {
+        ModelCommands::Ls {
+            json: json_out,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let models = list_cached_models(&paths);
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&models)?);
+                return Ok(());
+            }
+            if models.is_empty() {
+                println!("No cached models.");
+                return Ok(());
+            }
+            let total: u64 = models.iter().map(|m| m.bytes).sum();
+            println!("{:<44} {:<12} {:<12} PATH", "MODEL", "SOURCE", "SIZE");
+            for m in &models {
+                println!(
+                    "{:<44} {:<12} {:<12} {}",
+                    m.repo,
+                    m.source,
+                    format_bytes(m.bytes),
+                    m.path.display()
+                );
+            }
+            println!("Total: {}", format_bytes(total));
+            Ok(())
+        }
+        ModelCommands::Pull {
+            target,
+            repo,
+            git_ref,
+            state_dir,
+            tesserax,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            paths.ensure_layout()?;
+            let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+            pull_model(
+                &paths,
+                &tesserax_bin,
+                &target,
+                repo.as_deref(),
+                git_ref.as_deref(),
+            )
+            .await?;
+            println!("Pulled weights for `{target}`.");
+            Ok(())
+        }
+        ModelCommands::Rm {
+            repo,
+            force,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let report = remove_cached_model(&paths, &repo, force)?;
+            println!(
+                "Removed `{}` ({} freed).",
+                report.repo,
+                format_bytes(report.freed_bytes)
+            );
+            Ok(())
+        }
+        ModelCommands::HfToken { action } => match action {
+            HfTokenCommands::Set { token, state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let path = match token {
+                    Some(t) => set_hf_token(&paths, &t)?,
+                    None => set_hf_token_from_stdin(&paths)?,
+                };
+                println!(
+                    "Stored Hugging Face token at {} (mode 0600).",
+                    path.display()
+                );
+                Ok(())
+            }
+            HfTokenCommands::Status {
+                json: json_out,
+                state_dir,
+            } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let st = hf_token_status(&paths);
+                if json_out {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else if st.configured {
+                    println!(
+                        "Hugging Face token: configured ({}, mode {}, {})",
+                        st.path.display(),
+                        st.mode_octal.as_deref().unwrap_or("unknown"),
+                        st.preview.as_deref().unwrap_or("set")
+                    );
+                } else {
+                    println!("Hugging Face token: not set ({})", st.path.display());
+                }
+                Ok(())
+            }
+            HfTokenCommands::Clear { state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                if clear_hf_token(&paths)? {
+                    println!("Removed Hugging Face token.");
+                } else {
+                    println!("No Hugging Face token was stored.");
+                }
+                Ok(())
+            }
+        },
+    }
 }
 
 async fn wait_for_shutdown_signal() {
@@ -416,7 +2082,7 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-async fn fetch_local_status(paths: &Paths) -> Result<LocalStatus> {
+async fn fetch_tcp_local_status(paths: &Paths) -> Result<LocalStatus> {
     let port_path = paths.port_file();
     let raw = fs::read_to_string(&port_path).with_context(|| {
         format!(
@@ -444,14 +2110,20 @@ async fn fetch_local_status(paths: &Paths) -> Result<LocalStatus> {
     Ok(status)
 }
 
-async fn cmd_status(state_dir: Option<PathBuf>) -> Result<()> {
+async fn cmd_status(json_out: bool, state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
-    let status = fetch_local_status(&paths).await?;
+    let status = fetch_unified_status(&paths).await?;
+
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
 
     println!(
-        "kindling {} (tesserax {})",
-        status.daemon_version, status.tesserax_version
+        "kindling {} (tesserax {}, origin: {})",
+        status.daemon_version, status.tesserax_version, status.install_origin
     );
+    println!("mode: {}", status.mode);
     println!("linked: {}", if status.linked { "yes" } else { "no" });
     if let Some(ref hw_status) = status.hardware_status {
         println!("hardware: {hw_status}");
@@ -472,7 +2144,10 @@ async fn cmd_status(state_dir: Option<PathBuf>) -> Result<()> {
     } else {
         println!("instances:");
         for inst in &status.instances {
-            println!("  {} {:?}", inst.instance_id, inst.state);
+            println!(
+                "  {} ({}) {:?}",
+                inst.instance_id, inst.model_name, inst.state
+            );
         }
     }
     Ok(())
@@ -480,26 +2155,63 @@ async fn cmd_status(state_dir: Option<PathBuf>) -> Result<()> {
 
 async fn cmd_login(state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
-    let mut printed_code: Option<String> = None;
+    paths.ensure_layout()?;
 
-    loop {
-        let status = fetch_local_status(&paths).await?;
+    if is_linked(&paths) {
+        println!("Machine is linked.");
+        return Ok(());
+    }
+
+    // If a daemon is already running an active link prompt (legacy flow), follow it.
+    if let Ok(status) = fetch_unified_status(&paths).await {
         if status.linked {
             println!("Machine is linked.");
             return Ok(());
         }
-        if let Some(link) = status.link
-            && printed_code.as_deref() != Some(link.user_code.as_str())
-        {
-            println!(
-                "Open {} to link this machine.",
-                link.verification_uri_complete
-            );
-            println!("Code: {}", link.user_code);
-            printed_code = Some(link.user_code);
+        if status.link.is_some() {
+            let mut printed_code: Option<String> = None;
+            loop {
+                let st = fetch_unified_status(&paths).await?;
+                if st.linked {
+                    println!("Machine is linked.");
+                    return Ok(());
+                }
+                if let Some(link) = st.link
+                    && printed_code.as_deref() != Some(link.user_code.as_str())
+                {
+                    println!(
+                        "Open {} to link this machine.",
+                        link.verification_uri_complete
+                    );
+                    println!("Code: {}", link.user_code);
+                    printed_code = Some(link.user_code);
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
     }
+
+    // Standalone daemon does not auto-link; run the device link flow directly from CLI.
+    let portal_base = portal_url();
+    let mut builder = Client::builder().timeout(Duration::from_secs(30));
+    if portal_base.starts_with("http://127.0.0.1") || portal_base.starts_with("http://localhost") {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build()?;
+    let inventory = fallback_native_probe().inventory;
+    let active_link: ActiveLink = Arc::new(RwLock::new(None));
+    let (_tx, rx) = watch::channel(false);
+
+    if let Some(_tok) =
+        run_device_link_flow(&client, &portal_base, &paths, &inventory, &active_link, rx).await?
+    {
+        let sock = paths.control_sock_file();
+        if is_socket_reachable(&sock).await {
+            let _ = client_reload(&sock).await;
+        }
+        println!("Machine is linked.");
+    }
+    Ok(())
 }
 
 async fn cmd_logs(
@@ -529,7 +2241,7 @@ async fn cmd_logs(
             }
         }
         Some(target_name) => {
-            let live_status = fetch_local_status(&paths).await.ok();
+            let live_status = fetch_tcp_local_status(&paths).await.ok();
             let resolved = logs::resolve_target(&paths, &target_name, live_status.as_ref())?;
             if !resolved.log_path.is_file() {
                 bail!(
@@ -571,29 +2283,7 @@ fn cmd_logout(state_dir: Option<PathBuf>) -> Result<()> {
 
 fn cmd_hf_token(state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve(state_dir)?;
-    let stdin = io::stdin();
-    let mut line = String::new();
-    stdin
-        .lock()
-        .read_line(&mut line)
-        .context("failed to read Hugging Face token from stdin")?;
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        bail!("empty token provided on stdin");
-    }
-
-    let token_path = paths.hf_token_file();
-    if let Err(err) = write_atomic(&token_path, format!("{trimmed}\n").as_bytes(), true) {
-        if is_permission_denied(&err) {
-            bail!(
-                "permission denied writing {}. For a system install, run: sudo -u {} kindling hf-token",
-                token_path.display(),
-                system_user_name()
-            );
-        }
-        return Err(err);
-    }
-
+    let token_path = set_hf_token_from_stdin(&paths)?;
     println!(
         "Stored Hugging Face token at {} (mode 0600).",
         token_path.display()
@@ -602,9 +2292,7 @@ fn cmd_hf_token(state_dir: Option<PathBuf>) -> Result<()> {
 }
 
 fn cmd_check_recipe(file: PathBuf) -> Result<()> {
-    let text = fs::read_to_string(&file)
-        .with_context(|| format!("failed to read recipe file {}", file.display()))?;
-    match validate_recipe(&text) {
+    match check_recipe_path(&file) {
         Ok(validated) => {
             println!(
                 "ok ({} repo{})",
@@ -658,14 +2346,6 @@ fn cmd_uninstall(purge: bool, system: bool, user: bool, state_dir: Option<PathBu
     Ok(())
 }
 
-fn is_permission_denied(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause
-            .downcast_ref::<io::Error>()
-            .is_some_and(|io_err| io_err.kind() == io::ErrorKind::PermissionDenied)
-    })
-}
-
 fn resolve_cli_backend(explicit: Option<&str>) -> String {
     if let Some(b) = explicit
         .map(str::trim)
@@ -712,10 +2392,10 @@ fn parse_component_spec(spec: &str) -> Result<(String, Option<String>)> {
 fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
     let b = bytes as f64;
-    if b >= GIB {
-        format!("{:.2} GiB", b / GIB)
+    if b >= GIB_F {
+        format!("{:.2} GiB", b / GIB_F)
     } else if b >= MIB {
         format!("{:.1} MiB", b / MIB)
     } else if b >= KIB {
@@ -1046,4 +2726,162 @@ async fn cmd_update(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_dispatch_preserves_daemon_compat_vs_model_arg() {
+        // Non-TTY zero-arg `kindling run` => daemon mode (systemd/launchd/tests).
+        assert!(should_run_as_daemon(None, None, false, None, None));
+
+        // Systemd INVOCATION_ID or launchd XPC_SERVICE_NAME => daemon mode even on TTY.
+        assert!(should_run_as_daemon(None, None, true, Some("abc123"), None));
+        assert!(should_run_as_daemon(
+            None,
+            None,
+            true,
+            None,
+            Some("dev.kindlingai.kindling")
+        ));
+
+        // Explicit --state-dir with no model => daemon mode.
+        assert!(should_run_as_daemon(
+            None,
+            Some(Path::new("/tmp/state")),
+            true,
+            None,
+            None
+        ));
+
+        // Interactive TTY with zero args and no service env => print usage (not daemon).
+        assert!(!should_run_as_daemon(None, None, true, None, None));
+
+        // Positional <model> always runs the model, even non-TTY or with --state-dir.
+        assert!(!should_run_as_daemon(
+            Some("demo-model"),
+            Some(Path::new("/tmp/state")),
+            false,
+            Some("abc123"),
+            None
+        ));
+    }
+
+    #[test]
+    fn cli_parses_run_serve_ps_stop_doctor_hw_recipes_models_and_daemon() {
+        let cli = Cli::try_parse_from(["kindling", "run"]).unwrap();
+        assert!(matches!(cli.command, Commands::Run { model: None, .. }));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "run",
+            "demo-recipe",
+            "hello",
+            "--max-model-len",
+            "4096",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Run {
+                model,
+                prompt,
+                max_model_len,
+                ..
+            } => {
+                assert_eq!(model.as_deref(), Some("demo-recipe"));
+                assert_eq!(prompt.as_deref(), Some("hello"));
+                assert_eq!(max_model_len, Some(4096));
+            }
+            _ => panic!("expected Run"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "serve",
+            "./recipe.toml",
+            "-d",
+            "--port",
+            "9000",
+            "--knobs",
+            "max_model_len=8192,slots=4",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Serve {
+                detach: true,
+                port: 9000,
+                ..
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "hw", "--json"]).unwrap();
+        assert!(matches!(cli.command, Commands::Doctor { json: true, .. }));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "recipes",
+            "fetch",
+            "demo-id",
+            "--out",
+            "/tmp/out",
+            "--history",
+            "--ref",
+            "main",
+            "--repo",
+            "kindlingai/recipes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Recipes {
+                action: RecipeCommands::Fetch { history: true, .. }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "models", "hf-token", "status"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Models {
+                action: ModelCommands::HfToken {
+                    action: HfTokenCommands::Status { .. }
+                }
+            }
+        ));
+
+        let cli =
+            Cli::try_parse_from(["kindling", "daemon", "run", "--state-dir", "/tmp/s"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Daemon {
+                action: DaemonCommands::Run { .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_knobs_supports_pairs_and_overrides() {
+        let knobs = parse_knobs(
+            &[
+                "max_model_len=8192".to_string(),
+                "slots=2".to_string(),
+                "kv_cache_tokens=65536".to_string(),
+                "served_model_name=my-model".to_string(),
+            ],
+            None,
+            Some(4),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(knobs.max_model_len, Some(8192));
+        assert_eq!(knobs.slots, Some(4));
+        assert_eq!(knobs.kv_cache_tokens, Some(65536));
+        assert_eq!(knobs.served_model_name.as_deref(), Some("my-model"));
+
+        assert!(parse_knobs(&["unknown=1".to_string()], None, None, None, None).is_err());
+        assert!(parse_knobs(&["badpair".to_string()], None, None, None, None).is_err());
+    }
 }

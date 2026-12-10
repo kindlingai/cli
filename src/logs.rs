@@ -1,3 +1,4 @@
+use crate::local_state::load_local_config;
 use crate::paths::{InstallMode, Paths};
 use crate::proto::LocalStatus;
 use crate::recipe::{effective_model_name, validate_recipe};
@@ -146,6 +147,18 @@ pub fn collect_instance_candidates(
                     catalog_id: Some(inst.catalog_id.clone()),
                 },
             );
+        }
+    }
+
+    if let Ok(Some(local_cfg)) = load_local_config(paths) {
+        for inst in &local_cfg.instances {
+            by_id
+                .entry(inst.id.clone())
+                .or_insert_with(|| InstanceCandidate {
+                    instance_id: inst.id.clone(),
+                    model_name: Some(inst.model_name.clone()),
+                    catalog_id: inst.recipe_source.clone(),
+                });
         }
     }
 

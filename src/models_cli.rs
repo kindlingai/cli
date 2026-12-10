@@ -1,0 +1,535 @@
+use crate::guard::{dir_size_bytes, is_valid_weight_repo, split_valid_weight_repo};
+use crate::loader::loader_model_name;
+use crate::local_state::load_local_config;
+use crate::machine::apply_tesserax_env;
+use crate::paths::{Paths, read_trimmed_secret, system_user_name, write_atomic};
+use crate::recipe::validate_recipe;
+use crate::recipes_cli::resolve_recipe_target;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, BufRead};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CachedModel {
+    pub repo: String,
+    pub source: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoveModelReport {
+    pub repo: String,
+    pub removed_paths: Vec<PathBuf>,
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HfTokenStatus {
+    pub configured: bool,
+    pub path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_octal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// Scans `<state>/weights`, `<state>/recipes/hf`, and `<state>/loader/models` and returns
+/// cached model entries with their disk sizes.
+pub fn list_cached_models(paths: &Paths) -> Vec<CachedModel> {
+    let mut entries = Vec::new();
+
+    // 1. <state>/weights (supports both <owner>/<name> and flat <name> directories)
+    scan_weights_tree(&paths.weights_dir(), "weights", &mut entries);
+
+    // 2. <state>/recipes/hf/<owner>/<name>
+    scan_owner_repo_tree(&paths.recipes_hf_dir(), "recipes/hf", &mut entries);
+
+    // 3. <state>/loader/models/*
+    let loader_models_root = paths.loader_dir().join("models");
+    if let Ok(dir_entries) = fs::read_dir(&loader_models_root) {
+        let catalog_map = crate::loader::read_catalog_name_to_repo(&paths.loader_dir());
+        for entry in dir_entries.flatten() {
+            let model_path = entry.path();
+            if !model_path.is_dir() {
+                continue;
+            }
+            let Some(dir_name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if dir_name.is_empty() || dir_name == "." || dir_name == ".." {
+                continue;
+            }
+            let repo = if let Some(mapped) = catalog_map.get(&dir_name) {
+                mapped.clone()
+            } else {
+                let candidate = dir_name.replacen("--", "/", 1);
+                if is_valid_weight_repo(&candidate) {
+                    candidate
+                } else {
+                    dir_name
+                }
+            };
+            entries.push(CachedModel {
+                repo,
+                source: "loader".to_string(),
+                bytes: dir_size_bytes(&model_path),
+                path: model_path,
+            });
+        }
+    }
+
+    entries.sort_by(|a, b| a.repo.cmp(&b.repo).then_with(|| a.source.cmp(&b.source)));
+    entries
+}
+
+fn scan_owner_repo_tree(root: &Path, source: &str, out: &mut Vec<CachedModel>) {
+    let Ok(owners) = fs::read_dir(root) else {
+        return;
+    };
+    for owner_entry in owners.flatten() {
+        let owner_path = owner_entry.path();
+        if !owner_path.is_dir() {
+            continue;
+        }
+        let Some(owner) = owner_entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(repos) = fs::read_dir(&owner_path) else {
+            continue;
+        };
+        for repo_entry in repos.flatten() {
+            let repo_path = repo_entry.path();
+            if !repo_path.is_dir() {
+                continue;
+            }
+            let Some(repo) = repo_entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let key = format!("{owner}/{repo}");
+            if is_valid_weight_repo(&key) {
+                out.push(CachedModel {
+                    repo: key,
+                    source: source.to_string(),
+                    bytes: dir_size_bytes(&repo_path),
+                    path: repo_path,
+                });
+            }
+        }
+    }
+}
+
+fn scan_weights_tree(root: &Path, source: &str, out: &mut Vec<CachedModel>) {
+    let Ok(top_entries) = fs::read_dir(root) else {
+        return;
+    };
+    for top in top_entries.flatten() {
+        let top_path = top.path();
+        if !top_path.is_dir() {
+            continue;
+        }
+        let Some(top_name) = top.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if top_name.starts_with('.') {
+            continue;
+        }
+        // Check whether this directory contains nested repo subdirectories (owner/repo)
+        // vs direct weight files (single-level model folder).
+        let mut child_dirs = Vec::new();
+        let mut has_files = false;
+        if let Ok(children) = fs::read_dir(&top_path) {
+            for child in children.flatten() {
+                let cp = child.path();
+                if cp.is_dir() {
+                    if let Some(name) = child.file_name().to_str()
+                        && !name.starts_with('.')
+                    {
+                        child_dirs.push((name.to_string(), cp));
+                    }
+                } else if cp.is_file() {
+                    has_files = true;
+                }
+            }
+        }
+
+        if !has_files && !child_dirs.is_empty() {
+            for (repo_name, repo_path) in child_dirs {
+                let key = format!("{top_name}/{repo_name}");
+                if is_valid_weight_repo(&key) {
+                    out.push(CachedModel {
+                        repo: key,
+                        source: source.to_string(),
+                        bytes: dir_size_bytes(&repo_path),
+                        path: repo_path,
+                    });
+                }
+            }
+        } else {
+            out.push(CachedModel {
+                repo: top_name,
+                source: source.to_string(),
+                bytes: dir_size_bytes(&top_path),
+                path: top_path,
+            });
+        }
+    }
+}
+
+/// Validates a model repo target for deletion (either `owner/name` or a safe single segment).
+fn parse_removable_repo(repo: &str) -> Result<(Option<&str>, &str)> {
+    let trimmed = repo.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.starts_with('/') {
+        bail!("invalid model repository name `{repo}`");
+    }
+    if let Some((owner, name)) = split_valid_weight_repo(trimmed) {
+        return Ok((Some(owner), name));
+    }
+    if !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.starts_with('.')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Ok((None, trimmed));
+    }
+    bail!("invalid model repository name `{repo}` (expected `owner/name` or cached model name)");
+}
+
+fn in_use_local_repos(paths: &Paths) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    if let Ok(Some(cfg)) = load_local_config(paths) {
+        for inst in &cfg.instances {
+            if let Ok(validated) = validate_recipe(&inst.recipe_toml) {
+                for r in validated.repos {
+                    used.insert(r);
+                }
+            }
+        }
+    }
+    used
+}
+
+/// Removes cached weights for `repo` across `<state>/weights`, `<state>/recipes/hf`,
+/// `<state>/recipes/hf-headers`, and `<state>/loader/models`.
+pub fn remove_cached_model(paths: &Paths, repo: &str, force: bool) -> Result<RemoveModelReport> {
+    let (owner_opt, name) = parse_removable_repo(repo)?;
+    let normalized = match owner_opt {
+        Some(owner) => format!("{owner}/{name}"),
+        None => name.to_string(),
+    };
+
+    if !force && in_use_local_repos(paths).contains(&normalized) {
+        bail!(
+            "model `{normalized}` is referenced by an active local instance in local.toml; stop it first (`kindling stop`) or pass --force"
+        );
+    }
+
+    let mut removed_paths = Vec::new();
+    let mut freed_bytes = 0u64;
+
+    let mut try_remove_dir = |target: PathBuf, parent_to_prune: Option<PathBuf>| -> Result<()> {
+        if target.is_dir() {
+            let size = dir_size_bytes(&target);
+            fs::remove_dir_all(&target)
+                .with_context(|| format!("failed to remove {}", target.display()))?;
+            freed_bytes = freed_bytes.saturating_add(size);
+            removed_paths.push(target);
+            if let Some(parent) = parent_to_prune {
+                cleanup_empty_dir(&parent);
+            }
+        }
+        Ok(())
+    };
+
+    match owner_opt {
+        Some(owner) => {
+            try_remove_dir(
+                paths.weights_dir().join(owner).join(name),
+                Some(paths.weights_dir().join(owner)),
+            )?;
+            try_remove_dir(
+                paths.recipes_hf_dir().join(owner).join(name),
+                Some(paths.recipes_hf_dir().join(owner)),
+            )?;
+            try_remove_dir(
+                paths.recipes_hf_headers_dir().join(owner).join(name),
+                Some(paths.recipes_hf_headers_dir().join(owner)),
+            )?;
+
+            let loader_name = loader_model_name(&normalized);
+            let sock_path = paths.loader_dir().join("model-loader.sock");
+            if sock_path.exists() {
+                let _ = crate::loader::delete_loader_request_sync(&sock_path, &loader_name);
+            }
+            try_remove_dir(paths.loader_dir().join("models").join(&loader_name), None)?;
+        }
+        None => {
+            try_remove_dir(paths.weights_dir().join(name), None)?;
+            let sock_path = paths.loader_dir().join("model-loader.sock");
+            if sock_path.exists() {
+                let _ = crate::loader::delete_loader_request_sync(&sock_path, name);
+            }
+            try_remove_dir(paths.loader_dir().join("models").join(name), None)?;
+        }
+    }
+
+    if removed_paths.is_empty() {
+        bail!("no cached weights found for `{normalized}`");
+    }
+
+    Ok(RemoveModelReport {
+        repo: normalized,
+        removed_paths,
+        freed_bytes,
+    })
+}
+
+fn cleanup_empty_dir(dir: &Path) {
+    if let Ok(mut it) = fs::read_dir(dir)
+        && it.next().is_none()
+    {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+/// Pulls weights using `tesserax fetch`.
+/// Accepts a recipe ID, local recipe `.toml` / directory, pinned HF spec (`owner/name@<sha>`),
+/// or raw HF repo spec (`owner/name[@rev]`).
+pub async fn pull_model(
+    paths: &Paths,
+    tesserax_bin: &Path,
+    target: &str,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+) -> Result<()> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        bail!("model or recipe target must not be empty");
+    }
+
+    let as_path = Path::new(trimmed);
+    let is_local_recipe =
+        as_path.is_file() || (as_path.is_dir() && as_path.join("recipe.toml").is_file());
+    let looks_like_raw_hf = trimmed.contains('/')
+        && !is_local_recipe
+        && crate::recipe::parse_pinned_hf_parts(trimmed).is_none();
+
+    if looks_like_raw_hf {
+        let mut cmd = Command::new(tesserax_bin);
+        cmd.arg("fetch").arg(trimmed);
+        apply_tesserax_env(&mut cmd, paths, None, None);
+        let status = cmd
+            .status()
+            .await
+            .with_context(|| format!("failed to run {} fetch", tesserax_bin.display()))?;
+        if !status.success() {
+            bail!("tesserax fetch exited with status {status}");
+        }
+        return Ok(());
+    }
+
+    let resolved = resolve_recipe_target(paths, trimmed, None, repo, git_ref).await?;
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "kindling-pull-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    fs::create_dir_all(&tmp_dir)?;
+    fs::write(tmp_dir.join("recipe.toml"), resolved.recipe_toml.as_bytes())?;
+
+    let mut cmd = Command::new(tesserax_bin);
+    cmd.arg("--recipe").arg(&tmp_dir).arg("fetch");
+    apply_tesserax_env(&mut cmd, paths, None, None);
+
+    let status = cmd.status().await;
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    let status =
+        status.with_context(|| format!("failed to run {} fetch", tesserax_bin.display()))?;
+    if !status.success() {
+        bail!("tesserax fetch exited with status {status}");
+    }
+    Ok(())
+}
+
+/// Writes a Hugging Face token to `<state>/hf_token` with mode `0600`.
+pub fn set_hf_token(paths: &Paths, token: &str) -> Result<PathBuf> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        bail!("Hugging Face token must not be empty");
+    }
+    let token_path = paths.hf_token_file();
+    if let Err(err) = write_atomic(&token_path, format!("{trimmed}\n").as_bytes(), true) {
+        if is_permission_denied(&err) {
+            bail!(
+                "permission denied writing {}. For a system install, run: sudo -u {} kindling models hf-token set",
+                token_path.display(),
+                system_user_name()
+            );
+        }
+        return Err(err);
+    }
+    Ok(token_path)
+}
+
+/// Reads a Hugging Face token from stdin and writes it to `<state>/hf_token` with mode `0600`.
+pub fn set_hf_token_from_stdin(paths: &Paths) -> Result<PathBuf> {
+    let stdin = io::stdin();
+    let mut line = String::new();
+    stdin
+        .lock()
+        .read_line(&mut line)
+        .context("failed to read Hugging Face token from stdin")?;
+    set_hf_token(paths, &line)
+}
+
+/// Inspects `<state>/hf_token` without revealing the full token value.
+pub fn hf_token_status(paths: &Paths) -> HfTokenStatus {
+    let token_path = paths.hf_token_file();
+    let token = read_trimmed_secret(&token_path);
+    let mode_octal = fs::metadata(&token_path)
+        .ok()
+        .map(|m| format!("{:04o}", m.permissions().mode() & 0o777));
+    let preview = token.as_deref().map(mask_token);
+    HfTokenStatus {
+        configured: token.is_some(),
+        path: token_path,
+        mode_octal,
+        preview,
+    }
+}
+
+fn mask_token(tok: &str) -> String {
+    let chars: Vec<char> = tok.chars().collect();
+    if chars.len() <= 6 {
+        return "*".repeat(chars.len());
+    }
+    let prefix: String = chars[..4].iter().collect();
+    format!("{prefix}... ({} chars)", chars.len())
+}
+
+/// Removes `<state>/hf_token` if present. Returns `true` if a file was removed.
+pub fn clear_hf_token(paths: &Paths) -> Result<bool> {
+    let token_path = paths.hf_token_file();
+    match fs::remove_file(&token_path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            bail!(
+                "permission denied removing {}. For a system install, run: sudo -u {} kindling models hf-token clear",
+                token_path.display(),
+                system_user_name()
+            );
+        }
+        Err(err) => Err(err).with_context(|| format!("failed to remove {}", token_path.display())),
+    }
+}
+
+fn is_permission_denied(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io_err| io_err.kind() == io::ErrorKind::PermissionDenied)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::InstallMode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_paths(label: &str) -> (PathBuf, Paths) {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "kindling-models-cli-test-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = Paths::with_root(dir.clone(), InstallMode::User);
+        paths.ensure_layout().unwrap();
+        (dir, paths)
+    }
+
+    #[test]
+    fn list_and_remove_cached_models_across_weights_hf_and_loader() {
+        let (dir, paths) = temp_paths("ls-rm");
+
+        // 1. <state>/weights/kindlingai/alpha
+        let w_dir = paths.weights_dir().join("kindlingai").join("alpha");
+        fs::create_dir_all(&w_dir).unwrap();
+        fs::write(w_dir.join("model.bin"), vec![1u8; 4096]).unwrap();
+
+        // 2. <state>/recipes/hf/kindlingai/beta
+        let hf_dir = paths.recipes_hf_dir().join("kindlingai").join("beta");
+        fs::create_dir_all(&hf_dir).unwrap();
+        fs::write(hf_dir.join("weights.safetensors"), vec![2u8; 8192]).unwrap();
+
+        // 3. <state>/loader/models/kindlingai--gamma
+        let loader_dir = paths.loader_dir().join("models").join("kindlingai--gamma");
+        fs::create_dir_all(&loader_dir).unwrap();
+        fs::write(loader_dir.join("shard.bin"), vec![3u8; 2048]).unwrap();
+
+        let models = list_cached_models(&paths);
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].repo, "kindlingai/alpha");
+        assert_eq!(models[0].source, "weights");
+        assert_eq!(models[0].bytes, 4096);
+
+        assert_eq!(models[1].repo, "kindlingai/beta");
+        assert_eq!(models[1].source, "recipes/hf");
+        assert_eq!(models[1].bytes, 8192);
+
+        assert_eq!(models[2].repo, "kindlingai/gamma");
+        assert_eq!(models[2].source, "loader");
+        assert_eq!(models[2].bytes, 2048);
+
+        // Remove kindlingai/alpha
+        let rep = remove_cached_model(&paths, "kindlingai/alpha", false).unwrap();
+        assert_eq!(rep.freed_bytes, 4096);
+        assert!(!w_dir.exists());
+
+        // Remove kindlingai/gamma
+        let rep_g = remove_cached_model(&paths, "kindlingai/gamma", false).unwrap();
+        assert_eq!(rep_g.freed_bytes, 2048);
+        assert!(!loader_dir.exists());
+
+        // Reject traversal
+        assert!(remove_cached_model(&paths, "../etc/passwd", false).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hf_token_set_status_clear_enforces_0600() {
+        let (dir, paths) = temp_paths("hf-token");
+
+        let st0 = hf_token_status(&paths);
+        assert!(!st0.configured);
+
+        let token_path = set_hf_token(&paths, "hf_secret_1234567890").unwrap();
+        assert_eq!(token_path, paths.hf_token_file());
+        let mode = fs::metadata(&token_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let st1 = hf_token_status(&paths);
+        assert!(st1.configured);
+        assert_eq!(st1.mode_octal.as_deref(), Some("0600"));
+        assert!(!st1.preview.as_deref().unwrap_or("").contains("1234567890"));
+
+        assert!(clear_hf_token(&paths).unwrap());
+        assert!(!clear_hf_token(&paths).unwrap());
+        assert!(!hf_token_status(&paths).configured);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
