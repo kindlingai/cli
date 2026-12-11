@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.3](https://github.com/kindlingai/cli/compare/v0.3.2...v0.3.3) (2026-12-11)
+
+
+### Features
+
+* **cli:** decoupled tesserax component auto-updates ([#20](https://github.com/kindlingai/cli/issues/20)) ([848597a](https://github.com/kindlingai/cli/commit/848597ad0b5a4eeaa97b7ac2224e8517cf402ff9))
+
 ## 0.3.2 (2026-12-10)
 
 * Add signed `realmark` component support, `kindling bench`, and latest channel resolution.
