@@ -6,6 +6,7 @@ use kindling::auth_cli::{
     login_with_token, portal_serve_instance, portal_stop_instances, resolve_auth_url,
     resolve_cli_portal_url, resolve_linked_machine_id, revoke_cli_token, save_credentials,
 };
+use kindling::bench_cli::{BenchCliArgs, run_bench};
 use kindling::campfire_cli::{
     EncodeArgs, collect_campfire_status, collect_donate_status, configure_local_donate_off,
     configure_local_donate_on, format_campfire_status, format_donate_status, run_campfire_encode,
@@ -42,8 +43,7 @@ use kindling::local_state::{
 };
 use kindling::logs;
 use kindling::machine::{
-    MachineProbe, apply_tesserax_env, detect_backend_native, get_hostname, host_available_bytes,
-    probe_machine,
+    apply_tesserax_env, detect_backend_native, fallback_native_probe, probe_machine,
 };
 use kindling::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -61,8 +61,7 @@ use kindling::models_cli::{
 use kindling::net::interfaces;
 use kindling::paths::{Paths, read_trimmed_secret, write_atomic};
 use kindling::proto::{
-    DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, LocalStatus, MachineInventory,
-    UpdateSpec,
+    DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, LocalStatus, UpdateSpec,
 };
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
 use kindling::recipe::validate_knobs;
@@ -85,7 +84,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::process::Command as TokioCommand;
 use tokio::sync::{Notify, RwLock, watch};
 
@@ -369,7 +367,9 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Manage signed runtime components (tesserax, model-loader, mentat, exlr8enc).
+    /// Benchmark a recipe (managed tesserax) or an OpenAI-compatible endpoint with Realmark.
+    Bench(Box<BenchCliArgs>),
+    /// Manage signed runtime components (tesserax, model-loader, mentat, exlr8enc, realmark).
     Components {
         #[command(subcommand)]
         action: ComponentCommands,
@@ -886,6 +886,8 @@ enum RecipeCommands {
         /// Path to recipe.toml or a recipe directory.
         path: PathBuf,
     },
+    /// Benchmark a recipe or OpenAI-compatible endpoint with Realmark (alias for `kindling bench`).
+    Bench(Box<BenchCliArgs>),
 }
 
 #[derive(Subcommand)]
@@ -1217,6 +1219,13 @@ async fn main() -> Result<()> {
             user,
             state_dir,
         } => cmd_uninstall(purge, system, user, state_dir),
+        Commands::Bench(bench_args) => {
+            let code = run_bench(*bench_args).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Commands::Components { action } => cmd_components(action).await,
         Commands::Update {
             check,
@@ -1500,33 +1509,6 @@ async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<P
             "tesserax is not installed and automatic download failed: {e}\nRun `kindling components install tesserax` or pass `--tesserax <path>`."
         )
     })
-}
-
-fn fallback_native_probe() -> MachineProbe {
-    let backend = detect_backend_native().to_string();
-    let sys = System::new_with_specifics(
-        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
-    );
-    let host_total = sys.total_memory();
-    let host_avail = host_available_bytes();
-    let shares_host_memory = backend == "metal";
-    MachineProbe {
-        inventory: MachineInventory {
-            hostname: get_hostname(),
-            os: std::env::consts::OS.to_string(),
-            arch: std::env::consts::ARCH.to_string(),
-            device: format!("{} (tesserax not installed)", backend),
-            backend: backend.clone(),
-            device_arch: String::new(),
-            driver: String::new(),
-            shares_host_memory,
-            device_memory_bytes: if shares_host_memory { host_total } else { 0 },
-            host_memory_bytes: host_total,
-        },
-        device_free_bytes: None,
-        host_available_bytes: host_avail,
-        supported: false,
-    }
 }
 
 async fn cmd_daemon(action: DaemonCommands) -> Result<()> {
@@ -2677,6 +2659,13 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
             Ok(())
         }
         RecipeCommands::Check { path } => cmd_check_recipe(path),
+        RecipeCommands::Bench(bench_args) => {
+            let code = run_bench(*bench_args).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -4565,6 +4554,37 @@ mod tests {
             cli.command,
             Commands::Loader {
                 action: LoaderCommands::Peers { json: true, .. }
+            }
+        ));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "bench",
+            "./recipe.toml",
+            "--lanes",
+            "1,2",
+            "--json",
+            "--out",
+            "/tmp/out.json",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Commands::Bench(_)));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "recipes",
+            "bench",
+            "--url",
+            "http://127.0.0.1:8080/v1",
+            "--model",
+            "demo",
+            "--probe-only",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Recipes {
+                action: RecipeCommands::Bench(_)
             }
         ));
     }
