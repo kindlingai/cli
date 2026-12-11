@@ -792,6 +792,7 @@ async fn handle_realtime_request(
             req_start_epoch_ms,
             track_streaming_metrics: false,
             first_byte_ms: None,
+            sse_pending: Vec::new(),
             busy_started: false,
             finished: false,
             _in_flight: Some(in_flight_guard),
@@ -1145,6 +1146,7 @@ async fn forward_to_upstream(
         req_start_epoch_ms,
         track_streaming_metrics: is_gen_2xx && is_streaming,
         first_byte_ms: None,
+        sse_pending: Vec::new(),
         busy_started: false,
         finished: false,
         _in_flight: Some(in_flight_guard),
@@ -1167,6 +1169,75 @@ async fn forward_to_upstream(
     })
 }
 
+const MAX_SSE_PRE_TOKEN_LINE_BYTES: usize = 64 * 1024;
+
+/// Returns true when an SSE `data:` JSON payload carries an actual generated token or terminal
+/// completion signal, skipping pre-prefill metadata frames (`role: assistant` with empty content,
+/// Anthropic `message_start`/`content_block_start`/`ping`, Responses `response.created` etc.).
+fn sse_data_has_token(route: &str, payload: &str) -> bool {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() || trimmed == "[DONE]" {
+        return false;
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return true;
+    };
+    match route {
+        "/v1/chat/completions" => {
+            let Some(choices) = val.get("choices").and_then(Value::as_array) else {
+                return true;
+            };
+            choices.iter().any(|choice| {
+                if choice.get("finish_reason").is_some_and(|f| !f.is_null()) {
+                    return true;
+                }
+                let Some(delta) = choice.get("delta") else {
+                    return false;
+                };
+                let non_empty_str = |k: &str| {
+                    delta
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                };
+                non_empty_str("content")
+                    || non_empty_str("reasoning_content")
+                    || non_empty_str("reasoning")
+                    || delta
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| !arr.is_empty())
+            })
+        }
+        "/v1/completions" => {
+            let Some(choices) = val.get("choices").and_then(Value::as_array) else {
+                return true;
+            };
+            choices.iter().any(|choice| {
+                choice
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    || choice.get("finish_reason").is_some_and(|f| !f.is_null())
+            })
+        }
+        "/v1/messages" => !matches!(
+            val.get("type").and_then(Value::as_str),
+            Some("message_start" | "content_block_start" | "ping")
+        ),
+        "/v1/responses" => !matches!(
+            val.get("type").and_then(Value::as_str),
+            Some(
+                "response.created"
+                    | "response.in_progress"
+                    | "response.output_item.added"
+                    | "response.content_part.added",
+            )
+        ),
+        _ => true,
+    }
+}
+
 struct MetricsTrackingBody {
     inner: Incoming,
     metrics: Arc<MetricsStore>,
@@ -1178,9 +1249,36 @@ struct MetricsTrackingBody {
     req_start_epoch_ms: u64,
     track_streaming_metrics: bool,
     first_byte_ms: Option<u64>,
+    sse_pending: Vec<u8>,
     busy_started: bool,
     finished: bool,
     _in_flight: Option<InFlightGuard>,
+}
+
+impl MetricsTrackingBody {
+    fn observe_sse_chunk(&mut self, data: &[u8]) -> bool {
+        for &b in data {
+            if b == b'\n' {
+                let line = std::str::from_utf8(&self.sse_pending)
+                    .unwrap_or("")
+                    .trim_end_matches('\r');
+                let found = line
+                    .strip_prefix("data:")
+                    .is_some_and(|payload| sse_data_has_token(self.route, payload));
+                self.sse_pending.clear();
+                if found {
+                    return true;
+                }
+            } else {
+                self.sse_pending.push(b);
+                if self.sse_pending.len() >= MAX_SSE_PRE_TOKEN_LINE_BYTES {
+                    self.sse_pending.clear();
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 impl MetricsTrackingBody {
@@ -1225,14 +1323,25 @@ impl Body for MetricsTrackingBody {
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(frame))) => {
-                if this.first_byte_ms.is_none() && frame.data_ref().is_some_and(|d| !d.is_empty()) {
-                    let first_ms = this.started_at.elapsed().as_millis() as u64;
-                    this.first_byte_ms = Some(first_ms);
-                    if this.track_streaming_metrics {
-                        let frame_epoch_ms = this.req_start_epoch_ms.saturating_add(first_ms);
-                        this.metrics
-                            .begin_busy_sync(&this.instance_id, frame_epoch_ms);
-                        this.busy_started = true;
+                if this.first_byte_ms.is_none()
+                    && let Some(data) = frame.data_ref()
+                    && !data.is_empty()
+                {
+                    let triggered = if this.track_streaming_metrics {
+                        this.observe_sse_chunk(data)
+                    } else {
+                        true
+                    };
+                    if triggered {
+                        let first_ms = this.started_at.elapsed().as_millis() as u64;
+                        this.first_byte_ms = Some(first_ms);
+                        this.sse_pending = Vec::new();
+                        if this.track_streaming_metrics {
+                            let frame_epoch_ms = this.req_start_epoch_ms.saturating_add(first_ms);
+                            this.metrics
+                                .begin_busy_sync(&this.instance_id, frame_epoch_ms);
+                            this.busy_started = true;
+                        }
                     }
                 }
                 Poll::Ready(Some(Ok(frame)))
@@ -1701,6 +1810,95 @@ mod tests {
             0
         );
         assert_eq!(p_embed.buckets[0].routes[0].r2xx, 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn proxy_metrics_skips_pre_prefill_sse_role_and_message_start_frames() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req_head = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req_head.lines().next().unwrap_or("");
+                    let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(headers.as_bytes()).await;
+                    let _ = stream.flush().await;
+
+                    if first_line.contains("/v1/chat/completions") {
+                        // Tessera emits an empty role chunk immediately before prefill completes.
+                        let role = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n";
+                        let _ = stream
+                            .write_all(format!("{:x}\r\n{}\r\n", role.len(), role).as_bytes())
+                            .await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(160)).await;
+                        let tok = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hi\"},\"finish_reason\":null}]}\n\n";
+                        let _ = stream
+                            .write_all(format!("{:x}\r\n{}\r\n", tok.len(), tok).as_bytes())
+                            .await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(70)).await;
+                        let done = "data: [DONE]\n\n";
+                        let _ = stream
+                            .write_all(
+                                format!("{:x}\r\n{}\r\n0\r\n\r\n", done.len(), done).as_bytes(),
+                            )
+                            .await;
+                    } else if first_line.contains("/v1/messages") {
+                        // Tessera emits message_start immediately before prefill completes.
+                        let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n";
+                        let _ = stream
+                            .write_all(format!("{:x}\r\n{}\r\n", start.len(), start).as_bytes())
+                            .await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(160)).await;
+                        let delta = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n";
+                        let _ = stream
+                            .write_all(format!("{:x}\r\n{}\r\n", delta.len(), delta).as_bytes())
+                            .await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(70)).await;
+                        let stop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+                        let _ = stream
+                            .write_all(
+                                format!("{:x}\r\n{}\r\n0\r\n\r\n", stop.len(), stop).as_bytes(),
+                            )
+                            .await;
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        for (inst, path) in [
+            ("inst-chat-prefill", "/v1/chat/completions"),
+            ("inst-msg-prefill", "/v1/messages"),
+        ] {
+            let m = MetricsStore::new();
+            let ctx = test_proxy_context(Arc::clone(&m));
+            assert_eq!(
+                send_forwarded(&ctx, port, inst, path, path).await,
+                StatusCode::OK
+            );
+            let p = m.prepare_sync_buckets(now_epoch_ms()).await;
+            let busy = p.buckets[0].busy_ms;
+            assert!(
+                (40..150).contains(&busy),
+                "{path}: busy_ms must exclude 160ms prefill after empty header frame, got {busy}ms"
+            );
+            // TTFT ~160ms must NOT land in <=100ms bins (0..3).
+            assert_eq!(
+                p.buckets[0].routes[0].ttfb_hist[..3].iter().sum::<u64>(),
+                0,
+                "{path}: ttfb_hist must measure first token (~160ms), not header frame (~1ms)"
+            );
+            assert_eq!(p.buckets[0].routes[0].ttfb_hist.iter().sum::<u64>(), 1);
+        }
 
         server.abort();
     }

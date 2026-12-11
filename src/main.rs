@@ -56,8 +56,9 @@ use kindling::mentat::{
 };
 use kindling::metrics::{MetricsStore, run_metrics_flusher};
 use kindling::models_cli::{
-    clear_hf_token, hf_token_status, list_cached_models, pull_model, remove_cached_model,
-    set_hf_token, set_hf_token_from_stdin,
+    clear_hf_token, clear_weights_dir, hf_token_status, list_cached_models, pull_model,
+    remove_cached_model, set_hf_token, set_hf_token_from_stdin, set_weights_dir,
+    weights_dir_status,
 };
 use kindling::net::interfaces;
 use kindling::paths::{Paths, read_trimmed_secret, write_atomic};
@@ -938,6 +939,38 @@ enum ModelCommands {
     HfToken {
         #[command(subcommand)]
         action: HfTokenCommands,
+    },
+    /// Configure an existing Tessera weights/recipes cache directory to avoid duplicate downloads.
+    WeightsDir {
+        #[command(subcommand)]
+        action: WeightsDirCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum WeightsDirCommands {
+    /// Point Kindling at an existing Tessera recipes/weights cache directory.
+    Set {
+        /// Path to an existing Tessera recipes cache root (or its `hf/` subdirectory).
+        path: PathBuf,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show the active weights cache directory.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Reset to the default `<state>/recipes` weights cache directory.
+    Clear {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
 }
 
@@ -2806,6 +2839,53 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
                     println!("Removed Hugging Face token.");
                 } else {
                     println!("No Hugging Face token was stored.");
+                }
+                Ok(())
+            }
+        },
+        ModelCommands::WeightsDir { action } => match action {
+            WeightsDirCommands::Set { path, state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let (resolved, normalized) = set_weights_dir(&paths, &path)?;
+                if normalized {
+                    println!(
+                        "Normalized to parent Tessera recipes cache {} (contains hf/).",
+                        resolved.display()
+                    );
+                }
+                println!("Weights cache set to {}.", resolved.display());
+                Ok(())
+            }
+            WeightsDirCommands::Status {
+                json: json_out,
+                state_dir,
+            } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                let st = weights_dir_status(&paths);
+                if json_out {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!(
+                        "Weights cache: {} ({}, hf dir: {})",
+                        st.path.display(),
+                        st.source,
+                        st.hf_dir.display()
+                    );
+                }
+                Ok(())
+            }
+            WeightsDirCommands::Clear { state_dir } => {
+                let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                if clear_weights_dir(&paths)? {
+                    println!(
+                        "Reset weights cache to default ({}).",
+                        paths.recipes_dir().display()
+                    );
+                } else {
+                    println!(
+                        "Weights cache is already using default ({}).",
+                        paths.recipes_dir().display()
+                    );
                 }
                 Ok(())
             }

@@ -47,6 +47,7 @@ pub struct DoctorReport {
     pub install_origin: String,
     pub install_mode: String,
     pub state_dir: PathBuf,
+    pub weights_dir: PathBuf,
     pub hostname: String,
     pub os: String,
     pub arch: String,
@@ -154,16 +155,30 @@ pub async fn collect_doctor_report(
             ),
         });
     }
-    if cfg!(target_os = "linux") && !net_inv.memlock_unlimited {
+    if cfg!(target_os = "linux") && !rdma_devices.is_empty() && !net_inv.memlock_unlimited {
         tips.push(DoctorTip {
             severity: "warn".to_string(),
             check: "memlock".to_string(),
-            message: "RLIMIT_MEMLOCK is not unlimited (required for RDMA and large pinned buffers)."
-                .to_string(),
+            message: "RLIMIT_MEMLOCK is not unlimited (required for RDMA transports).".to_string(),
             remediation: Some(
                 "Set `memlock unlimited` in /etc/security/limits.conf or `LimitMEMLOCK=infinity` in systemd."
                     .to_string(),
             ),
+        });
+    }
+    if cfg!(target_os = "linux")
+        && paths.install_mode() == crate::paths::InstallMode::User
+        && linux_user_unit_installed()
+        && let Some((user, false)) = probe_linux_user_linger().await
+    {
+        tips.push(DoctorTip {
+            severity: "warn".to_string(),
+            check: "linger".to_string(),
+            message: "Systemd user linger is disabled; the Kindling service will stop on logout."
+                .to_string(),
+            remediation: Some(format!(
+                "Run: loginctl enable-linger {user} (or with sudo if polkit denies it)."
+            )),
         });
     }
     if disk_free > 0 && disk_free < 10 * GIB {
@@ -219,6 +234,7 @@ pub async fn collect_doctor_report(
         install_origin: origin.as_str().to_string(),
         install_mode: paths.install_mode().as_str().to_string(),
         state_dir: paths.root().to_path_buf(),
+        weights_dir: paths.recipes_dir(),
         hostname: get_hostname(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
@@ -263,6 +279,52 @@ async fn probe_python3_version() -> Option<String> {
         Some(stderr)
     } else {
         None
+    }
+}
+
+fn linux_user_unit_installed() -> bool {
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        });
+    config_dir
+        .map(|d| {
+            d.join("systemd")
+                .join("user")
+                .join("kindling.service")
+                .exists()
+        })
+        .unwrap_or(false)
+}
+
+async fn probe_linux_user_linger() -> Option<(String, bool)> {
+    let user = nix::unistd::User::from_uid(nix::unistd::geteuid())
+        .ok()
+        .flatten()?
+        .name;
+    let output = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("loginctl")
+            .args(["show-user", &user, "-p", "Linger", "--value"])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .to_ascii_lowercase();
+    match raw.as_str() {
+        "yes" => Some((user, true)),
+        "no" => Some((user, false)),
+        _ => None,
     }
 }
 
@@ -377,6 +439,7 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
         "Disk free: {}",
         format_bytes(report.disk_free_bytes)
     ));
+    lines.push(format!("Weights cache: {}", report.weights_dir.display()));
     lines.push(format!(
         "Memlock unlimited: {}",
         if report.memlock_unlimited {
