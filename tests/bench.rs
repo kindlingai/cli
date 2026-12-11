@@ -13,6 +13,7 @@ use kindling::components::{
     ensure_with_config, read_component_current_version, verify_components,
 };
 use kindling::paths::{InstallMode, Paths};
+use kindling::update::ReleaseKeyring;
 use reqwest::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -255,7 +256,7 @@ async fn signed_realmark_component_install_and_verify_with_any_asset_key() {
     paths.ensure_layout().unwrap();
 
     let key = SigningKey::from_bytes(&[77u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let script_payload = b"#!/usr/bin/env python3\nprint('signed-realmark')\n";
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

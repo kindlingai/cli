@@ -13,6 +13,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use flate2::read::GzDecoder;
+use ml_dsa::{
+    EncodedVerifyingKey, Keypair, MlDsa87, Seed, Signature as MlDsaSignature,
+    SigningKey as MlDsaSigningKey, VerifyingKey as MlDsaVerifyingKey,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,14 +25,113 @@ use std::fs::{self, OpenOptions};
 use std::io::Cursor;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tar::Archive;
 use tokio::sync::watch;
 
-pub const RELEASE_PUBKEY: &[u8; 32] = include_bytes!("../release.pub");
+pub const ML_DSA_87_PUBKEY_LEN: usize = 2592;
+pub const ML_DSA_87_SIG_LEN: usize = 4627;
+pub const ML_DSA_87_SIG_PREFIX: &str = "ml-dsa-87:";
+
+pub const LEGACY_ED25519_PUBKEY: &[u8; 32] = include_bytes!("../release.pub");
+pub const RELEASE_MLDSA87_PUBKEYS_RAW: &[u8] = include_bytes!("../release-mldsa87.pub");
 pub const IDLE_WINDOW: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureAlgorithm {
+    MlDsa87,
+    Ed25519,
+}
+
+impl SignatureAlgorithm {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MlDsa87 => "ml-dsa-87",
+            Self::Ed25519 => "ed25519",
+        }
+    }
+}
+
+/// Set of trusted verifying keys accepted for release and component manifests.
+/// Accepts multiple ML-DSA-87 keys (for seamless rotation) plus optional legacy Ed25519 keys
+/// during the PQC cutover bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseKeyring {
+    pub mldsa87: Vec<Box<[u8; ML_DSA_87_PUBKEY_LEN]>>,
+    pub ed25519: Vec<[u8; 32]>,
+}
+
+impl ReleaseKeyring {
+    pub fn embedded() -> Self {
+        Self::from_raw_bytes(RELEASE_MLDSA87_PUBKEYS_RAW, LEGACY_ED25519_PUBKEY)
+            .expect("embedded release public keys must have valid byte lengths")
+    }
+
+    pub fn from_raw_bytes(mldsa87_raw: &[u8], ed25519_raw: &[u8]) -> Result<Self> {
+        let (mldsa_chunks, mldsa_rem) = mldsa87_raw.as_chunks::<ML_DSA_87_PUBKEY_LEN>();
+        if !mldsa_rem.is_empty() {
+            bail!(
+                "invalid ML-DSA-87 pubkey bundle length {} (must be a multiple of {ML_DSA_87_PUBKEY_LEN})",
+                mldsa87_raw.len()
+            );
+        }
+        let (ed_chunks, ed_rem) = ed25519_raw.as_chunks::<32>();
+        if !ed_rem.is_empty() {
+            bail!(
+                "invalid Ed25519 pubkey bundle length {} (must be a multiple of 32)",
+                ed25519_raw.len()
+            );
+        }
+
+        let mldsa87 = mldsa_chunks.iter().map(|k| Box::new(*k)).collect();
+        let ed25519 = ed_chunks.to_vec();
+
+        Ok(Self { mldsa87, ed25519 })
+    }
+
+    pub fn from_mldsa87(pubkeys: Vec<Box<[u8; ML_DSA_87_PUBKEY_LEN]>>) -> Self {
+        Self {
+            mldsa87: pubkeys,
+            ed25519: Vec::new(),
+        }
+    }
+
+    pub fn from_ed25519(pubkey: [u8; 32]) -> Self {
+        Self {
+            mldsa87: Vec::new(),
+            ed25519: vec![pubkey],
+        }
+    }
+}
+
+static EMBEDDED_KEYRING: LazyLock<ReleaseKeyring> = LazyLock::new(ReleaseKeyring::embedded);
+
+pub fn release_keyring() -> &'static ReleaseKeyring {
+    &EMBEDDED_KEYRING
+}
+
+/// Deterministically derives a FIPS 204 ML-DSA-87 public key (2,592 bytes) from a 32-byte seed.
+pub fn derive_mldsa87_pubkey(seed: &[u8; 32]) -> Box<[u8; ML_DSA_87_PUBKEY_LEN]> {
+    let sk = MlDsaSigningKey::<MlDsa87>::from_seed(&Seed::from(*seed));
+    let encoded = sk.verifying_key().encode();
+    let mut out = Box::new([0u8; ML_DSA_87_PUBKEY_LEN]);
+    out.copy_from_slice(encoded.as_slice());
+    out
+}
+
+/// Signs raw `manifest_bytes` deterministically with FIPS 204 ML-DSA-87 and formats as
+/// `ml-dsa-87:<base64>\n`.
+pub fn sign_manifest_mldsa87(seed: &[u8; 32], manifest_bytes: &[u8]) -> String {
+    let sk = MlDsaSigningKey::<MlDsa87>::from_seed(&Seed::from(*seed));
+    let sig = ml_dsa::Signer::sign(&sk, manifest_bytes);
+    let encoded = sig.encode();
+    format!(
+        "{ML_DSA_87_SIG_PREFIX}{}\n",
+        STANDARD.encode(encoded.as_slice())
+    )
+}
 const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const RETRY_DELAY_ON_ERROR: Duration = Duration::from_secs(60);
 
@@ -79,31 +182,63 @@ pub fn semver_gt(candidate: &str, current: &str) -> Result<bool> {
     Ok(cand > cur)
 }
 
-/// Verifies a base64-encoded raw 64-byte Ed25519 signature over the exact raw `manifest_bytes`.
+/// Verifies a manifest signature (`ml-dsa-87:<base64>` or legacy raw 64-byte base64 Ed25519)
+/// over the exact raw `manifest_bytes` against any trusted key in `keyring`.
 pub fn verify_manifest_signature(
     manifest_bytes: &[u8],
-    sig_b64: &str,
-    pubkey_bytes: &[u8; 32],
-) -> Result<()> {
+    sig_text: &str,
+    keyring: &ReleaseKeyring,
+) -> Result<SignatureAlgorithm> {
+    let trimmed = sig_text.trim();
+    if let Some(b64) = trimmed.strip_prefix(ML_DSA_87_SIG_PREFIX) {
+        if keyring.mldsa87.is_empty() {
+            bail!("manifest has ML-DSA-87 signature, but no ML-DSA-87 release keys are configured");
+        }
+        let sig_raw = STANDARD
+            .decode(b64.trim())
+            .context("failed to decode base64 ML-DSA-87 manifest signature")?;
+        let sig = MlDsaSignature::<MlDsa87>::try_from(sig_raw.as_slice()).map_err(|_| {
+            anyhow::anyhow!(
+                "invalid ML-DSA-87 manifest signature (expected {ML_DSA_87_SIG_LEN} bytes, got {})",
+                sig_raw.len()
+            )
+        })?;
+        for pubkey_bytes in &keyring.mldsa87 {
+            let enc = EncodedVerifyingKey::<MlDsa87>::try_from(pubkey_bytes.as_slice())
+                .map_err(|_| anyhow::anyhow!("invalid ML-DSA-87 public key"))?;
+            let vk = MlDsaVerifyingKey::<MlDsa87>::decode(&enc);
+            if ml_dsa::Verifier::verify(&vk, manifest_bytes, &sig).is_ok() {
+                return Ok(SignatureAlgorithm::MlDsa87);
+            }
+        }
+        bail!("manifest ML-DSA-87 signature verification failed");
+    }
+
+    if keyring.ed25519.is_empty() {
+        bail!("manifest has legacy Ed25519 signature, but no Ed25519 release keys are trusted");
+    }
     let sig_raw = STANDARD
-        .decode(sig_b64.trim())
+        .decode(trimmed)
         .context("failed to decode base64 manifest signature")?;
     let sig = Signature::from_slice(&sig_raw).context("manifest signature must be 64 bytes")?;
-    let key = VerifyingKey::from_bytes(pubkey_bytes).context("invalid Ed25519 public key")?;
-    key.verify(manifest_bytes, &sig)
-        .context("manifest Ed25519 signature verification failed")?;
-    Ok(())
+    for pubkey_bytes in &keyring.ed25519 {
+        let key = VerifyingKey::from_bytes(pubkey_bytes).context("invalid Ed25519 public key")?;
+        if key.verify(manifest_bytes, &sig).is_ok() {
+            return Ok(SignatureAlgorithm::Ed25519);
+        }
+    }
+    bail!("manifest Ed25519 signature verification failed")
 }
 
 /// Verifies signature, parses manifest JSON, checks exact version match and strict semver increase.
 pub fn parse_and_validate_manifest(
     manifest_bytes: &[u8],
     sig_b64: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
     expected_version: &str,
     current_version: &str,
 ) -> Result<ReleaseManifest> {
-    verify_manifest_signature(manifest_bytes, sig_b64, pubkey_bytes)?;
+    verify_manifest_signature(manifest_bytes, sig_b64, keyring)?;
 
     let manifest: ReleaseManifest =
         serde_json::from_slice(manifest_bytes).context("failed to parse release manifest JSON")?;
@@ -139,7 +274,7 @@ pub fn verify_sha256_hex(data: &[u8], expected_hex: &str) -> Result<()> {
     }
 }
 
-fn decode_hex_32(s: &str) -> Result<[u8; 32]> {
+pub fn decode_hex_32(s: &str) -> Result<[u8; 32]> {
     if s.len() != 64 {
         bail!("expected 64 hex chars, got {}", s.len());
     }
@@ -328,7 +463,7 @@ pub fn apply_verified_update(
     paths: &Paths,
     manifest_bytes: &[u8],
     sig_b64: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
     expected_version: &str,
     current_version: &str,
     platform: &str,
@@ -337,7 +472,7 @@ pub fn apply_verified_update(
     let manifest = parse_and_validate_manifest(
         manifest_bytes,
         sig_b64,
-        pubkey_bytes,
+        keyring,
         expected_version,
         current_version,
     )?;
@@ -404,7 +539,7 @@ pub async fn download_and_install_update(
     portal_url: &str,
     paths: &Paths,
     spec: &UpdateSpec,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
     current_version: &str,
     platform: &str,
 ) -> Result<ReleaseManifest> {
@@ -437,7 +572,7 @@ pub async fn download_and_install_update(
     let manifest = parse_and_validate_manifest(
         &manifest_bytes,
         &sig_b64,
-        pubkey_bytes,
+        keyring,
         &spec.version,
         current_version,
     )?;
@@ -462,7 +597,7 @@ pub async fn download_and_install_update(
         paths,
         &manifest_bytes,
         &sig_b64,
-        pubkey_bytes,
+        keyring,
         &spec.version,
         current_version,
         platform,
@@ -501,7 +636,7 @@ pub async fn fetch_latest_manifest(
     client: &Client,
     portal_url: &str,
     channel: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<(Vec<u8>, String, ReleaseManifest)> {
     let channel = resolve_channel(Some(channel))?;
     let base = portal_url.trim_end_matches('/');
@@ -529,7 +664,7 @@ pub async fn fetch_latest_manifest(
         .text()
         .await?;
 
-    verify_manifest_signature(&manifest_bytes, &sig_b64, pubkey_bytes)?;
+    verify_manifest_signature(&manifest_bytes, &sig_b64, keyring)?;
     let manifest: ReleaseManifest =
         serde_json::from_slice(&manifest_bytes).context("failed to parse release manifest JSON")?;
     if !is_safe_version_name(&manifest.version) {
@@ -549,18 +684,17 @@ pub async fn run_cli_update(
     origin: InstallOrigin,
     channel: Option<&str>,
     check_only: bool,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
     current_version: &str,
     platform: &str,
 ) -> Result<CliUpdateOutcome> {
     let resolved_channel = resolve_channel(channel)?;
 
     if let Some(upgrade_command) = origin.upgrade_command() {
-        let latest_version =
-            fetch_latest_manifest(client, portal_url, resolved_channel, pubkey_bytes)
-                .await
-                .ok()
-                .map(|(_, _, m)| m.version);
+        let latest_version = fetch_latest_manifest(client, portal_url, resolved_channel, keyring)
+            .await
+            .ok()
+            .map(|(_, _, m)| m.version);
         return Ok(CliUpdateOutcome::PackageManager {
             origin,
             upgrade_command,
@@ -570,11 +704,10 @@ pub async fn run_cli_update(
     }
 
     if !origin.is_self_managed() {
-        let latest_version =
-            fetch_latest_manifest(client, portal_url, resolved_channel, pubkey_bytes)
-                .await
-                .ok()
-                .map(|(_, _, m)| m.version);
+        let latest_version = fetch_latest_manifest(client, portal_url, resolved_channel, keyring)
+            .await
+            .ok()
+            .map(|(_, _, m)| m.version);
         return Ok(CliUpdateOutcome::ExternallyManaged {
             current_version: current_version.to_string(),
             latest_version,
@@ -582,7 +715,7 @@ pub async fn run_cli_update(
     }
 
     let (manifest_bytes, sig_b64, manifest) =
-        fetch_latest_manifest(client, portal_url, resolved_channel, pubkey_bytes).await?;
+        fetch_latest_manifest(client, portal_url, resolved_channel, keyring).await?;
 
     if !semver_gt(&manifest.version, current_version)? {
         return Ok(CliUpdateOutcome::UpToDate {
@@ -618,7 +751,7 @@ pub async fn run_cli_update(
         paths,
         &manifest_bytes,
         &sig_b64,
-        pubkey_bytes,
+        keyring,
         &manifest.version,
         current_version,
         platform,
@@ -659,7 +792,7 @@ pub async fn run_update_watcher(
         None,
         supervisor,
         idle,
-        *RELEASE_PUBKEY,
+        release_keyring().clone(),
         DAEMON_VERSION.to_string(),
         IDLE_WINDOW,
         IDLE_POLL_INTERVAL,
@@ -677,7 +810,7 @@ pub async fn run_update_watcher_with_config(
     paths: Paths,
     supervisor: Arc<Supervisor>,
     idle: Arc<IdleTracker>,
-    pubkey_bytes: [u8; 32],
+    keyring: ReleaseKeyring,
     current_version: String,
     idle_window: Duration,
     idle_poll_interval: Duration,
@@ -693,7 +826,7 @@ pub async fn run_update_watcher_with_config(
         origin,
         supervisor,
         idle,
-        pubkey_bytes,
+        keyring,
         current_version,
         idle_window,
         idle_poll_interval,
@@ -712,7 +845,7 @@ pub async fn run_update_watcher_with_origin(
     origin: InstallOrigin,
     supervisor: Arc<Supervisor>,
     idle: Arc<IdleTracker>,
-    pubkey_bytes: [u8; 32],
+    keyring: ReleaseKeyring,
     current_version: String,
     idle_window: Duration,
     idle_poll_interval: Duration,
@@ -732,7 +865,7 @@ pub async fn run_update_watcher_with_origin(
         None,
         supervisor,
         idle,
-        pubkey_bytes,
+        keyring,
         current_version,
         idle_window,
         idle_poll_interval,
@@ -754,7 +887,7 @@ pub async fn run_update_watcher_full(
     platform_override: Option<String>,
     supervisor: Arc<Supervisor>,
     idle: Arc<IdleTracker>,
-    pubkey_bytes: [u8; 32],
+    keyring: ReleaseKeyring,
     current_version: String,
     idle_window: Duration,
     idle_poll_interval: Duration,
@@ -828,7 +961,7 @@ pub async fn run_update_watcher_full(
                 &portal_url,
                 &paths,
                 &spec,
-                &pubkey_bytes,
+                &keyring,
                 &current_version,
                 platform,
             )
@@ -906,7 +1039,7 @@ pub async fn run_update_watcher_full(
                 &target_tesserax,
                 resolved_backend,
                 resolved_platform,
-                &pubkey_bytes,
+                &keyring,
             )
             .await
             {

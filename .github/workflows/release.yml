@@ -142,7 +142,7 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.tag }}
 
-      - name: Verify Cargo.toml matches release version
+      - name: Verify Cargo.toml and ML-DSA-87 pubkey
         env:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
@@ -150,6 +150,11 @@ jobs:
           cargo_ver=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' Cargo.toml)
           if [ "$cargo_ver" != "$VERSION" ]; then
             echo "::error::Tag version ($VERSION) does not match Cargo.toml version ($cargo_ver)."
+            exit 1
+          fi
+          pub_size=$(wc -c < release-mldsa87.pub | tr -d '[:space:]')
+          if [ "$pub_size" -eq 0 ] || [ $((pub_size % 2592)) -ne 0 ]; then
+            echo "::error::release-mldsa87.pub must contain one or more 2592-byte ML-DSA-87 public keys (got ${pub_size} bytes)."
             exit 1
           fi
 
@@ -174,7 +179,7 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.cc }}
           CC_aarch64_unknown_linux_musl: ${{ matrix.cc }}
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.cc }}
-        run: cargo build --release --locked --target "${{ matrix.target }}"
+        run: cargo build --release --locked --bin kindling --target "${{ matrix.target }}"
 
       - name: Package release tarball
         env:
@@ -226,7 +231,7 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.tag }}
 
-      - name: Verify Cargo.toml matches release version
+      - name: Verify Cargo.toml and ML-DSA-87 pubkey
         env:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
@@ -234,6 +239,11 @@ jobs:
           cargo_ver=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' Cargo.toml)
           if [ "$cargo_ver" != "$VERSION" ]; then
             echo "::error::Tag version ($VERSION) does not match Cargo.toml version ($cargo_ver)."
+            exit 1
+          fi
+          pub_size=$(wc -c < release-mldsa87.pub | tr -d '[:space:]')
+          if [ "$pub_size" -eq 0 ] || [ $((pub_size % 2592)) -ne 0 ]; then
+            echo "::error::release-mldsa87.pub must contain one or more 2592-byte ML-DSA-87 public keys (got ${pub_size} bytes)."
             exit 1
           fi
 
@@ -247,7 +257,7 @@ jobs:
           key: release-darwin-arm64
 
       - name: Build kindling (darwin-arm64)
-        run: cargo build --release --locked --target aarch64-apple-darwin
+        run: cargo build --release --locked --bin kindling --target aarch64-apple-darwin
 
       - name: Package release tarball
         env:
@@ -465,16 +475,115 @@ jobs:
           git -c "http.https://github.com/.extraheader=${auth_header}" push origin HEAD:main
 
   r2-publish:
-    name: Trigger signed R2 publish
+    name: Signed R2 publish
     needs: [release, publish]
     if: needs.release.outputs.should_build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    concurrency:
+      group: r2-release-publish
+      cancel-in-progress: false
     env:
+      HAS_DIRECT_R2: ${{ vars.R2_ENDPOINT != '' && secrets.KINDLING_RELEASE_SIGNING_KEY != '' && secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
       HAS_APP: ${{ secrets.RELEASE_PLEASE_APP_ID != '' && secrets.RELEASE_PLEASE_APP_PRIVATE_KEY != '' }}
     steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_DIRECT_R2 == 'true'
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Download release tarballs (direct ML-DSA-87 R2 publish)
+        if: env.HAS_DIRECT_R2 == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Install Rust toolchain (for ML-DSA-87 signing)
+        if: env.HAS_DIRECT_R2 == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - if: env.HAS_DIRECT_R2 == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-sign
+
+      - name: Sign manifest with ML-DSA-87 and publish directly to R2
+        if: env.HAS_DIRECT_R2 == 'true'
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_RELEASE_BUCKET || 'kindling-releases' }}
+          KINDLING_RELEASE_SIGNING_KEY: ${{ secrets.KINDLING_RELEASE_SIGNING_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BUNDLE_TESSERAX: ${{ inputs.bundle_tesserax || false }}
+        run: |
+          set -euo pipefail
+          tesserax_ver=$(tr -d '[:space:]' < TESSERAX_VERSION)
+          manifest_args=(
+            --version "$VERSION"
+            --tesserax-version "$tesserax_ver"
+            --dist-dir dist
+            --out dist/manifest.json
+          )
+          if [ "$BUNDLE_TESSERAX" = "true" ]; then
+            manifest_args+=(--prefer-bundled)
+          fi
+          python3 scripts/r2_release.py manifest "${manifest_args[@]}"
+
+          cargo run --locked --bin release-sign -- sign \
+            --in dist/manifest.json \
+            --out dist/manifest.json.sig \
+            --verify-pubkey release-mldsa87.pub
+
+          cargo run --locked --bin release-sign -- verify \
+            --manifest dist/manifest.json \
+            --sig dist/manifest.json.sig \
+            --mldsa87-pubkey release-mldsa87.pub \
+            --expect-version "$VERSION"
+
+          for tarball in dist/kindling-"$VERSION"-*.tar.gz; do
+            name=$(basename "$tarball")
+            python3 scripts/r2_release.py put \
+              --key "${VERSION}/${name}" \
+              --file "$tarball" \
+              --content-type application/gzip
+          done
+
+          python3 scripts/r2_release.py put \
+            --key "${VERSION}/manifest.json" \
+            --file dist/manifest.json \
+            --content-type application/json
+          python3 scripts/r2_release.py put \
+            --key "${VERSION}/manifest.json.sig" \
+            --file dist/manifest.json.sig \
+            --content-type "text/plain; charset=utf-8"
+
+          python3 scripts/r2_release.py put \
+            --key canary/manifest.json.sig \
+            --file dist/manifest.json.sig \
+            --content-type "text/plain; charset=utf-8"
+          python3 scripts/r2_release.py put \
+            --key canary/manifest.json \
+            --file dist/manifest.json \
+            --content-type application/json
+
+          if [ "$PRERELEASE" != "true" ]; then
+            python3 scripts/r2_release.py put \
+              --key stable/manifest.json.sig \
+              --file dist/manifest.json.sig \
+              --content-type "text/plain; charset=utf-8"
+            python3 scripts/r2_release.py put \
+              --key stable/manifest.json \
+              --file dist/manifest.json \
+              --content-type application/json
+          fi
+
       - id: private-token
-        if: env.HAS_APP == 'true'
+        if: env.HAS_DIRECT_R2 != 'true' && env.HAS_APP == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
@@ -482,7 +591,8 @@ jobs:
           owner: kindlingai
           repositories: kindling-private
 
-      - name: Dispatch cli-r2-publish.yml in kindling-private
+      - name: Dispatch legacy Ed25519 cli-r2-publish.yml in kindling-private (bridge fallback)
+        if: env.HAS_DIRECT_R2 != 'true'
         env:
           GH_TOKEN: ${{ steps.private-token.outputs.token }}
           VERSION: ${{ needs.release.outputs.version }}

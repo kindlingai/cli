@@ -12,6 +12,10 @@ publish = false
 name = "kindling"
 path = "src/main.rs"
 
+[[bin]]
+name = "release-sign"
+path = "src/bin/release_sign.rs"
+
 [[test]]
 name = "fake_tesserax"
 path = "tests/fake_tesserax.rs"
@@ -39,6 +43,7 @@ bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 ed25519-dalek = "2"
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc", "zeroize"] }
 flate2 = "1"
 futures-util = "0.3"
 hmac = "0.12"

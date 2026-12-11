@@ -12,7 +12,7 @@ use crate::proto::{InstanceKnobs, MachineInventory};
 use crate::recipe::validate_knobs;
 use crate::recipes_cli::resolve_recipe_target;
 use crate::supervisor::terminate_child;
-use crate::update::{RELEASE_PUBKEY, current_platform};
+use crate::update::{current_platform, release_keyring};
 use crate::{
     DAEMON_VERSION, portal_url, resolve_installed_tesserax_version,
     resolve_tesserax_bin_with_override, tesserax_version,
@@ -439,7 +439,7 @@ async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Re
         COMPONENT_TESSERAX,
         "stable",
         tesserax_version(),
-        RELEASE_PUBKEY,
+        release_keyring(),
     )
     .await;
     eprintln!("kindling: installing tesserax {version} ({platform})...");
@@ -451,7 +451,7 @@ async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Re
         &version,
         &backend,
         platform,
-        RELEASE_PUBKEY,
+        release_keyring(),
     )
     .await
     .map_err(|e| {

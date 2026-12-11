@@ -19,9 +19,11 @@ use kindling::proto::UpdateSpec;
 use kindling::proxy::IdleTracker;
 use kindling::supervisor::Supervisor;
 use kindling::update::{
-    CliUpdateOutcome, RELEASE_PUBKEY, ReleaseAsset, ReleaseManifest, apply_verified_update,
-    resolve_channel, run_cli_update, run_update_watcher_full, run_update_watcher_with_origin,
-    semver_gt, wait_until_idle,
+    CliUpdateOutcome, LEGACY_ED25519_PUBKEY, ML_DSA_87_PUBKEY_LEN, RELEASE_MLDSA87_PUBKEYS_RAW,
+    ReleaseAsset, ReleaseKeyring, ReleaseManifest, SignatureAlgorithm, apply_verified_update,
+    derive_mldsa87_pubkey, release_keyring, resolve_channel, run_cli_update,
+    run_update_watcher_full, run_update_watcher_with_origin, semver_gt, sign_manifest_mldsa87,
+    verify_manifest_signature, wait_until_idle,
 };
 use kindling::{resolve_installed_tesserax_version, tesserax_version};
 use sha2::{Digest, Sha256};
@@ -113,9 +115,17 @@ fn make_manifest(version: &str, platform: &str, sha256: &str) -> ReleaseManifest
 }
 
 #[test]
-fn embedded_release_pubkey_is_valid_ed25519() {
-    assert_eq!(RELEASE_PUBKEY.len(), 32);
-    assert!(VerifyingKey::from_bytes(RELEASE_PUBKEY).is_ok());
+fn embedded_release_keyring_is_valid() {
+    assert_eq!(LEGACY_ED25519_PUBKEY.len(), 32);
+    assert!(VerifyingKey::from_bytes(LEGACY_ED25519_PUBKEY).is_ok());
+    assert!(!RELEASE_MLDSA87_PUBKEYS_RAW.is_empty());
+    assert_eq!(RELEASE_MLDSA87_PUBKEYS_RAW.len() % ML_DSA_87_PUBKEY_LEN, 0);
+    let keyring = release_keyring();
+    assert_eq!(keyring.ed25519.len(), 1);
+    assert_eq!(
+        keyring.mldsa87.len(),
+        RELEASE_MLDSA87_PUBKEYS_RAW.len() / ML_DSA_87_PUBKEY_LEN
+    );
     assert_eq!(resolve_channel(None).unwrap(), "stable");
     assert_eq!(resolve_channel(Some("canary")).unwrap(), "canary");
     assert!(resolve_channel(Some("beta")).is_err());
@@ -128,7 +138,7 @@ fn embedded_release_pubkey_is_valid_ed25519() {
 fn update_rejects_tampered_manifest_and_leaves_current_unchanged() {
     let (root, paths) = setup_state_with_versions("tampered", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[7u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
     let tarball = make_tarball(&[("kindling", b"new-k"), ("tesserax", b"new-t")]);
     let manifest = make_manifest("0.2.0", "linux-x64", &sha256_hex(&tarball));
@@ -161,7 +171,7 @@ fn update_rejects_tampered_manifest_and_leaves_current_unchanged() {
 fn update_rejects_wrong_signature_and_wrong_key_leaving_current_unchanged() {
     let (root, paths) = setup_state_with_versions("wrong-sig", &["0.1.0"], "0.1.0");
     let trusted_key = SigningKey::from_bytes(&[11u8; 32]);
-    let trusted_pub = trusted_key.verifying_key().to_bytes();
+    let trusted_pub = ReleaseKeyring::from_ed25519(trusted_key.verifying_key().to_bytes());
     let attacker_key = SigningKey::from_bytes(&[22u8; 32]);
 
     let tarball = make_tarball(&[("kindling", b"new-k"), ("tesserax", b"new-t")]);
@@ -208,7 +218,7 @@ fn update_rejects_wrong_signature_and_wrong_key_leaving_current_unchanged() {
 fn update_rejects_lower_and_equal_version_leaving_current_unchanged() {
     let (root, paths) = setup_state_with_versions("lower-ver", &["0.2.0"], "0.2.0");
     let key = SigningKey::from_bytes(&[33u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let tarball = make_tarball(&[("kindling", b"k"), ("tesserax", b"t")]);
     let sha = sha256_hex(&tarball);
 
@@ -275,7 +285,7 @@ fn update_rejects_lower_and_equal_version_leaving_current_unchanged() {
 fn update_rejects_sha256_mismatch_leaving_current_unchanged() {
     let (root, paths) = setup_state_with_versions("sha-bad", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[44u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
     let good_tarball = make_tarball(&[("kindling", b"good-k"), ("tesserax", b"good-t")]);
     let manifest = make_manifest("0.2.0", "linux-arm64", &sha256_hex(&good_tarball));
@@ -308,7 +318,7 @@ fn update_rejects_sha256_mismatch_leaving_current_unchanged() {
 fn update_happy_path_unpacks_repoints_current_keeps_previous_and_prunes_older() {
     let (root, paths) = setup_state_with_versions("happy", &["0.0.8", "0.0.9", "0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[55u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
     let tarball = make_tarball(&[
         ("kindling", b"#!/bin/sh\necho kindling-0.2.0\n"),
@@ -367,7 +377,7 @@ fn update_happy_path_unpacks_repoints_current_keeps_previous_and_prunes_older() 
 fn update_accepts_slim_kindling_only_tarball_and_rejects_archive_missing_kindling() {
     let (root, paths) = setup_state_with_versions("slim-unpack", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[66u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
     // 1. Archive missing `kindling` (only `tesserax`) must be rejected.
     let no_kindling = make_tarball(&[("tesserax", b"only-tesserax")]);
@@ -435,7 +445,7 @@ async fn cli_update_prints_package_manager_commands_without_mutating_symlinks() 
         InstallOrigin::Homebrew,
         Some("stable"),
         false,
-        RELEASE_PUBKEY,
+        release_keyring(),
         "0.2.0",
         "darwin-arm64",
     )
@@ -458,7 +468,7 @@ async fn cli_update_prints_package_manager_commands_without_mutating_symlinks() 
         InstallOrigin::Npm,
         Some("stable"),
         false,
-        RELEASE_PUBKEY,
+        release_keyring(),
         "0.2.0",
         "linux-x64",
     )
@@ -513,7 +523,7 @@ async fn update_watcher_skips_binary_replace_for_homebrew_and_npm() {
         InstallOrigin::Homebrew,
         Arc::clone(&supervisor),
         idle,
-        *RELEASE_PUBKEY,
+        release_keyring().clone(),
         "0.2.0".to_string(),
         Duration::from_millis(10),
         Duration::from_millis(5),
@@ -696,7 +706,7 @@ fn build_tesserax_routes(
 #[tokio::test]
 async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
     let key = SigningKey::from_bytes(&[91u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
 
     // Spin up a server whose routes reference its own bound address.
@@ -780,7 +790,7 @@ async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
             Some("darwin-arm64".to_string()),
             Arc::clone(&supervisor),
             idle,
-            pubkey,
+            pubkey.clone(),
             "0.2.0".to_string(),
             Duration::from_millis(10),
             Duration::from_millis(5),
@@ -827,7 +837,7 @@ async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
 #[tokio::test]
 async fn update_watcher_updates_tesserax_when_daemon_up_to_date_and_waits_for_idle() {
     let key = SigningKey::from_bytes(&[92u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -945,7 +955,7 @@ async fn update_watcher_updates_tesserax_when_daemon_up_to_date_and_waits_for_id
 #[tokio::test]
 async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
     let key = SigningKey::from_bytes(&[93u8; 32]);
-    let pubkey = key.verifying_key().to_bytes();
+    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
     let stable_ptr = serde_json::to_vec(&ComponentChannelPointer {
         name: COMPONENT_TESSERAX.to_string(),
@@ -1008,4 +1018,79 @@ async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
     assert_eq!(offline, tesserax_version());
 
     server.abort();
+}
+
+#[test]
+fn mldsa87_update_cutover_bridge_and_key_rotation() {
+    let (root, paths) = setup_state_with_versions("mldsa87", &["0.3.3"], "0.3.3");
+    let ed_key = SigningKey::from_bytes(&[10u8; 32]);
+    let seed1 = [0x11u8; 32];
+    let seed2 = [0x22u8; 32];
+    let attacker_seed = [0x99u8; 32];
+
+    let pub1 = derive_mldsa87_pubkey(&seed1);
+    let pub2 = derive_mldsa87_pubkey(&seed2);
+
+    // Bridge keyring trusts both legacy Ed25519 and rotated ML-DSA-87 keys.
+    let bridge_keyring = ReleaseKeyring {
+        mldsa87: vec![pub1.clone(), pub2],
+        ed25519: vec![ed_key.verifying_key().to_bytes()],
+    };
+
+    let tarball = make_tarball(&[("kindling", b"#!/bin/sh\necho kindling-0.4.0\n")]);
+    let manifest = make_manifest("0.4.0", "linux-x64", &sha256_hex(&tarball));
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+
+    // 1. Legacy Ed25519 signature still verifies on the bridge keyring.
+    let (ed_bytes, ed_sig) = sign_manifest(&ed_key, &manifest);
+    assert_eq!(
+        verify_manifest_signature(&ed_bytes, &ed_sig, &bridge_keyring).unwrap(),
+        SignatureAlgorithm::Ed25519
+    );
+
+    // 2. ML-DSA-87 signature from key #1 verifies and applies update.
+    let sig1 = sign_manifest_mldsa87(&seed1, &manifest_bytes);
+    assert_eq!(
+        verify_manifest_signature(&manifest_bytes, &sig1, &bridge_keyring).unwrap(),
+        SignatureAlgorithm::MlDsa87
+    );
+
+    // 3. ML-DSA-87 signature from rotated key #2 also verifies on the same keyring.
+    let sig2 = sign_manifest_mldsa87(&seed2, &manifest_bytes);
+    assert_eq!(
+        verify_manifest_signature(&manifest_bytes, &sig2, &bridge_keyring).unwrap(),
+        SignatureAlgorithm::MlDsa87
+    );
+
+    // 4. Untrusted ML-DSA-87 key and tampered manifest bytes must fail closed.
+    let bad_sig = sign_manifest_mldsa87(&attacker_seed, &manifest_bytes);
+    assert!(verify_manifest_signature(&manifest_bytes, &bad_sig, &bridge_keyring).is_err());
+
+    let mut tampered = manifest_bytes.clone();
+    tampered.push(b' ');
+    assert!(verify_manifest_signature(&tampered, &sig1, &bridge_keyring).is_err());
+
+    // 5. Post-cutover ML-DSA-87-only keyring rejects legacy Ed25519 signatures.
+    let pqc_only = ReleaseKeyring::from_mldsa87(vec![pub1]);
+    assert!(verify_manifest_signature(&ed_bytes, &ed_sig, &pqc_only).is_err());
+
+    // 6. Full apply_verified_update succeeds with ML-DSA-87 signature.
+    let applied = apply_verified_update(
+        &paths,
+        &manifest_bytes,
+        &sig1,
+        &pqc_only,
+        "0.4.0",
+        "0.3.3",
+        "linux-x64",
+        &tarball,
+    )
+    .expect("ML-DSA-87 signed update must succeed");
+    assert_eq!(applied.version, "0.4.0");
+    assert_eq!(
+        fs::read_link(paths.current_dir()).unwrap(),
+        PathBuf::from("versions/0.4.0")
+    );
+
+    let _ = fs::remove_dir_all(&root);
 }
