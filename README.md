@@ -25,8 +25,8 @@ Pass `--state-dir <path>` on state-dependent commands to override the default st
 Install with Homebrew on macOS (Apple Silicon) or Linux:
 
 ```sh
-brew tap kindlingai/tap
-brew install kindling
+brew trust kindlingai/tap   # required on Homebrew 7+ for third-party taps
+brew install kindlingai/tap/kindling
 ```
 
 Prebuilt release tarballs for `linux-x64`, `linux-arm64`, and `darwin-arm64` are published on the [GitHub Releases](https://github.com/kindlingai/cli/releases) page.

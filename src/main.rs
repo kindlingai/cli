@@ -611,9 +611,9 @@ enum MeshCommands {
         /// Comma-separated peer control addresses (`ip:port`).
         #[arg(long, value_delimiter = ',')]
         peers: Vec<String>,
-        /// Mentat component version (default: 0.28.0).
-        #[arg(long, default_value = DEFAULT_MENTAT_VERSION)]
-        version: String,
+        /// Mentat component version (defaults to the signed stable channel version, fallback 0.28.0).
+        #[arg(long)]
+        version: Option<String>,
         /// Overwrite existing mesh.toml and regenerate secret.
         #[arg(long)]
         force: bool,
@@ -726,9 +726,9 @@ enum LoaderCommands {
         /// Explicit local mentatd HTTP base URL for `--discovery mentat`.
         #[arg(long)]
         mentat_url: Option<String>,
-        /// model-loader component version (default: 0.2.0).
-        #[arg(long, default_value = DEFAULT_LOADER_VERSION)]
-        version: String,
+        /// model-loader component version (defaults to the signed stable channel version, fallback 0.2.1).
+        #[arg(long)]
+        version: Option<String>,
         /// Explicit path to the model-loader binary.
         #[arg(long)]
         loader_bin: Option<PathBuf>,
@@ -3676,6 +3676,17 @@ async fn cmd_update(
     Ok(())
 }
 
+async fn resolve_default_component_version(component: &str, fallback: &str) -> String {
+    let base = portal_url();
+    if let Ok(client) = build_http_client(&base)
+        && let Ok(ver) =
+            resolve_channel_version(&client, &base, component, "stable", RELEASE_PUBKEY).await
+    {
+        return ver;
+    }
+    fallback.to_string()
+}
+
 async fn cmd_mesh(action: MeshCommands) -> Result<()> {
     match action {
         MeshCommands::Init {
@@ -3692,6 +3703,13 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             let ifaces = interfaces();
+            let resolved_version = match version {
+                Some(v) => v,
+                None => {
+                    resolve_default_component_version(COMPONENT_MENTAT, DEFAULT_MENTAT_VERSION)
+                        .await
+                }
+            };
             let res = init_mesh(
                 &paths,
                 MeshInitOptions {
@@ -3701,7 +3719,7 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
                     router_port,
                     universe,
                     peers,
-                    version,
+                    version: resolved_version,
                     force,
                 },
                 &ifaces,
@@ -3794,9 +3812,19 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
             let resolved_universe = universe
                 .or_else(|| existing.as_ref().map(|c| c.universe.clone()))
                 .unwrap_or_else(|| DEFAULT_MENTAT_UNIVERSE.to_string());
-            let resolved_version = version
+            let resolved_version = match version
                 .or_else(|| existing.as_ref().map(|c| c.version.clone()))
-                .unwrap_or_else(|| DEFAULT_MENTAT_VERSION.to_string());
+            {
+                Some(v) => v,
+                None => {
+                    if mentat_bin.is_some() {
+                        DEFAULT_MENTAT_VERSION.to_string()
+                    } else {
+                        resolve_default_component_version(COMPONENT_MENTAT, DEFAULT_MENTAT_VERSION)
+                            .await
+                    }
+                }
+            };
             let resolved_peers = if !peers.is_empty() {
                 peers
             } else {
@@ -4110,6 +4138,21 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                 },
             };
 
+            let resolved_bin = resolve_loader_bin(&paths, loader_bin.as_deref());
+            let version = match version {
+                Some(v) => v,
+                None => {
+                    if resolved_bin.is_some() {
+                        DEFAULT_LOADER_VERSION.to_string()
+                    } else {
+                        resolve_default_component_version(
+                            COMPONENT_MODEL_LOADER,
+                            DEFAULT_LOADER_VERSION,
+                        )
+                        .await
+                    }
+                }
+            };
             let spec = DesiredModelLoader {
                 version: version.clone(),
                 listen: listen_str.clone(),
@@ -4151,7 +4194,7 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                 write_atomic(&catalog_path, empty.as_bytes(), false)?;
             }
 
-            let bin_path = match resolve_loader_bin(&paths, loader_bin.as_deref()) {
+            let bin_path = match resolved_bin {
                 Some(p) => p,
                 None => {
                     let backend = detect_backend_native();
