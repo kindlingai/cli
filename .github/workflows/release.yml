@@ -1,18 +1,24 @@
+# Unified release pipeline for kindlingai/cli:
+# - On push to main: runs release-please to maintain the Release PR. When a Release PR merges,
+#   release-please cuts vX.Y.Z and this same workflow builds all platform tarballs, updates the
+#   GitHub Release + SHA256SUMS, bumps kindlingai/homebrew-tap, and dispatches signed R2 publishing
+#   in kindlingai/kindling-private. npm-publish.yml chains automatically via workflow_run.
+# - On manual tag push (v*) or workflow_dispatch: runs the same build/publish/Homebrew/R2 flow.
 name: release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
-      promote:
-        description: 'Release version to promote in R2 from <ver>/ to stable/ (e.g. 0.2.0); leave blank to run a tag build'
-        required: false
+      tag:
+        description: 'Existing release tag to build and publish (e.g. v0.3.2)'
+        required: true
         type: string
-        default: ''
       bundle_tesserax:
-        description: 'Also build legacy bundled tarballs (kindling-<ver>-<platform>-bundled.tar.gz) and point manifest.json assets at them'
+        description: 'Also build bundled tarballs with tesserax included'
         required: false
         type: boolean
         default: false
@@ -24,9 +30,99 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  release:
+    name: Release metadata & release-please
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'release-please' || format('release-{0}', github.run_id) }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      should_build: ${{ steps.meta.outputs.should_build }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    env:
+      HAS_APP: ${{ secrets.RELEASE_PLEASE_APP_ID != '' && secrets.RELEASE_PLEASE_APP_PRIVATE_KEY != '' }}
+    steps:
+      - id: app-token
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+
+      - id: rp
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          RELEASE_CREATED: ${{ steps.rp.outputs.release_created }}
+          RP_TAG: ${{ steps.rp.outputs.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag=""
+          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            if [ "$RELEASE_CREATED" != "true" ]; then
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            tag="$RP_TAG"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            case "$GITHUB_REF" in
+              refs/tags/v*) tag="$GITHUB_REF_NAME" ;;
+              *)
+                echo "should_build=false" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+          else
+            tag="$INPUT_TAG"
+          fi
+
+          case "$tag" in
+            v*) ;;
+            *)
+              echo "::error::Release tag must start with 'v' (got: $tag)."
+              exit 1
+              ;;
+          esac
+
+          ver="${tag#v}"
+          if ! printf '%s' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$'; then
+            echo "::error::Invalid release semver from tag: $tag"
+            exit 1
+          fi
+
+          prerelease="false"
+          case "$ver" in
+            *-*) prerelease="true" ;;
+          esac
+
+          {
+            echo "should_build=true"
+            echo "tag=$tag"
+            echo "version=$ver"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
   build-linux:
     name: Build ${{ matrix.platform }}
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.promote == '')
+    needs: [release]
+    if: needs.release.outputs.should_build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -43,29 +139,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
 
-      - name: Resolve release version
-        id: meta
+      - name: Verify Cargo.toml matches release version
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          case "$GITHUB_REF" in
-            refs/tags/v*) ;;
-            *)
-              echo "::error::Tag build requires a refs/tags/v* ref (got $GITHUB_REF)."
-              exit 1
-              ;;
-          esac
-          ver="${GITHUB_REF_NAME#v}"
-          if ! printf '%s' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$'; then
-            echo "::error::Invalid release semver from tag: $ver"
-            exit 1
-          fi
           cargo_ver=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' Cargo.toml)
-          if [ "$cargo_ver" != "$ver" ]; then
-            echo "::error::Tag version ($ver) does not match Cargo.toml version ($cargo_ver)."
+          if [ "$cargo_ver" != "$VERSION" ]; then
+            echo "::error::Tag version ($VERSION) does not match Cargo.toml version ($cargo_ver)."
             exit 1
           fi
-          echo "version=$ver" >> "$GITHUB_OUTPUT"
 
       - name: Install musl toolchain
         run: |
@@ -92,7 +178,7 @@ jobs:
 
       - name: Package release tarball
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           TARGET: ${{ matrix.target }}
           BUNDLE_TESSERAX: ${{ inputs.bundle_tesserax || false }}
@@ -131,34 +217,25 @@ jobs:
 
   build-darwin:
     name: Build darwin-arm64
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.promote == '')
+    needs: [release]
+    if: needs.release.outputs.should_build == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
 
-      - name: Resolve release version
-        id: meta
+      - name: Verify Cargo.toml matches release version
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          case "$GITHUB_REF" in
-            refs/tags/v*) ;;
-            *)
-              echo "::error::Tag build requires a refs/tags/v* ref (got $GITHUB_REF)."
-              exit 1
-              ;;
-          esac
-          ver="${GITHUB_REF_NAME#v}"
-          if ! printf '%s' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$'; then
-            echo "::error::Invalid release semver from tag: $ver"
-            exit 1
-          fi
           cargo_ver=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' Cargo.toml)
-          if [ "$cargo_ver" != "$ver" ]; then
-            echo "::error::Tag version ($ver) does not match Cargo.toml version ($cargo_ver)."
+          if [ "$cargo_ver" != "$VERSION" ]; then
+            echo "::error::Tag version ($VERSION) does not match Cargo.toml version ($cargo_ver)."
             exit 1
           fi
-          echo "version=$ver" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -174,7 +251,7 @@ jobs:
 
       - name: Package release tarball
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
           COPYFILE_DISABLE: '1'
           BUNDLE_TESSERAX: ${{ inputs.bundle_tesserax || false }}
         run: |
@@ -211,9 +288,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish release
-    needs: [build-linux, build-darwin]
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.promote == '')
+    name: Publish GitHub Release
+    needs: [release, build-linux, build-darwin]
+    if: needs.release.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -223,6 +300,8 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
 
       - name: Download release tarballs
         uses: actions/download-artifact@v4
@@ -240,143 +319,186 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/kindling-*.tar.gz dist/SHA256SUMS --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/kindling-*.tar.gz dist/SHA256SUMS --clobber
           else
-            gh release create "$tag" dist/kindling-*.tar.gz dist/SHA256SUMS \
-              --title "kindling ${tag}" \
-              --generate-notes
+            extra=()
+            if [ "$PRERELEASE" = "true" ]; then
+              extra+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/kindling-*.tar.gz dist/SHA256SUMS \
+              --title "kindling ${TAG}" \
+              --generate-notes \
+              "${extra[@]}"
           fi
 
-      - name: Optional signed R2 manifest publishing
-        if: vars.R2_ENDPOINT != ''
-        env:
-          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
-          R2_BUCKET: ${{ vars.R2_RELEASE_BUCKET || 'kindling-releases' }}
-          KINDLING_RELEASE_SIGNING_KEY: ${{ secrets.KINDLING_RELEASE_SIGNING_KEY }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          BUNDLE_TESSERAX: ${{ inputs.bundle_tesserax || false }}
-        run: |
-          set -euo pipefail
-          if [ -z "$KINDLING_RELEASE_SIGNING_KEY" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
-            echo "Skipping R2 publish: signing or R2 credentials are not configured."
-            exit 0
-          fi
-
-          ver="${GITHUB_REF_NAME#v}"
-          tesserax_ver=$(tr -d '[:space:]' < TESSERAX_VERSION)
-
-          manifest_args=(
-            --version "$ver"
-            --tesserax-version "$tesserax_ver"
-            --dist-dir dist
-            --out dist/manifest.json
-          )
-          if [ "$BUNDLE_TESSERAX" = "true" ]; then
-            manifest_args+=(--prefer-bundled)
-          fi
-
-          python3 scripts/r2_release.py manifest "${manifest_args[@]}"
-
-          key_file="$RUNNER_TEMP/release-signing.pem"
-          sig_raw="$RUNNER_TEMP/manifest.json.sig.raw"
-          trap 'rm -f "$key_file" "$sig_raw"' EXIT
-          umask 077
-          printf '%s\n' "$KINDLING_RELEASE_SIGNING_KEY" > "$key_file"
-
-          openssl pkeyutl -sign -rawin -inkey "$key_file" -in dist/manifest.json -out "$sig_raw"
-          base64 < "$sig_raw" | tr -d '\r\n' > dist/manifest.json.sig
-          printf '\n' >> dist/manifest.json.sig
-          rm -f "$key_file" "$sig_raw"
-
-          python3 scripts/r2_release.py verify-sig \
-            --pubkey release.pub \
-            --manifest dist/manifest.json \
-            --sig dist/manifest.json.sig \
-            --expect-version "$ver"
-
-          for tarball in dist/kindling-"$ver"-*.tar.gz; do
-            name=$(basename "$tarball")
-            python3 scripts/r2_release.py put \
-              --key "${ver}/${name}" \
-              --file "$tarball" \
-              --content-type application/gzip
-          done
-
-          python3 scripts/r2_release.py put \
-            --key "${ver}/manifest.json" \
-            --file dist/manifest.json \
-            --content-type application/json
-          python3 scripts/r2_release.py put \
-            --key "${ver}/manifest.json.sig" \
-            --file dist/manifest.json.sig \
-            --content-type "text/plain; charset=utf-8"
-
-          python3 scripts/r2_release.py put \
-            --key canary/manifest.json.sig \
-            --file dist/manifest.json.sig \
-            --content-type "text/plain; charset=utf-8"
-          python3 scripts/r2_release.py put \
-            --key canary/manifest.json \
-            --file dist/manifest.json \
-            --content-type application/json
-
-  promote:
-    name: Promote R2 release to stable
-    if: github.event_name == 'workflow_dispatch' && inputs.promote != '' && vars.R2_ENDPOINT != ''
+  homebrew:
+    name: Update kindlingai/homebrew-tap
+    needs: [release, publish]
+    if: needs.release.outputs.should_build == 'true' && needs.release.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      group: release-publish
+      group: homebrew-bump
       cancel-in-progress: false
+    env:
+      HAS_APP: ${{ secrets.RELEASE_PLEASE_APP_ID != '' && secrets.RELEASE_PLEASE_APP_PRIVATE_KEY != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - id: tap-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: kindlingai
+          repositories: homebrew-tap
 
-      - name: Verify release manifest and promote to R2 stable
+      - name: Download SHA256SUMS, render Formula/kindling.rb, and push
         env:
-          PROMOTE_VERSION: ${{ inputs.promote }}
-          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
-          R2_BUCKET: ${{ vars.R2_RELEASE_BUCKET || 'kindling-releases' }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          TAP_TOKEN: ${{ steps.tap-token.outputs.token || secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
-          if [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
-            echo "::error::Set R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY secrets to promote."
-            exit 1
-          fi
-          if ! printf '%s' "$PROMOTE_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$'; then
-            echo "::error::Invalid promote version: $PROMOTE_VERSION"
-            exit 1
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::notice::Skipping Homebrew tap update: neither RELEASE_PLEASE_APP nor HOMEBREW_TAP_TOKEN is configured."
+            exit 0
           fi
 
-          work="$RUNNER_TEMP/promote-${PROMOTE_VERSION}"
-          mkdir -p "$work"
+          dist_dir="$RUNNER_TEMP/homebrew-dist"
+          rm -rf "$dist_dir"
+          mkdir -p "$dist_dir"
 
-          python3 scripts/r2_release.py get \
-            --key "${PROMOTE_VERSION}/manifest.json" \
-            --out "$work/manifest.json"
-          python3 scripts/r2_release.py get \
-            --key "${PROMOTE_VERSION}/manifest.json.sig" \
-            --out "$work/manifest.json.sig"
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$dist_dir" \
+            --pattern "SHA256SUMS"
 
-          python3 scripts/r2_release.py verify-sig \
-            --pubkey release.pub \
-            --manifest "$work/manifest.json" \
-            --sig "$work/manifest.json.sig" \
-            --expect-version "$PROMOTE_VERSION"
+          extract_sha() {
+            local file="$1"
+            local digest
+            digest=$(awk -v f="$file" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "$dist_dir/SHA256SUMS")
+            if ! printf '%s' "$digest" | grep -qE '^[0-9a-f]{64}$'; then
+              echo "::error::Missing or invalid SHA-256 digest for $file in SHA256SUMS."
+              exit 1
+            fi
+            printf '%s' "$digest"
+          }
 
-          python3 scripts/r2_release.py put \
-            --key stable/manifest.json.sig \
-            --file "$work/manifest.json.sig" \
-            --content-type "text/plain; charset=utf-8"
-          python3 scripts/r2_release.py put \
-            --key stable/manifest.json \
-            --file "$work/manifest.json" \
-            --content-type application/json
+          sha_darwin_arm64=$(extract_sha "kindling-${VERSION}-darwin-arm64.tar.gz")
+          sha_linux_arm64=$(extract_sha "kindling-${VERSION}-linux-arm64.tar.gz")
+          sha_linux_x64=$(extract_sha "kindling-${VERSION}-linux-x64.tar.gz")
 
-          echo "Promoted kindling ${PROMOTE_VERSION} to stable/."
+          formula="$RUNNER_TEMP/kindling.rb"
+          cat > "$formula" <<EOF
+          # frozen_string_literal: true
+
+          class Kindling < Formula
+            desc "CLI and local inference host daemon for tesserax"
+            homepage "https://kindlingai.dev"
+            version "${VERSION}"
+            license any_of: ["MIT", "Apache-2.0"]
+
+            # Release automation updates version and sha256 digests when a stable v* tag is published.
+            on_macos do
+              on_arm do
+                url "https://github.com/kindlingai/cli/releases/download/v#{version}/kindling-#{version}-darwin-arm64.tar.gz"
+                sha256 "${sha_darwin_arm64}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/kindlingai/cli/releases/download/v#{version}/kindling-#{version}-linux-arm64.tar.gz"
+                sha256 "${sha_linux_arm64}"
+              end
+
+              on_intel do
+                url "https://github.com/kindlingai/cli/releases/download/v#{version}/kindling-#{version}-linux-x64.tar.gz"
+                sha256 "${sha_linux_x64}"
+              end
+            end
+
+            def install
+              bin.install "kindling"
+            end
+
+            service do
+              run [opt_bin/"kindling", "daemon", "run"]
+              keep_alive true
+              log_path var/"log/kindling.log"
+              error_log_path var/"log/kindling.log"
+            end
+
+            test do
+              system bin/"kindling", "--version"
+            end
+          end
+          EOF
+
+          ruby -c "$formula"
+
+          tap_dir="$RUNNER_TEMP/homebrew-tap"
+          rm -rf "$tap_dir"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=${auth_header}" \
+            clone --depth 1 https://github.com/kindlingai/homebrew-tap.git "$tap_dir"
+
+          mkdir -p "$tap_dir/Formula"
+          cp "$formula" "$tap_dir/Formula/kindling.rb"
+
+          cd "$tap_dir"
+          if git diff --quiet Formula/kindling.rb; then
+            echo "Formula/kindling.rb is already up to date for ${VERSION}."
+            exit 0
+          fi
+
+          git config user.name "kindling-release-bot"
+          git config user.email "release-bot@kindlingai.dev"
+          git add Formula/kindling.rb
+          git commit -m "chore(formula): bump kindling to ${VERSION}"
+          git -c "http.https://github.com/.extraheader=${auth_header}" push origin HEAD:main
+
+  r2-publish:
+    name: Trigger signed R2 publish
+    needs: [release, publish]
+    if: needs.release.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HAS_APP: ${{ secrets.RELEASE_PLEASE_APP_ID != '' && secrets.RELEASE_PLEASE_APP_PRIVATE_KEY != '' }}
+    steps:
+      - id: private-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: kindlingai
+          repositories: kindling-private
+
+      - name: Dispatch cli-r2-publish.yml in kindling-private
+        env:
+          GH_TOKEN: ${{ steps.private-token.outputs.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::Skipping automatic R2 publish dispatch: RELEASE_PLEASE_APP is not configured."
+            exit 0
+          fi
+          channel="stable"
+          if [ "$PRERELEASE" = "true" ]; then
+            channel="canary"
+          fi
+          gh workflow run cli-r2-publish.yml \
+            -R kindlingai/kindling-private \
+            -f version="$VERSION" \
+            -f channel="$channel" \
+            -f bundle_tesserax=true

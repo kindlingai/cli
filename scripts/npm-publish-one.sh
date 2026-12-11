@@ -110,14 +110,25 @@ else
   fi
 
   echo "Publishing $pkg@$VERSION (tag=$DIST_TAG, dry_run=$dry_run)..."
-  (cd "$pkg_dir" && npm publish "$@")
+  pub_log=$(mktemp)
+  if ! (cd "$pkg_dir" && npm publish "$@") 2>&1 | tee "$pub_log"; then
+    if grep -qiE 'E409|previously staged version|cannot publish over the previously published versions' "$pub_log"; then
+      echo "$pkg@$VERSION is already staged or published on npm; waiting for availability..."
+      rm -f "$pub_log"
+    else
+      rm -f "$pub_log"
+      exit 1
+    fi
+  else
+    rm -f "$pub_log"
+  fi
 fi
 
 if [ "$dry_run" = "true" ] || [ "$wait_served" != "true" ]; then
   exit 0
 fi
 
-wait_attempts="${WAIT_ATTEMPTS:-12}"
+wait_attempts="${WAIT_ATTEMPTS:-60}"
 wait_interval="${WAIT_INTERVAL_SECS:-5}"
 short="${pkg#*/}"
 tarball_url="$registry/$pkg/-/${short}-${VERSION}.tgz"
