@@ -13,7 +13,7 @@ use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::pause::{ErrorPolicy, PauseConfig, PauseGate, format_hours_window, parse_hours_window};
 use crate::proto::{DonateHours, PersistedDesired};
 use crate::supervisor::terminate_child_with_grace;
-use crate::update::RELEASE_PUBKEY;
+use crate::update::release_keyring;
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -335,7 +335,7 @@ pub async fn resolve_or_ensure_exlr8enc(
                 portal_url,
                 COMPONENT_EXLR8ENC,
                 "stable",
-                RELEASE_PUBKEY,
+                release_keyring(),
             )
             .await
             .context(

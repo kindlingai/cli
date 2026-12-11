@@ -297,6 +297,29 @@ def build_manifest(
         bundled_out_path.write_text(json.dumps(bundled_manifest, indent=2) + "\n", encoding="utf-8")
 
 
+ML_DSA_87_PUBKEY_LEN = 2592
+ML_DSA_87_SIG_PREFIX = "ml-dsa-87:"
+
+
+def _release_sign_cmd() -> list[str]:
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    for profile in ("release", "debug"):
+        candidate = repo_root / "target" / profile / "release-sign"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return [str(candidate)]
+    return [
+        "cargo",
+        "run",
+        "--quiet",
+        "--locked",
+        "--manifest-path",
+        str(repo_root / "Cargo.toml"),
+        "--bin",
+        "release-sign",
+        "--",
+    ]
+
+
 def verify_signature(
     pubkey_path: pathlib.Path,
     manifest_path: pathlib.Path,
@@ -305,10 +328,37 @@ def verify_signature(
     expect_name: str | None = None,
 ) -> None:
     raw_pub = pubkey_path.read_bytes()
-    if len(raw_pub) != 32:
-        raise SystemExit(f"Expected 32-byte raw Ed25519 pubkey at {pubkey_path}, got {len(raw_pub)} bytes")
-
     sig_b64 = sig_path.read_text(encoding="utf-8").strip()
+
+    if sig_b64.startswith(ML_DSA_87_SIG_PREFIX) or (
+        len(raw_pub) > 0 and len(raw_pub) % ML_DSA_87_PUBKEY_LEN == 0
+    ):
+        cmd = [
+            *_release_sign_cmd(),
+            "verify",
+            "--manifest",
+            str(manifest_path),
+            "--sig",
+            str(sig_path),
+            "--mldsa87-pubkey",
+            str(pubkey_path),
+        ]
+        if expect_version is not None:
+            cmd.extend(["--expect-version", expect_version])
+        if expect_name is not None:
+            cmd.extend(["--expect-name", expect_name])
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise SystemExit(
+                f"Manifest ML-DSA-87 signature verification failed: {(res.stderr or res.stdout).strip()}"
+            )
+        return
+
+    if len(raw_pub) != 32:
+        raise SystemExit(
+            f"Expected 32-byte raw Ed25519 or {ML_DSA_87_PUBKEY_LEN}-byte ML-DSA-87 pubkey at {pubkey_path}, got {len(raw_pub)} bytes"
+        )
+
     raw_sig = base64.b64decode(sig_b64, validate=True)
     if len(raw_sig) != 64:
         raise SystemExit(f"Expected 64-byte raw Ed25519 signature, got {len(raw_sig)} bytes")
@@ -360,6 +410,23 @@ def verify_signature(
 
 
 def sign_manifest_file(signing_key_path: pathlib.Path, manifest_path: pathlib.Path, sig_path: pathlib.Path) -> None:
+    key_text = signing_key_path.read_text(encoding="utf-8").strip()
+    if "BEGIN " not in key_text and len(key_text) == 64:
+        subprocess.run(
+            [
+                *_release_sign_cmd(),
+                "sign",
+                "--in",
+                str(manifest_path),
+                "--out",
+                str(sig_path),
+                "--seed-file",
+                str(signing_key_path),
+            ],
+            check=True,
+        )
+        return
+
     with tempfile.TemporaryDirectory() as td:
         sig_raw = pathlib.Path(td) / "manifest.json.sig.raw"
         subprocess.run(
@@ -684,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_manifest.add_argument("--base-url", default=BASE_DOWNLOAD_URL)
 
-    p_verify = sub.add_parser("verify-sig", help="Verify manifest.json.sig against raw 32-byte release.pub")
+    p_verify = sub.add_parser("verify-sig", help="Verify manifest.json.sig against ML-DSA-87 or legacy Ed25519 pubkey")
     p_verify.add_argument("--pubkey", type=pathlib.Path, required=True)
     p_verify.add_argument("--manifest", type=pathlib.Path, required=True)
     p_verify.add_argument("--sig", type=pathlib.Path, required=True)
@@ -699,7 +766,9 @@ def main(argv: list[str] | None = None) -> int:
     p_get.add_argument("--key", required=True)
     p_get.add_argument("--out", type=pathlib.Path, required=True)
 
-    default_pubkey = pathlib.Path(__file__).resolve().parent.parent / "release.pub"
+    repo_root = pathlib.Path(__file__).resolve().parent.parent
+    mldsa_pubkey = repo_root / "release-mldsa87.pub"
+    default_pubkey = mldsa_pubkey if (mldsa_pubkey.is_file() and mldsa_pubkey.stat().st_size > 0) else (repo_root / "release.pub")
     p_comp = sub.add_parser("component", help="Build, sign, verify, and upload a component manifest to R2")
     p_comp.add_argument("--name", required=True, choices=COMPONENT_NAMES)
     p_comp.add_argument("--version", required=True)

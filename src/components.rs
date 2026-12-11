@@ -1,7 +1,7 @@
 use crate::paths::{Paths, write_atomic};
 use crate::update::{
-    RELEASE_PUBKEY, current_platform, validate_asset_url, verify_manifest_signature,
-    verify_sha256_hex,
+    ReleaseKeyring, SignatureAlgorithm, current_platform, release_keyring, validate_asset_url,
+    verify_manifest_signature, verify_sha256_hex,
 };
 use anyhow::{Context, anyhow};
 use flate2::Compression;
@@ -285,7 +285,7 @@ pub async fn resolve_channel_version(
     portal_url: &str,
     name: &str,
     channel: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<String, ComponentError> {
     if !is_allowed_component_name(name) {
         return Err(ComponentError::Invalid(format!(
@@ -328,7 +328,7 @@ pub async fn resolve_channel_version(
         .await
         .map_err(|e| ComponentError::Other(anyhow!(e)))?;
 
-    verify_manifest_signature(&ptr_bytes, &sig_b64, pubkey_bytes)
+    verify_manifest_signature(&ptr_bytes, &sig_b64, keyring)
         .map_err(|e| ComponentError::Invalid(e.to_string()))?;
 
     let ptr: ComponentChannelPointer = serde_json::from_slice(&ptr_bytes).map_err(|e| {
@@ -356,12 +356,12 @@ pub async fn resolve_channel_version_with_fallback(
     portal_url: &str,
     name: &str,
     channel: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<String, ComponentError> {
-    match resolve_channel_version(client, portal_url, name, channel, pubkey_bytes).await {
+    match resolve_channel_version(client, portal_url, name, channel, keyring).await {
         Ok(v) => Ok(v),
         Err(_) if channel == "canary" => {
-            resolve_channel_version(client, portal_url, name, "stable", pubkey_bytes).await
+            resolve_channel_version(client, portal_url, name, "stable", keyring).await
         }
         Err(err) => Err(err),
     }
@@ -375,11 +375,9 @@ pub async fn resolve_component_channel_or_fallback(
     name: &str,
     channel: &str,
     fallback: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> String {
-    match resolve_channel_version_with_fallback(client, portal_url, name, channel, pubkey_bytes)
-        .await
-    {
+    match resolve_channel_version_with_fallback(client, portal_url, name, channel, keyring).await {
         Ok(ver) => ver,
         Err(_) => fallback.to_string(),
     }
@@ -404,7 +402,7 @@ pub async fn ensure(
         version,
         backend,
         platform,
-        RELEASE_PUBKEY,
+        release_keyring(),
     )
     .await
 }
@@ -428,7 +426,7 @@ pub async fn ensure_with_config(
     version: &str,
     backend: &str,
     platform: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<PathBuf, ComponentError> {
     if !is_allowed_component_name(name) {
         return Err(ComponentError::Invalid(format!(
@@ -452,7 +450,7 @@ pub async fn ensure_with_config(
         "canary" => Some("canary"),
         _ => None,
     } {
-        match resolve_channel_version(client, portal_url, name, channel, pubkey_bytes).await {
+        match resolve_channel_version(client, portal_url, name, channel, keyring).await {
             Ok(v) => {
                 resolved_version_owned = v;
                 resolved_version_owned.as_str()
@@ -507,13 +505,8 @@ pub async fn ensure_with_config(
         .await
         .map_err(|e| ComponentError::Other(anyhow!(e)))?;
 
-    let manifest = parse_and_verify_component_manifest(
-        &manifest_bytes,
-        &sig_b64,
-        pubkey_bytes,
-        name,
-        version,
-    )?;
+    let (manifest, _) =
+        parse_and_verify_component_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
 
     let Some((asset_key, asset)) = select_asset(&manifest, platform, backend) else {
         return Err(ComponentError::Unsupported(format!(
@@ -599,11 +592,11 @@ fn all_target_files_exist(version_dir: &Path, asset: &ComponentAsset) -> bool {
 fn parse_and_verify_component_manifest(
     manifest_bytes: &[u8],
     sig_b64: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
     expected_name: &str,
     expected_version: &str,
-) -> Result<ComponentManifest, ComponentError> {
-    verify_manifest_signature(manifest_bytes, sig_b64, pubkey_bytes)
+) -> Result<(ComponentManifest, SignatureAlgorithm), ComponentError> {
+    let alg = verify_manifest_signature(manifest_bytes, sig_b64, keyring)
         .map_err(|e| ComponentError::Invalid(e.to_string()))?;
 
     let manifest: ComponentManifest = serde_json::from_slice(manifest_bytes)
@@ -621,7 +614,7 @@ fn parse_and_verify_component_manifest(
             manifest.version
         )));
     }
-    Ok(manifest)
+    Ok((manifest, alg))
 }
 
 fn validate_asset_filenames(asset: &ComponentAsset) -> Result<(), ComponentError> {
@@ -1019,12 +1012,12 @@ pub fn prune_components(paths: &Paths, keep: usize) -> Result<PruneReport, Compo
     Ok(report)
 }
 
-pub fn verify_components(paths: &Paths, pubkey_bytes: &[u8; 32]) -> Vec<ComponentVerification> {
+pub fn verify_components(paths: &Paths, keyring: &ReleaseKeyring) -> Vec<ComponentVerification> {
     let mut results = Vec::new();
     for &name in ALLOWED_COMPONENTS {
         for version in list_installed_versions(paths, name) {
             let vdir = paths.component_version_dir(name, &version);
-            let res = verify_installed_version(&vdir, name, &version, pubkey_bytes);
+            let res = verify_installed_version(&vdir, name, &version, keyring);
             match res {
                 Ok(msg) => results.push(ComponentVerification {
                     name: name.to_string(),
@@ -1048,7 +1041,7 @@ fn verify_installed_version(
     version_dir: &Path,
     name: &str,
     version: &str,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<String, ComponentError> {
     let manifest_path = version_dir.join(MANIFEST_FILENAME);
     let sig_path = version_dir.join(MANIFEST_SIG_FILENAME);
@@ -1059,13 +1052,8 @@ fn verify_installed_version(
     let sig_b64 = fs::read_to_string(&sig_path)
         .map_err(|e| ComponentError::Invalid(format!("missing {}: {e}", sig_path.display())))?;
 
-    let manifest = parse_and_verify_component_manifest(
-        &manifest_bytes,
-        &sig_b64,
-        pubkey_bytes,
-        name,
-        version,
-    )?;
+    let (manifest, alg) =
+        parse_and_verify_component_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
 
     let installed_meta: Option<InstalledComponentMeta> =
         fs::read_to_string(version_dir.join(INSTALLED_META_FILENAME))
@@ -1097,7 +1085,11 @@ fn verify_installed_version(
             verify_sha256_hex(&data, &asset.sha256)
                 .map_err(|e| ComponentError::Invalid(e.to_string()))?;
             check_executable_mode(&bin_path)?;
-            Ok(format!("verified {} (ed25519 + sha256)", asset.bin))
+            Ok(format!(
+                "verified {} ({} + sha256)",
+                asset.bin,
+                alg.as_str()
+            ))
         }
         AssetFormat::TarGz => {
             let target_files = asset.target_files();
@@ -1123,8 +1115,9 @@ fn verify_installed_version(
                 }
             }
             Ok(format!(
-                "verified {} file(s) (ed25519 + sha256)",
-                target_files.len()
+                "verified {} file(s) ({} + sha256)",
+                target_files.len(),
+                alg.as_str()
             ))
         }
     }
@@ -1155,7 +1148,7 @@ pub async fn export_components_from_portal(
     platform: &str,
     backend: &str,
     out_path: &Path,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<usize, ComponentError> {
     if specs.is_empty() {
         return Err(ComponentError::Invalid(
@@ -1213,13 +1206,8 @@ pub async fn export_components_from_portal(
             .await
             .map_err(|e| ComponentError::Other(anyhow!(e)))?;
 
-        let manifest = parse_and_verify_component_manifest(
-            &manifest_bytes,
-            &sig_b64,
-            pubkey_bytes,
-            name,
-            version,
-        )?;
+        let (manifest, _) =
+            parse_and_verify_component_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
         let Some((asset_key, asset)) = select_asset(&manifest, platform, backend) else {
             return Err(ComponentError::Unsupported(format!(
                 "component `{name}` {version} has no asset for `{platform}-{backend}`, `{platform}`, or `any`"
@@ -1265,7 +1253,7 @@ pub fn export_components_from_cache(
     paths: &Paths,
     names: &[String],
     out_path: &Path,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<usize, ComponentError> {
     let targets: Vec<String> = if names.is_empty() {
         ALLOWED_COMPONENTS
@@ -1306,10 +1294,10 @@ pub fn export_components_from_cache(
                 "component `{name}` {version} is missing manifest.json.sig: {e}"
             ))
         })?;
-        let manifest = parse_and_verify_component_manifest(
+        let (manifest, _) = parse_and_verify_component_manifest(
             &manifest_bytes,
             &sig_b64,
-            pubkey_bytes,
+            keyring,
             name,
             &version,
         )?;
@@ -1434,18 +1422,18 @@ struct BundleComponentParts {
 pub fn import_components(
     bundle_path: &Path,
     paths: &Paths,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<Vec<ImportedComponent>, ComponentError> {
     let bundle_bytes = fs::read(bundle_path)
         .with_context(|| format!("failed to read component bundle {}", bundle_path.display()))
         .map_err(ComponentError::Other)?;
-    import_components_from_bytes(&bundle_bytes, paths, pubkey_bytes)
+    import_components_from_bytes(&bundle_bytes, paths, keyring)
 }
 
 pub fn import_components_from_bytes(
     bundle_bytes: &[u8],
     paths: &Paths,
-    pubkey_bytes: &[u8; 32],
+    keyring: &ReleaseKeyring,
 ) -> Result<Vec<ImportedComponent>, ComponentError> {
     let gz = GzDecoder::new(Cursor::new(bundle_bytes));
     let mut archive = Archive::new(gz);
@@ -1554,13 +1542,8 @@ pub fn import_components_from_bytes(
                 "bundle missing manifest.json.sig for `{name}` {version}"
             ))
         })?;
-        let manifest = parse_and_verify_component_manifest(
-            manifest_bytes,
-            sig_b64,
-            pubkey_bytes,
-            name,
-            version,
-        )?;
+        let (manifest, _) =
+            parse_and_verify_component_manifest(manifest_bytes, sig_b64, keyring, name, version)?;
         if parts.assets.is_empty() {
             return Err(ComponentError::Invalid(format!(
                 "bundle has no asset payload for `{name}` {version}"
@@ -1895,7 +1878,7 @@ mod tests {
         let (root, paths) = temp_paths("realmark-any");
         let (dst_root, dst_paths) = temp_paths("realmark-import");
         let key = SigningKey::from_bytes(&[53u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+        let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
         let payload = b"#!/usr/bin/env python3\nprint('ripal-v19')\n";
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2047,7 +2030,7 @@ mod tests {
         fs::write(old_dir.join("exlr8enc"), b"old").unwrap();
 
         let key = SigningKey::from_bytes(&[11u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+        let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
         let payload = b"#!/bin/sh\necho ok\n";
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2161,7 +2144,7 @@ mod tests {
     async fn ensure_supports_platform_fallback_keying_and_tar_gz_extraction() {
         let (root, paths) = temp_paths("platform-tar");
         let key = SigningKey::from_bytes(&[31u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+        let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
         let mentatd_bytes = b"#!/bin/sh\necho mentatd\n";
         let serve_bytes = b"#!/bin/sh\necho mentatd-serve\n";
@@ -2337,9 +2320,9 @@ mod tests {
         let (src_root, src_paths) = temp_paths("export-src");
         let (dst_root, dst_paths) = temp_paths("import-dst");
         let key = SigningKey::from_bytes(&[41u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+        let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
         let other_key = SigningKey::from_bytes(&[99u8; 32]);
-        let other_pubkey = other_key.verifying_key().to_bytes();
+        let other_pubkey = ReleaseKeyring::from_ed25519(other_key.verifying_key().to_bytes());
         let payload = b"#!/bin/sh\necho tesserax-0.6.12\n";
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2469,7 +2452,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_rejects_bad_sig_name_version_sha_and_missing_asset_leaving_no_file() {
         let key = SigningKey::from_bytes(&[22u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+        let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
         let payload = b"binary-payload";
         let client = Client::builder().no_proxy().build().unwrap();
 
@@ -2701,7 +2684,7 @@ mod tests {
     async fn ensure_resolves_latest_channel_alias_and_falls_back_to_cache_offline() {
         let (root, paths) = temp_paths("latest-channel");
         let key = SigningKey::from_bytes(&[43u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+        let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
         let payload = b"#!/bin/sh\necho exlr8enc-v0.4.2\n";
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2849,6 +2832,113 @@ mod tests {
         );
         bad_srv.abort();
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ensure_and_verify_support_mldsa87_signed_components_and_channel_pointers() {
+        let (root, paths) = temp_paths("mldsa87-comp");
+        let seed = [0x5Au8; 32];
+        let keyring =
+            ReleaseKeyring::from_mldsa87(vec![crate::update::derive_mldsa87_pubkey(&seed)]);
+        let payload = b"#!/bin/sh\necho pq-component\n";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let mut assets = BTreeMap::new();
+        assets.insert(
+            "linux-x64-cuda".to_string(),
+            raw_asset(
+                format!("{base_url}/assets/tesserax-pq"),
+                sha256_hex(payload),
+                "tesserax",
+            ),
+        );
+        let manifest = ComponentManifest {
+            name: COMPONENT_TESSERAX.to_string(),
+            version: "0.7.0".to_string(),
+            assets,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        let manifest_sig = crate::update::sign_manifest_mldsa87(&seed, &manifest_bytes);
+
+        let ptr_bytes = serde_json::to_vec(&ComponentChannelPointer {
+            name: COMPONENT_TESSERAX.to_string(),
+            version: "0.7.0".to_string(),
+        })
+        .unwrap();
+        let ptr_sig = crate::update::sign_manifest_mldsa87(&seed, &ptr_bytes);
+
+        let mut routes = BTreeMap::new();
+        routes.insert("/dl/components/tesserax/stable.json".to_string(), ptr_bytes);
+        routes.insert(
+            "/dl/components/tesserax/stable.json.sig".to_string(),
+            ptr_sig.into_bytes(),
+        );
+        routes.insert(
+            "/dl/components/tesserax/0.7.0/manifest.json".to_string(),
+            manifest_bytes,
+        );
+        routes.insert(
+            "/dl/components/tesserax/0.7.0/manifest.json.sig".to_string(),
+            manifest_sig.into_bytes(),
+        );
+        routes.insert("/assets/tesserax-pq".to_string(), payload.to_vec());
+
+        let routes = std::sync::Arc::new(routes);
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let routes_clone = std::sync::Arc::clone(&routes);
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let routes_inner = std::sync::Arc::clone(&routes_clone);
+                        async move {
+                            let resp = match routes_inner.get(req.uri().path()) {
+                                Some(body) => Response::builder()
+                                    .status(StatusCode::OK)
+                                    .body(Full::new(Bytes::from(body.clone())))
+                                    .unwrap(),
+                                None => Response::builder()
+                                    .status(StatusCode::NOT_FOUND)
+                                    .body(Full::new(Bytes::from_static(b"not found")))
+                                    .unwrap(),
+                            };
+                            Ok::<_, Infallible>(resp)
+                        }
+                    });
+                    let _ = auto::Builder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let bin_path = ensure_with_config(
+            &client,
+            &base_url,
+            &paths,
+            COMPONENT_TESSERAX,
+            "latest",
+            "cuda",
+            "linux-x64",
+            &keyring,
+        )
+        .await
+        .expect("ML-DSA-87 signed component must install");
+        assert_eq!(fs::read(&bin_path).unwrap(), payload);
+
+        let checks = verify_components(&paths, &keyring);
+        assert_eq!(checks.len(), 1);
+        assert!(checks[0].ok, "verify failed: {:?}", checks[0]);
+        assert!(
+            checks[0].message.contains("ml-dsa-87"),
+            "expected ml-dsa-87 in verify message, got: {}",
+            checks[0].message
+        );
+
+        server.abort();
         let _ = fs::remove_dir_all(&root);
     }
 }

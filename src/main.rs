@@ -75,7 +75,7 @@ use kindling::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use kindling::sync::run_control_loop_with_local;
 use kindling::uninstall::{self, HostEnv, OsCommandRunner};
 use kindling::update::{
-    CliUpdateOutcome, RELEASE_PUBKEY, current_platform, resolve_channel, run_cli_update,
+    CliUpdateOutcome, current_platform, release_keyring, resolve_channel, run_cli_update,
     run_update_watcher, semver_gt,
 };
 use kindling::{
@@ -1553,7 +1553,7 @@ async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<P
         COMPONENT_TESSERAX,
         "stable",
         tesserax_version(),
-        RELEASE_PUBKEY,
+        release_keyring(),
     )
     .await;
     eprintln!("kindling: installing tesserax {version} ({platform})...");
@@ -1565,7 +1565,7 @@ async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<P
         &version,
         &backend,
         platform,
-        RELEASE_PUBKEY,
+        release_keyring(),
     )
     .await
     .map_err(|e| {
@@ -3463,17 +3463,21 @@ async fn resolve_component_version(
     default_channel: &str,
 ) -> Result<String> {
     match requested_version {
-        Some("latest") => {
-            resolve_channel_version(client, portal_base, name, default_channel, RELEASE_PUBKEY)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))
-        }
+        Some("latest") => resolve_channel_version(
+            client,
+            portal_base,
+            name,
+            default_channel,
+            release_keyring(),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}")),
         Some("stable") | Some("canary") => resolve_channel_version(
             client,
             portal_base,
             name,
             requested_version.unwrap(),
-            RELEASE_PUBKEY,
+            release_keyring(),
         )
         .await
         .map_err(|e| anyhow::anyhow!("{e}")),
@@ -3484,12 +3488,18 @@ async fn resolve_component_version(
             COMPONENT_TESSERAX,
             default_channel,
             tesserax_version(),
-            RELEASE_PUBKEY,
+            release_keyring(),
         )
         .await),
-        None => resolve_channel_version(client, portal_base, name, default_channel, RELEASE_PUBKEY)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}")),
+        None => resolve_channel_version(
+            client,
+            portal_base,
+            name,
+            default_channel,
+            release_keyring(),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}")),
     }
 }
 
@@ -3575,7 +3585,7 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
                     &version,
                     &resolved_backend,
                     platform,
-                    RELEASE_PUBKEY,
+                    release_keyring(),
                 )
                 .await
                 {
@@ -3631,7 +3641,7 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
                     &portal_base,
                     &name,
                     resolved_channel,
-                    RELEASE_PUBKEY,
+                    release_keyring(),
                 )
                 .await
                 {
@@ -3677,7 +3687,7 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
                     &target_ver,
                     &resolved_backend,
                     platform,
-                    RELEASE_PUBKEY,
+                    release_keyring(),
                 )
                 .await
                 .map_err(|err| anyhow::anyhow!("failed to update {name} to {target_ver}: {err}"))?;
@@ -3719,7 +3729,7 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
         }
         ComponentCommands::Verify { json, state_dir } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
-            let results = verify_components(&paths, RELEASE_PUBKEY);
+            let results = verify_components(&paths, release_keyring());
             let any_failed = results.iter().any(|r| !r.ok);
             if json {
                 println!("{}", serde_json::to_string_pretty(&results)?);
@@ -3784,13 +3794,13 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
                     &resolved_platform,
                     &resolved_backend,
                     &out,
-                    RELEASE_PUBKEY,
+                    release_keyring(),
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
                 println!("Exported {count} component(s) to {}.", out.display());
             } else {
-                let count = export_components_from_cache(&paths, &targets, &out, RELEASE_PUBKEY)
+                let count = export_components_from_cache(&paths, &targets, &out, release_keyring())
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 println!("Exported {count} component(s) to {}.", out.display());
             }
@@ -3798,7 +3808,7 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
         }
         ComponentCommands::Import { archive, state_dir } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
-            let imported = import_components(&archive, &paths, RELEASE_PUBKEY)
+            let imported = import_components(&archive, &paths, release_keyring())
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             for item in &imported {
                 println!(
@@ -3832,7 +3842,7 @@ async fn cmd_update(
         origin,
         channel.as_deref(),
         check,
-        RELEASE_PUBKEY,
+        release_keyring(),
         DAEMON_VERSION,
         platform,
     )
@@ -3894,7 +3904,7 @@ async fn cmd_update(
         &portal_base,
         COMPONENT_TESSERAX,
         resolved_channel,
-        RELEASE_PUBKEY,
+        release_keyring(),
     )
     .await
     {
@@ -3913,7 +3923,7 @@ async fn cmd_update(
                     &target_tesserax,
                     &resolved_backend,
                     platform,
-                    RELEASE_PUBKEY,
+                    release_keyring(),
                 )
                 .await
                 {
@@ -3942,7 +3952,7 @@ async fn resolve_default_component_version(component: &str, fallback: &str) -> S
     let base = portal_url();
     if let Ok(client) = build_http_client(&base)
         && let Ok(ver) =
-            resolve_channel_version(&client, &base, component, "stable", RELEASE_PUBKEY).await
+            resolve_channel_version(&client, &base, component, "stable", release_keyring()).await
     {
         return ver;
     }
