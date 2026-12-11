@@ -1,12 +1,15 @@
 name: npm-publish
 
 on:
+  workflow_run:
+    workflows: ["release"]
+    types: [completed]
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish to npm (e.g. v0.3.0)'
+        description: 'Release tag to publish to npm (e.g. v0.3.2)'
         required: true
         type: string
       dry_run:
@@ -21,11 +24,13 @@ permissions:
 jobs:
   prepare:
     name: Prepare release metadata
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
+      should_publish: ${{ steps.meta.outputs.should_publish }}
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
@@ -34,8 +39,11 @@ jobs:
       - name: Resolve release tag and version
         id: meta
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          WF_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WF_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -43,6 +51,25 @@ jobs:
           if [ "$EVENT_NAME" = "release" ]; then
             tag="$RELEASE_TAG"
             dry_run="false"
+          elif [ "$EVENT_NAME" = "workflow_run" ]; then
+            dry_run="false"
+            tag=""
+            case "$WF_HEAD_BRANCH" in
+              v*)
+                tag="$WF_HEAD_BRANCH"
+                ;;
+              *)
+                # When release.yml ran on push to main via release-please, find the release tag pointing at head_sha.
+                tag=$(gh api "repos/${GITHUB_REPOSITORY}/tags?per_page=15" \
+                  --jq ".[] | select(.commit.sha == \"${WF_HEAD_SHA}\" and (.name | startswith(\"v\"))) | .name" \
+                  | head -n 1 || true)
+                ;;
+            esac
+            if [ -z "$tag" ] || ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "No published GitHub Release for workflow_run (${WF_HEAD_BRANCH} @ ${WF_HEAD_SHA}); skipping npm publish."
+              echo "should_publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           else
             tag="$INPUT_TAG"
             dry_run="${INPUT_DRY_RUN:-false}"
@@ -68,6 +95,7 @@ jobs:
           esac
 
           {
+            echo "should_publish=true"
             echo "tag=$tag"
             echo "version=$ver"
             echo "dist_tag=$dist_tag"
@@ -78,6 +106,7 @@ jobs:
     # One leg per platform package so legs publish in parallel and reruns retry only failed legs.
     name: npm (@kindlingai/cli-${{ matrix.platform }})
     needs: [prepare]
+    if: needs.prepare.outputs.should_publish == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +185,7 @@ jobs:
     # Wrappers publish after all platform packages are live on npm.
     name: npm (${{ matrix.pkg }})
     needs: [prepare, npm-platform]
+    if: needs.prepare.outputs.should_publish == 'true'
     strategy:
       fail-fast: false
       matrix:
