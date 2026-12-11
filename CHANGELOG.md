@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 (2026-12-10)
+
+* Lower unified-memory default and minimum system reserve to 2 GiB.
+* Send `install_origin = "self_managed"` and log non-2xx sync response bodies.
+* Resolve default `model-loader` and `mentat` component versions from signed `stable.json` channel pointers (fallback `0.2.1` / `0.28.0`).
+* Probe `/usr/local/bin/nvidia-smi` and `/run/current-system/sw/bin/nvidia-smi` in addition to `/usr/bin/nvidia-smi` for CUDA idle detection in containers.
+
+## 0.3.0 (2026-12-10)
+
+* Unified `kindling` CLI with standalone serve, recipes, models, mesh, loader, and Campfire commands.
+* Split per-platform npm publishing and signed R2 release pipeline.
+
 ## 0.2.0 (2026-12-10)
 
 * Initial public release of the `kindling` CLI and local inference daemon.
