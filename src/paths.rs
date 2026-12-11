@@ -4,6 +4,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+pub const WEIGHTS_DIR_ENV: &str = "KINDLING_WEIGHTS_DIR";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallMode {
     System,
@@ -87,6 +88,28 @@ impl Paths {
         self.root.join("hf_token")
     }
 
+    pub fn weights_dir_file(&self) -> PathBuf {
+        self.root.join("weights_dir")
+    }
+
+    /// Returns the configured external Tessera recipes/weights cache directory and its source
+    /// (`"env"` for `KINDLING_WEIGHTS_DIR`, `"config"` for `<state>/weights_dir`), if any.
+    pub fn configured_weights_dir(&self) -> Option<(PathBuf, &'static str)> {
+        if let Ok(env_val) = std::env::var(WEIGHTS_DIR_ENV) {
+            let trimmed = env_val.trim();
+            if !trimmed.is_empty() {
+                return Some((PathBuf::from(trimmed), "env"));
+            }
+        }
+        let raw = fs::read_to_string(self.weights_dir_file()).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some((PathBuf::from(trimmed), "config"))
+        }
+    }
+
     pub fn desired_file(&self) -> PathBuf {
         self.root.join("desired.json")
     }
@@ -124,7 +147,9 @@ impl Paths {
     }
 
     pub fn recipes_dir(&self) -> PathBuf {
-        self.root.join("recipes")
+        self.configured_weights_dir()
+            .map(|(p, _)| p)
+            .unwrap_or_else(|| self.root.join("recipes"))
     }
 
     pub fn recipes_hf_dir(&self) -> PathBuf {

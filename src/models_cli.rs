@@ -39,6 +39,66 @@ pub struct HfTokenStatus {
     pub preview: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WeightsDirStatus {
+    pub path: PathBuf,
+    pub hf_dir: PathBuf,
+    pub custom: bool,
+    pub source: String,
+}
+
+/// Reports the active Tessera weights/recipes cache directory and whether it is customized.
+pub fn weights_dir_status(paths: &Paths) -> WeightsDirStatus {
+    let (custom, source) = match paths.configured_weights_dir() {
+        Some((_, src)) => (true, src.to_string()),
+        None => (false, "default".to_string()),
+    };
+    WeightsDirStatus {
+        path: paths.recipes_dir(),
+        hf_dir: paths.recipes_hf_dir(),
+        custom,
+        source,
+    }
+}
+
+/// Persists an existing Tessera recipes/weights cache directory at `<state>/weights_dir` so
+/// Kindling reuses downloaded weights without duplicating them. If `raw_path` points directly
+/// at the inner `hf/` directory (and has no nested `hf/`), normalizes to its parent directory
+/// and returns `normalized = true`.
+pub fn set_weights_dir(paths: &Paths, raw_path: &Path) -> Result<(PathBuf, bool)> {
+    if !raw_path.exists() {
+        bail!("weights directory does not exist: {}", raw_path.display());
+    }
+    if !raw_path.is_dir() {
+        bail!("weights path is not a directory: {}", raw_path.display());
+    }
+    let abs = fs::canonicalize(raw_path)
+        .with_context(|| format!("failed to resolve weights directory {}", raw_path.display()))?;
+    let (resolved, normalized) = if abs.file_name().and_then(|n| n.to_str()) == Some("hf")
+        && !abs.join("hf").is_dir()
+        && let Some(parent) = abs.parent()
+    {
+        (parent.to_path_buf(), true)
+    } else {
+        (abs, false)
+    };
+    paths.ensure_layout()?;
+    let payload = format!("{}\n", resolved.display());
+    write_atomic(&paths.weights_dir_file(), payload.as_bytes(), false)
+        .context("failed to save weights_dir configuration")?;
+    Ok((resolved, normalized))
+}
+
+/// Clears `<state>/weights_dir`, returning to the default `<state>/recipes` cache directory.
+pub fn clear_weights_dir(paths: &Paths) -> Result<bool> {
+    let file = paths.weights_dir_file();
+    if !file.exists() {
+        return Ok(false);
+    }
+    fs::remove_file(&file).with_context(|| format!("failed to remove {}", file.display()))?;
+    Ok(true)
+}
+
 /// Scans `<state>/weights`, `<state>/recipes/hf`, and `<state>/loader/models` and returns
 /// cached model entries with their disk sizes.
 pub fn list_cached_models(paths: &Paths) -> Vec<CachedModel> {
@@ -529,6 +589,41 @@ mod tests {
         assert!(clear_hf_token(&paths).unwrap());
         assert!(!clear_hf_token(&paths).unwrap());
         assert!(!hf_token_status(&paths).configured);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn weights_dir_set_normalizes_hf_subdir_and_reuses_existing_models() {
+        let (dir, paths) = temp_paths("weights-dir");
+        let external = dir.join("existing-tessera");
+        let hf_repo = external.join("hf").join("kindlingai").join("qwen4-test");
+        fs::create_dir_all(&hf_repo).unwrap();
+        fs::write(hf_repo.join("model.safetensors"), vec![7u8; 1024]).unwrap();
+
+        let st0 = weights_dir_status(&paths);
+        assert!(!st0.custom);
+        assert_eq!(st0.source, "default");
+
+        // Pointing at `<external>/hf` normalizes cleanly to `<external>`.
+        let (resolved, normalized) = set_weights_dir(&paths, &external.join("hf")).unwrap();
+        assert!(normalized);
+        assert_eq!(resolved, fs::canonicalize(&external).unwrap());
+
+        let st1 = weights_dir_status(&paths);
+        assert!(st1.custom);
+        assert_eq!(st1.source, "config");
+        assert_eq!(st1.path, resolved);
+        assert_eq!(paths.recipes_hf_dir(), resolved.join("hf"));
+
+        let models = list_cached_models(&paths);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].repo, "kindlingai/qwen4-test");
+        assert_eq!(models[0].bytes, 1024);
+
+        assert!(clear_weights_dir(&paths).unwrap());
+        assert!(!clear_weights_dir(&paths).unwrap());
+        assert!(!weights_dir_status(&paths).custom);
 
         let _ = fs::remove_dir_all(&dir);
     }
