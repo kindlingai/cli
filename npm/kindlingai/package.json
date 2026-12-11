@@ -1,6 +1,6 @@
 {
   "name": "kindlingai",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Kindling CLI and local inference host daemon for tesserax",
   "license": "MIT OR Apache-2.0",
   "homepage": "https://kindlingai.dev",
@@ -32,9 +32,9 @@
     "LICENSE-APACHE"
   ],
   "optionalDependencies": {
-    "@kindlingai/cli-darwin-arm64": "0.3.1",
-    "@kindlingai/cli-linux-x64": "0.3.1",
-    "@kindlingai/cli-linux-arm64": "0.3.1"
+    "@kindlingai/cli-darwin-arm64": "0.3.2",
+    "@kindlingai/cli-linux-x64": "0.3.2",
+    "@kindlingai/cli-linux-arm64": "0.3.2"
   },
   "publishConfig": {
     "access": "public",
