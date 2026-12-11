@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 (2026-12-10)
+
+* Add signed `realmark` component support, `kindling bench`, and latest channel resolution.
+
 ## 0.3.1 (2026-12-10)
 
 * Lower unified-memory default and minimum system reserve to 2 GiB.
