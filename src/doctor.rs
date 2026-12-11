@@ -64,6 +64,8 @@ pub struct DoctorReport {
     pub rdma_devices: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tesserax_bin: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python3_version: Option<String>,
     pub components: Vec<ComponentStatus>,
     pub hf_token_configured: bool,
     pub daemon: DoctorDaemonReport,
@@ -117,6 +119,7 @@ pub async fn collect_doctor_report(
     rdma_devices.dedup();
 
     let components = components_status(paths);
+    let python3_version = probe_python3_version().await;
     let hf_configured = hf_token_status(paths).configured;
     let daemon = probe_daemon_status(paths).await;
 
@@ -178,6 +181,18 @@ pub async fn collect_doctor_report(
             ),
         });
     }
+    if python3_version.is_none() {
+        tips.push(DoctorTip {
+            severity: "info".to_string(),
+            check: "python3".to_string(),
+            message: "Python 3 not found on PATH (needed for `kindling bench` / Realmark)."
+                .to_string(),
+            remediation: Some(
+                "Install Python 3 or pass `--python <path>` when running `kindling bench`."
+                    .to_string(),
+            ),
+        });
+    }
     if !hf_configured {
         tips.push(DoctorTip {
             severity: "info".to_string(),
@@ -218,10 +233,36 @@ pub async fn collect_doctor_report(
         interfaces: net_inv.interfaces,
         rdma_devices,
         tesserax_bin,
+        python3_version,
         components,
         hf_token_configured: hf_configured,
         daemon,
         tips,
+    }
+}
+
+async fn probe_python3_version() -> Option<String> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("python3")
+            .arg("--version")
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !stdout.is_empty() {
+        return Some(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !stderr.is_empty() {
+        Some(stderr)
+    } else {
+        None
     }
 }
 
@@ -374,6 +415,13 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "not installed".to_string())
+    ));
+    lines.push(format!(
+        "Python 3: {}",
+        report
+            .python3_version
+            .as_deref()
+            .unwrap_or("not found (optional; required for kindling bench)")
     ));
 
     let installed_components: Vec<String> = report

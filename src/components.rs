@@ -24,12 +24,14 @@ pub const COMPONENT_TESSERAX: &str = "tesserax";
 pub const COMPONENT_MODEL_LOADER: &str = "model-loader";
 pub const COMPONENT_MENTAT: &str = "mentat";
 pub const COMPONENT_EXLR8ENC: &str = "exlr8enc";
+pub const COMPONENT_REALMARK: &str = "realmark";
 
 pub const ALLOWED_COMPONENTS: &[&str] = &[
     COMPONENT_TESSERAX,
     COMPONENT_MODEL_LOADER,
     COMPONENT_MENTAT,
     COMPONENT_EXLR8ENC,
+    COMPONENT_REALMARK,
 ];
 
 const MANIFEST_FILENAME: &str = "manifest.json";
@@ -178,7 +180,11 @@ impl std::error::Error for ComponentError {}
 pub fn is_allowed_component_name(name: &str) -> bool {
     matches!(
         name,
-        COMPONENT_TESSERAX | COMPONENT_MODEL_LOADER | COMPONENT_MENTAT | COMPONENT_EXLR8ENC
+        COMPONENT_TESSERAX
+            | COMPONENT_MODEL_LOADER
+            | COMPONENT_MENTAT
+            | COMPONENT_EXLR8ENC
+            | COMPONENT_REALMARK
     )
 }
 
@@ -224,6 +230,9 @@ pub fn select_asset<'a>(
         return Some((k.as_str(), v));
     }
     if let Some((k, v)) = manifest.assets.get_key_value(platform) {
+        return Some((k.as_str(), v));
+    }
+    if let Some((k, v)) = manifest.assets.get_key_value("any") {
         return Some((k.as_str(), v));
     }
     None
@@ -401,6 +410,29 @@ pub async fn ensure_with_config(
         )));
     }
 
+    let resolved_version_owned: String;
+    let version = if let Some(channel) = match version {
+        "latest" | "stable" => Some("stable"),
+        "canary" => Some("canary"),
+        _ => None,
+    } {
+        match resolve_channel_version(client, portal_url, name, channel, pubkey_bytes).await {
+            Ok(v) => {
+                resolved_version_owned = v;
+                resolved_version_owned.as_str()
+            }
+            Err(ComponentError::Other(err)) => {
+                if let Some(cached) = latest_installed_component_bin(paths, name) {
+                    return Ok(cached);
+                }
+                return Err(ComponentError::Other(err));
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        version
+    };
+
     let _lock = acquire_component_lock(paths, name).await?;
 
     let version_dir = paths.component_version_dir(name, version);
@@ -449,7 +481,7 @@ pub async fn ensure_with_config(
 
     let Some((asset_key, asset)) = select_asset(&manifest, platform, backend) else {
         return Err(ComponentError::Unsupported(format!(
-            "component `{name}` {version} has no asset for `{platform}-{backend}` or `{platform}`"
+            "component `{name}` {version} has no asset for `{platform}-{backend}`, `{platform}`, or `any`"
         )));
     };
     let asset_key = asset_key.to_string();
@@ -511,6 +543,12 @@ fn find_cached_component_bin(version_dir: &Path, name: &str) -> Option<PathBuf> 
     let default_cached = version_dir.join(name);
     if default_cached.is_file() {
         return Some(default_cached);
+    }
+    if name == COMPONENT_REALMARK {
+        let ripal_cached = version_dir.join("ripal.py");
+        if ripal_cached.is_file() {
+            return Some(ripal_cached);
+        }
     }
     None
 }
@@ -1148,7 +1186,7 @@ pub async fn export_components_from_portal(
         )?;
         let Some((asset_key, asset)) = select_asset(&manifest, platform, backend) else {
             return Err(ComponentError::Unsupported(format!(
-                "component `{name}` {version} has no asset for `{platform}-{backend}` or `{platform}`"
+                "component `{name}` {version} has no asset for `{platform}-{backend}`, `{platform}`, or `any`"
             )));
         };
         validate_asset_filenames(asset)?;
@@ -1744,11 +1782,225 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_includes_all_four_components() {
-        for name in ["tesserax", "model-loader", "mentat", "exlr8enc"] {
+    fn allowlist_includes_all_five_components() {
+        for name in ["tesserax", "model-loader", "mentat", "exlr8enc", "realmark"] {
             assert!(is_allowed_component_name(name));
         }
         assert!(!is_allowed_component_name("unknown-bin"));
+    }
+
+    #[test]
+    fn select_asset_falls_back_from_platform_backend_to_platform_to_any() {
+        let mut assets = BTreeMap::new();
+        assets.insert(
+            "any".to_string(),
+            raw_asset(
+                "https://app.kindlingai.dev/dl/any".to_string(),
+                "0".repeat(64),
+                "ripal.py",
+            ),
+        );
+        let manifest = ComponentManifest {
+            name: "realmark".to_string(),
+            version: "v19".to_string(),
+            assets: assets.clone(),
+        };
+        let (k, a) = select_asset(&manifest, "darwin-arm64", "metal").unwrap();
+        assert_eq!(k, "any");
+        assert_eq!(a.bin, "ripal.py");
+
+        assets.insert(
+            "darwin-arm64".to_string(),
+            raw_asset(
+                "https://app.kindlingai.dev/dl/plat".to_string(),
+                "1".repeat(64),
+                "realmark",
+            ),
+        );
+        let manifest_plat = ComponentManifest {
+            name: "realmark".to_string(),
+            version: "v19".to_string(),
+            assets: assets.clone(),
+        };
+        assert_eq!(
+            select_asset(&manifest_plat, "darwin-arm64", "metal")
+                .unwrap()
+                .0,
+            "darwin-arm64"
+        );
+        assert_eq!(
+            select_asset(&manifest_plat, "linux-x64", "cuda").unwrap().0,
+            "any"
+        );
+
+        assets.insert(
+            "darwin-arm64-metal".to_string(),
+            raw_asset(
+                "https://app.kindlingai.dev/dl/specific".to_string(),
+                "2".repeat(64),
+                "realmark-metal",
+            ),
+        );
+        let manifest_specific = ComponentManifest {
+            name: "realmark".to_string(),
+            version: "v19".to_string(),
+            assets,
+        };
+        assert_eq!(
+            select_asset(&manifest_specific, "darwin-arm64", "metal")
+                .unwrap()
+                .0,
+            "darwin-arm64-metal"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_installs_verifies_and_exports_any_platform_realmark_component() {
+        let (root, paths) = temp_paths("realmark-any");
+        let (dst_root, dst_paths) = temp_paths("realmark-import");
+        let key = SigningKey::from_bytes(&[53u8; 32]);
+        let pubkey = key.verifying_key().to_bytes();
+        let payload = b"#!/usr/bin/env python3\nprint('ripal-v19')\n";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let mut assets = BTreeMap::new();
+        assets.insert(
+            "any".to_string(),
+            raw_asset(
+                format!("{base_url}/dl/components/realmark/v19/any/ripal.py"),
+                sha256_hex(payload),
+                "ripal.py",
+            ),
+        );
+        let manifest = ComponentManifest {
+            name: COMPONENT_REALMARK.to_string(),
+            version: "v19".to_string(),
+            assets,
+        };
+        let mut routes = make_signed_routes(
+            &base_url,
+            &key,
+            &manifest,
+            "/dl/components/realmark/v19/any/ripal.py",
+            payload,
+            false,
+        );
+        let ptr_bytes = serde_json::to_vec(&ComponentChannelPointer {
+            name: COMPONENT_REALMARK.to_string(),
+            version: "v19".to_string(),
+        })
+        .unwrap();
+        let ptr_sig = STANDARD.encode(key.sign(&ptr_bytes).to_bytes());
+        routes.insert("/dl/components/realmark/stable.json".to_string(), ptr_bytes);
+        routes.insert(
+            "/dl/components/realmark/stable.json.sig".to_string(),
+            ptr_sig.into_bytes(),
+        );
+
+        let routes = Arc::new(routes);
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let routes = Arc::clone(&routes);
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let routes = Arc::clone(&routes);
+                        async move {
+                            let path = req.uri().path().to_string();
+                            let resp = match routes.get(&path) {
+                                Some(body) => Response::builder()
+                                    .status(StatusCode::OK)
+                                    .body(Full::new(Bytes::from(body.clone())))
+                                    .unwrap(),
+                                None => Response::builder()
+                                    .status(StatusCode::NOT_FOUND)
+                                    .body(Full::new(Bytes::from_static(b"not found")))
+                                    .unwrap(),
+                            };
+                            Ok::<_, Infallible>(resp)
+                        }
+                    });
+                    let _ = auto::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let bin_path = ensure_with_config(
+            &client,
+            &base_url,
+            &paths,
+            COMPONENT_REALMARK,
+            "latest",
+            "metal",
+            "darwin-arm64",
+            &pubkey,
+        )
+        .await
+        .unwrap();
+
+        let expected_path = paths
+            .component_version_dir(COMPONENT_REALMARK, "v19")
+            .join("ripal.py");
+        assert_eq!(bin_path, expected_path);
+        assert_eq!(fs::read(&bin_path).unwrap(), payload);
+        let mode = fs::metadata(&bin_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        assert_eq!(
+            latest_installed_component_bin(&paths, COMPONENT_REALMARK),
+            Some(expected_path.clone())
+        );
+
+        let checks = verify_components(&paths, &pubkey);
+        assert_eq!(checks.len(), 1);
+        assert!(checks[0].ok, "verify failed: {:?}", checks[0]);
+
+        // Export from cache and import into fresh state dir offline.
+        let bundle = root.join("realmark-bundle.tar.gz");
+        let count = export_components_from_cache(
+            &paths,
+            &[COMPONENT_REALMARK.to_string()],
+            &bundle,
+            &pubkey,
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+
+        let imported = import_components(&bundle, &dst_paths, &pubkey).unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].name, COMPONENT_REALMARK);
+        assert_eq!(imported[0].version, "v19");
+        assert_eq!(imported[0].asset_key, "any");
+        assert_eq!(fs::read(&imported[0].bin_path).unwrap(), payload);
+        assert_eq!(
+            fs::metadata(&imported[0].bin_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+
+        // Online portal export also selects "any" asset across any platform/backend.
+        let portal_bundle = root.join("realmark-portal.tar.gz");
+        let portal_count = export_components_from_portal(
+            &client,
+            &base_url,
+            &[(COMPONENT_REALMARK.to_string(), "v19".to_string())],
+            "linux-x64",
+            "cuda",
+            &portal_bundle,
+            &pubkey,
+        )
+        .await
+        .unwrap();
+        assert_eq!(portal_count, 1);
+
+        server.abort();
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&dst_root);
     }
 
     #[tokio::test]
@@ -2407,5 +2659,160 @@ mod tests {
             srv.abort();
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    #[tokio::test]
+    async fn ensure_resolves_latest_channel_alias_and_falls_back_to_cache_offline() {
+        let (root, paths) = temp_paths("latest-channel");
+        let key = SigningKey::from_bytes(&[43u8; 32]);
+        let pubkey = key.verifying_key().to_bytes();
+        let payload = b"#!/bin/sh\necho exlr8enc-v0.4.2\n";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let mut assets = BTreeMap::new();
+        assets.insert(
+            "linux-x64-cuda".to_string(),
+            raw_asset(
+                format!("{base_url}/assets/exlr8enc-0.4.2"),
+                sha256_hex(payload),
+                "exlr8enc",
+            ),
+        );
+        let manifest = ComponentManifest {
+            name: "exlr8enc".to_string(),
+            version: "0.4.2".to_string(),
+            assets,
+        };
+        let mut routes = make_signed_routes(
+            "",
+            &key,
+            &manifest,
+            "/assets/exlr8enc-0.4.2",
+            payload,
+            false,
+        );
+
+        let ptr_bytes = serde_json::to_vec(&ComponentChannelPointer {
+            name: "exlr8enc".to_string(),
+            version: "0.4.2".to_string(),
+        })
+        .unwrap();
+        let ptr_sig = STANDARD.encode(key.sign(&ptr_bytes).to_bytes());
+        routes.insert("/dl/components/exlr8enc/stable.json".to_string(), ptr_bytes);
+        routes.insert(
+            "/dl/components/exlr8enc/stable.json.sig".to_string(),
+            ptr_sig.into_bytes(),
+        );
+
+        let routes = std::sync::Arc::new(routes);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let routes_clone = std::sync::Arc::clone(&routes);
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let routes_inner = std::sync::Arc::clone(&routes_clone);
+                        async move {
+                            let path = req.uri().path();
+                            let resp = match routes_inner.get(path) {
+                                Some(body) => Response::builder()
+                                    .status(StatusCode::OK)
+                                    .body(Full::new(Bytes::from(body.clone())))
+                                    .unwrap(),
+                                None => Response::builder()
+                                    .status(StatusCode::NOT_FOUND)
+                                    .body(Full::new(Bytes::from_static(b"not found")))
+                                    .unwrap(),
+                            };
+                            Ok::<_, Infallible>(resp)
+                        }
+                    });
+                    let _ = auto::Builder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let bin_path = ensure_with_config(
+            &client,
+            &base_url,
+            &paths,
+            "exlr8enc",
+            "latest",
+            "cuda",
+            "linux-x64",
+            &pubkey,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            bin_path,
+            paths
+                .component_version_dir("exlr8enc", "0.4.2")
+                .join("exlr8enc")
+        );
+        assert_eq!(fs::read(&bin_path).unwrap(), payload);
+        assert_eq!(
+            read_component_current_version(&paths, "exlr8enc").as_deref(),
+            Some("0.4.2")
+        );
+
+        // Stopping the server exercises the offline cached fallback for "latest".
+        server.abort();
+        let cached = ensure_with_config(
+            &client,
+            &base_url,
+            &paths,
+            "exlr8enc",
+            "latest",
+            "cuda",
+            "linux-x64",
+            &pubkey,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cached, bin_path);
+
+        // Tampered channel pointer signature must still fail closed even when cached.
+        let mut bad_routes = BTreeMap::new();
+        bad_routes.insert(
+            "/dl/components/exlr8enc/stable.json".to_string(),
+            serde_json::to_vec(&ComponentChannelPointer {
+                name: "exlr8enc".to_string(),
+                version: "0.4.3".to_string(),
+            })
+            .unwrap(),
+        );
+        bad_routes.insert(
+            "/dl/components/exlr8enc/stable.json.sig".to_string(),
+            STANDARD.encode([0u8; 64]).into_bytes(),
+        );
+        let (bad_url, bad_srv) = spawn_mock_server(bad_routes).await;
+        let err = ensure_with_config(
+            &client,
+            &bad_url,
+            &paths,
+            "exlr8enc",
+            "latest",
+            "cuda",
+            "linux-x64",
+            &pubkey,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, ComponentError::Invalid(_)),
+            "expected Invalid signature error, got {err}"
+        );
+        bad_srv.abort();
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

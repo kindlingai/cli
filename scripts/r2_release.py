@@ -28,7 +28,7 @@ import urllib.request
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 PLATFORM_ORDER = ("linux-x64", "linux-arm64", "darwin-arm64")
 REQUIRED_PLATFORMS = ("linux-x64", "linux-arm64")
-COMPONENT_NAMES = ("tesserax", "model-loader", "mentat", "exlr8enc")
+COMPONENT_NAMES = ("tesserax", "model-loader", "mentat", "exlr8enc", "realmark")
 COMPONENT_BACKENDS = ("cuda", "rocm", "metal", "intel")
 COMPONENT_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 SAFE_BIN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -390,9 +390,9 @@ def _validate_component_key(key: str, platform_only: bool = False) -> None:
                 f"Invalid platform-only component asset key {key!r}; expected one of {', '.join(PLATFORM_ORDER)}"
             )
         return
-    if key not in platform_keys and key not in backend_keys:
+    if key != "any" and key not in platform_keys and key not in backend_keys:
         raise SystemExit(
-            f"Invalid component asset key {key!r}; expected <platform> or <platform>-<backend>"
+            f"Invalid component asset key {key!r}; expected 'any', <platform>, or <platform>-<backend>"
         )
 
 
@@ -472,7 +472,8 @@ def publish_component(
     if not COMPONENT_VERSION_RE.fullmatch(version) or version in (".", "..") or ".." in version:
         raise SystemExit(f"Invalid component version: {version!r}")
 
-    resolved_bin = bin_name or name
+    default_bin = "ripal.py" if name == "realmark" else name
+    resolved_bin = bin_name or default_bin
     if not SAFE_BIN_RE.fullmatch(resolved_bin) or resolved_bin in (".", "..") or ".." in resolved_bin:
         raise SystemExit(f"Invalid component binary name: {resolved_bin!r}")
 

@@ -269,6 +269,33 @@ pub fn host_available_bytes() -> u64 {
     sys.available_memory()
 }
 
+pub fn fallback_native_probe() -> MachineProbe {
+    let backend = detect_backend_native().to_string();
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    let host_total = sys.total_memory();
+    let host_avail = host_available_bytes();
+    let shares_host_memory = backend == "metal";
+    MachineProbe {
+        inventory: MachineInventory {
+            hostname: get_hostname(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            device: format!("{} (tesserax not installed)", backend),
+            backend: backend.clone(),
+            device_arch: String::new(),
+            driver: String::new(),
+            shares_host_memory,
+            device_memory_bytes: if shares_host_memory { host_total } else { 0 },
+            host_memory_bytes: host_total,
+        },
+        device_free_bytes: None,
+        host_available_bytes: host_avail,
+        supported: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
