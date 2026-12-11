@@ -497,8 +497,8 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then
             channel="canary"
           fi
-          gh workflow run cli-r2-publish.yml \
-            -R kindlingai/kindling-private \
-            -f version="$VERSION" \
-            -f channel="$channel" \
-            -f bundle_tesserax=true
+          gh api repos/kindlingai/kindling-private/dispatches \
+            -f event_type=cli-r2-publish \
+            -f "client_payload[version]=$VERSION" \
+            -f "client_payload[channel]=$channel" \
+            -f "client_payload[bundle_tesserax]=true"
