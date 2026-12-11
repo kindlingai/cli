@@ -117,7 +117,7 @@ if [ "$dry_run" = "true" ] || [ "$wait_served" != "true" ]; then
   exit 0
 fi
 
-wait_attempts="${WAIT_ATTEMPTS:-12}"
+wait_attempts="${WAIT_ATTEMPTS:-36}"
 wait_interval="${WAIT_INTERVAL_SECS:-5}"
 short="${pkg#*/}"
 tarball_url="$registry/$pkg/-/${short}-${VERSION}.tgz"
