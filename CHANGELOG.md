@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.4](https://github.com/kindlingai/cli/compare/v0.3.3...v0.3.4) (2026-12-11)
+
+
+### Features
+
+* **signing:** add FIPS 204 ML-DSA-87 verification and key rotation ([#25](https://github.com/kindlingai/cli/issues/25)) ([a1bb856](https://github.com/kindlingai/cli/commit/a1bb856e9546423611be26f892646ad40f409120))
+
+
+### Bug Fixes
+
+* **cli:** measure SSE first token for throughput/TTFT, add weights-dir reuse, and gate doctor memlock on RDMA ([#23](https://github.com/kindlingai/cli/issues/23)) ([8b3b6e3](https://github.com/kindlingai/cli/commit/8b3b6e351a1490f88b891fb784687e156301e939))
+
 ## [0.3.3](https://github.com/kindlingai/cli/compare/v0.3.2...v0.3.3) (2026-12-11)
 
 
