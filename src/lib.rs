@@ -43,6 +43,35 @@ pub fn tesserax_version() -> &'static str {
     include_str!("../TESSERAX_VERSION").trim()
 }
 
+/// Resolves the installed `tesserax` component version from `<state>/components/tesserax/current`
+/// (or a resolved component version directory under `<state>/components/tesserax/<ver>/`),
+/// falling back to the compiled-in `TESSERAX_VERSION`.
+pub fn resolve_installed_tesserax_version(
+    paths: &paths::Paths,
+    tesserax_bin: Option<&Path>,
+) -> String {
+    if let Some(ver) =
+        components::read_component_current_version(paths, components::COMPONENT_TESSERAX)
+    {
+        return ver;
+    }
+    if let Some(bin) = tesserax_bin
+        && let Some(parent) = bin.parent()
+        && parent.parent()
+            == Some(
+                paths
+                    .component_dir(components::COMPONENT_TESSERAX)
+                    .as_path(),
+            )
+        && let Some(ver) = parent.file_name().and_then(|n| n.to_str())
+        && ver != "current"
+        && components::is_valid_component_version(ver)
+    {
+        return ver.to_string();
+    }
+    tesserax_version().to_string()
+}
+
 pub fn portal_url() -> String {
     #[cfg(debug_assertions)]
     if let Ok(val) = std::env::var("KINDLING_PORTAL_URL")
@@ -265,6 +294,49 @@ mod tests {
                 Some(&path_env),
             ),
             Some(PathBuf::from("/custom/flag/tesserax"))
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_installed_tesserax_version_prefers_component_current_over_compiled() {
+        let base = temp_dir("tesserax-ver");
+        let state = base.join("state");
+        let paths = Paths::with_root(state, InstallMode::User);
+        paths.ensure_layout().unwrap();
+
+        // With nothing installed, falls back to compiled-in TESSERAX_VERSION.
+        assert_eq!(
+            resolve_installed_tesserax_version(&paths, None),
+            tesserax_version()
+        );
+
+        // Version directory without current symlink can be inferred from resolved binary path.
+        let v_bin = paths
+            .component_version_dir("tesserax", "0.7.0")
+            .join("tesserax");
+        write_exec(&v_bin);
+        assert_eq!(
+            resolve_installed_tesserax_version(&paths, Some(&v_bin)),
+            "0.7.0"
+        );
+        // External binary path without current symlink falls back to compiled-in version.
+        assert_eq!(
+            resolve_installed_tesserax_version(&paths, Some(Path::new("/usr/local/bin/tesserax"))),
+            tesserax_version()
+        );
+
+        // Once components/tesserax/current points to 0.7.1, it wins over compiled-in TESSERAX_VERSION.
+        let v2_bin = paths
+            .component_version_dir("tesserax", "0.7.1")
+            .join("tesserax");
+        write_exec(&v2_bin);
+        repoint_component_current(&paths, "tesserax", "0.7.1").unwrap();
+        assert_eq!(resolve_installed_tesserax_version(&paths, None), "0.7.1");
+        assert_eq!(
+            resolve_installed_tesserax_version(&paths, Some(&v_bin)),
+            "0.7.1"
         );
 
         let _ = fs::remove_dir_all(&base);

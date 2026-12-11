@@ -1,6 +1,7 @@
 use crate::components::{
     self, COMPONENT_REALMARK, COMPONENT_TESSERAX, build_http_client, ensure_with_config,
     latest_installed_component_bin, read_component_current_version,
+    resolve_component_channel_or_fallback,
 };
 use crate::guard::append_knob_flags;
 use crate::machine::{
@@ -12,7 +13,10 @@ use crate::recipe::validate_knobs;
 use crate::recipes_cli::resolve_recipe_target;
 use crate::supervisor::terminate_child;
 use crate::update::{RELEASE_PUBKEY, current_platform};
-use crate::{DAEMON_VERSION, portal_url, resolve_tesserax_bin_with_override, tesserax_version};
+use crate::{
+    DAEMON_VERSION, portal_url, resolve_installed_tesserax_version,
+    resolve_tesserax_bin_with_override, tesserax_version,
+};
 use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
 use clap::{ArgAction, Args};
@@ -429,14 +433,22 @@ async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Re
     let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
     let platform = current_platform()?;
     let backend = resolve_bench_backend();
-    let version = tesserax_version();
+    let version = resolve_component_channel_or_fallback(
+        &client,
+        &portal_base,
+        COMPONENT_TESSERAX,
+        "stable",
+        tesserax_version(),
+        RELEASE_PUBKEY,
+    )
+    .await;
     eprintln!("kindling: installing tesserax {version} ({platform})...");
     ensure_with_config(
         &client,
         &portal_base,
         paths,
         COMPONENT_TESSERAX,
-        version,
+        &version,
         &backend,
         platform,
         RELEASE_PUBKEY,
@@ -881,10 +893,10 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
             .await?;
             let recipe_sha = sha256_hex(resolved.recipe_toml.as_bytes());
             let tesserax_bin = ensure_tesserax_for_bench(&paths, args.tesserax.as_deref()).await?;
-            tesserax_ver_str = Some(
-                read_component_current_version(&paths, COMPONENT_TESSERAX)
-                    .unwrap_or_else(|| tesserax_version().to_string()),
-            );
+            tesserax_ver_str = Some(resolve_installed_tesserax_version(
+                &paths,
+                Some(&tesserax_bin),
+            ));
 
             let probed =
                 tokio::time::timeout(Duration::from_secs(5), probe_machine(&tesserax_bin, &paths))

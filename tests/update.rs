@@ -3,6 +3,15 @@ use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use http_body_util::Full;
+use hyper::body::Bytes;
+use hyper::service::service_fn;
+use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use kindling::components::{
+    COMPONENT_TESSERAX, ComponentAsset, ComponentChannelPointer, ComponentManifest,
+    read_component_current_version, resolve_component_channel_or_fallback,
+};
 use kindling::install_origin::{HOMEBREW_UPGRADE_CMD, InstallOrigin, NPM_UPGRADE_CMD};
 use kindling::metrics::MetricsStore;
 use kindling::paths::{InstallMode, Paths};
@@ -11,8 +20,10 @@ use kindling::proxy::IdleTracker;
 use kindling::supervisor::Supervisor;
 use kindling::update::{
     CliUpdateOutcome, RELEASE_PUBKEY, ReleaseAsset, ReleaseManifest, apply_verified_update,
-    resolve_channel, run_cli_update, run_update_watcher_with_origin, semver_gt, wait_until_idle,
+    resolve_channel, run_cli_update, run_update_watcher_full, run_update_watcher_with_origin,
+    semver_gt, wait_until_idle,
 };
+use kindling::{resolve_installed_tesserax_version, tesserax_version};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -491,6 +502,7 @@ async fn update_watcher_skips_binary_replace_for_homebrew_and_npm() {
         version: "0.3.0".to_string(),
         now: true,
         channel: Some("stable".to_string()),
+        tesserax_version: None,
     }));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -533,6 +545,7 @@ async fn update_idle_wait_tracks_in_flight_and_wakes_on_now_override() {
         version: "0.2.0".to_string(),
         now: false,
         channel: Some("stable".to_string()),
+        tesserax_version: None,
     }));
     let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
@@ -573,6 +586,7 @@ async fn update_idle_wait_tracks_in_flight_and_wakes_on_now_override() {
             version: "0.2.0".to_string(),
             now: true,
             channel: Some("stable".to_string()),
+            tesserax_version: None,
         }));
     });
     let t0 = Instant::now();
@@ -588,4 +602,410 @@ async fn update_idle_wait_tracks_in_flight_and_wakes_on_now_override() {
     assert!(!ready2, "directive change should interrupt long idle wait");
     assert!(t0.elapsed() < Duration::from_secs(1));
     assert!(update_rx2.borrow().as_ref().is_some_and(|u| u.now));
+}
+
+fn sign_bytes(key: &SigningKey, payload: &[u8]) -> String {
+    let sig = key.sign(payload);
+    format!("{}\n", STANDARD.encode(sig.to_bytes()))
+}
+
+async fn spawn_mock_http(
+    routes: BTreeMap<String, Vec<u8>>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Arc::new(routes);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let io = TokioIo::new(stream);
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        io,
+                        service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let routes = Arc::clone(&routes);
+                            async move {
+                                let path = req.uri().path().to_string();
+                                let resp = match routes.get(&path) {
+                                    Some(body) => Response::builder()
+                                        .status(StatusCode::OK)
+                                        .body(Full::new(Bytes::from(body.clone())))
+                                        .unwrap(),
+                                    None => Response::builder()
+                                        .status(StatusCode::NOT_FOUND)
+                                        .body(Full::new(Bytes::from_static(b"not found")))
+                                        .unwrap(),
+                                };
+                                Ok::<_, std::convert::Infallible>(resp)
+                            }
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+fn build_tesserax_routes(
+    base_url: &str,
+    key: &SigningKey,
+    version: &str,
+    platform: &str,
+    backend: &str,
+    binary_bytes: &[u8],
+) -> BTreeMap<String, Vec<u8>> {
+    let asset_path = format!("/dl/components/tesserax/{version}/tesserax-{platform}-{backend}");
+    let mut assets = BTreeMap::new();
+    assets.insert(
+        format!("{platform}-{backend}"),
+        ComponentAsset {
+            url: format!("{base_url}{asset_path}"),
+            sha256: sha256_hex(binary_bytes),
+            bin: "tesserax".to_string(),
+            format: Some("raw".to_string()),
+            files: None,
+            file_sha256s: None,
+        },
+    );
+    let manifest = ComponentManifest {
+        name: COMPONENT_TESSERAX.to_string(),
+        version: version.to_string(),
+        assets,
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let manifest_sig = sign_bytes(key, &manifest_bytes);
+
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        format!("/dl/components/tesserax/{version}/manifest.json"),
+        manifest_bytes,
+    );
+    routes.insert(
+        format!("/dl/components/tesserax/{version}/manifest.json.sig"),
+        manifest_sig.into_bytes(),
+    );
+    routes.insert(asset_path, binary_bytes.to_vec());
+    routes
+}
+
+#[tokio::test]
+async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
+    let key = SigningKey::from_bytes(&[91u8; 32]);
+    let pubkey = key.verifying_key().to_bytes();
+    let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
+
+    // Spin up a server whose routes reference its own bound address.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let routes = Arc::new(build_tesserax_routes(
+        &base_url,
+        &key,
+        "0.7.0",
+        "darwin-arm64",
+        "metal",
+        fake_bin,
+    ));
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let io = TokioIo::new(stream);
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        io,
+                        service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let routes = Arc::clone(&routes);
+                            async move {
+                                let path = req.uri().path().to_string();
+                                let resp = match routes.get(&path) {
+                                    Some(body) => Response::builder()
+                                        .status(StatusCode::OK)
+                                        .body(Full::new(Bytes::from(body.clone())))
+                                        .unwrap(),
+                                    None => Response::builder()
+                                        .status(StatusCode::NOT_FOUND)
+                                        .body(Full::new(Bytes::from_static(b"not found")))
+                                        .unwrap(),
+                                };
+                                Ok::<_, std::convert::Infallible>(resp)
+                            }
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    for (label, origin) in [
+        ("tesserax-brew", InstallOrigin::Homebrew),
+        ("tesserax-npm", InstallOrigin::Npm),
+    ] {
+        let (root, paths) = setup_state_with_versions(label, &["0.2.0"], "0.2.0");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let metrics = MetricsStore::new();
+        let supervisor = Supervisor::new(
+            paths.clone(),
+            paths.tesserax_bin(),
+            "0.6.11".to_string(),
+            true,
+            0,
+            false,
+            metrics,
+        );
+        let idle = IdleTracker::new();
+        let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
+            version: "0.3.0".to_string(),
+            now: true,
+            channel: Some("stable".to_string()),
+            tesserax_version: Some("0.7.0".to_string()),
+        }));
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let watcher = tokio::spawn(run_update_watcher_full(
+            client,
+            base_url.clone(),
+            paths.clone(),
+            origin,
+            "metal".to_string(),
+            "0.6.11".to_string(),
+            Some("darwin-arm64".to_string()),
+            Arc::clone(&supervisor),
+            idle,
+            pubkey,
+            "0.2.0".to_string(),
+            Duration::from_millis(10),
+            Duration::from_millis(5),
+            update_rx,
+            shutdown_tx,
+            shutdown_rx.clone(),
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !*shutdown_rx.borrow() {
+                shutdown_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("tesserax component update should trigger clean restart");
+        watcher.await.unwrap();
+
+        // Daemon binary symlink untouched for Homebrew/npm, while tesserax component updated to 0.7.0.
+        assert_eq!(
+            fs::read_link(paths.current_dir()).unwrap(),
+            PathBuf::from("versions/0.2.0")
+        );
+        assert_eq!(
+            read_component_current_version(&paths, COMPONENT_TESSERAX).as_deref(),
+            Some("0.7.0")
+        );
+        assert_eq!(resolve_installed_tesserax_version(&paths, None), "0.7.0");
+        assert_eq!(
+            fs::read(
+                paths
+                    .component_current_link(COMPONENT_TESSERAX)
+                    .join("tesserax")
+            )
+            .unwrap(),
+            fake_bin
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn update_watcher_updates_tesserax_when_daemon_up_to_date_and_waits_for_idle() {
+    let key = SigningKey::from_bytes(&[92u8; 32]);
+    let pubkey = key.verifying_key().to_bytes();
+    let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let routes = Arc::new(build_tesserax_routes(
+        &base_url,
+        &key,
+        "0.7.0",
+        "linux-x64",
+        "cuda",
+        fake_bin,
+    ));
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let io = TokioIo::new(stream);
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        io,
+                        service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let routes = Arc::clone(&routes);
+                            async move {
+                                let path = req.uri().path().to_string();
+                                let resp = match routes.get(&path) {
+                                    Some(body) => Response::builder()
+                                        .status(StatusCode::OK)
+                                        .body(Full::new(Bytes::from(body.clone())))
+                                        .unwrap(),
+                                    None => Response::builder()
+                                        .status(StatusCode::NOT_FOUND)
+                                        .body(Full::new(Bytes::from_static(b"not found")))
+                                        .unwrap(),
+                                };
+                                Ok::<_, std::convert::Infallible>(resp)
+                            }
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+
+    let (root, paths) = setup_state_with_versions("tesserax-self", &["0.2.0"], "0.2.0");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let metrics = MetricsStore::new();
+    let supervisor = Supervisor::new(
+        paths.clone(),
+        paths.tesserax_bin(),
+        "0.6.11".to_string(),
+        true,
+        0,
+        false,
+        metrics,
+    );
+    let idle = IdleTracker::new();
+    let busy_guard = idle.begin();
+
+    let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
+        version: "0.2.0".to_string(),
+        now: false,
+        channel: Some("stable".to_string()),
+        tesserax_version: Some("0.7.0".to_string()),
+    }));
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+    let watcher = tokio::spawn(run_update_watcher_full(
+        client,
+        base_url.clone(),
+        paths.clone(),
+        InstallOrigin::SelfManaged,
+        "cuda".to_string(),
+        "0.6.11".to_string(),
+        Some("linux-x64".to_string()),
+        Arc::clone(&supervisor),
+        idle,
+        pubkey,
+        "0.2.0".to_string(),
+        Duration::from_millis(60),
+        Duration::from_millis(15),
+        update_rx,
+        shutdown_tx,
+        shutdown_rx.clone(),
+    ));
+
+    // Wait briefly: tesserax downloads while active request is in flight, but restart waits until idle.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !*shutdown_rx.borrow(),
+        "must not restart while request is in flight"
+    );
+
+    drop(busy_guard);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !*shutdown_rx.borrow() {
+            shutdown_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("should restart once idle window elapses");
+    watcher.await.unwrap();
+
+    assert_eq!(
+        read_component_current_version(&paths, COMPONENT_TESSERAX).as_deref(),
+        Some("0.7.0")
+    );
+    let _ = fs::remove_dir_all(&root);
+    server.abort();
+}
+
+#[tokio::test]
+async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
+    let key = SigningKey::from_bytes(&[93u8; 32]);
+    let pubkey = key.verifying_key().to_bytes();
+
+    let stable_ptr = serde_json::to_vec(&ComponentChannelPointer {
+        name: COMPONENT_TESSERAX.to_string(),
+        version: "0.7.0".to_string(),
+    })
+    .unwrap();
+    let stable_sig = sign_bytes(&key, &stable_ptr);
+
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        "/dl/components/tesserax/stable.json".to_string(),
+        stable_ptr,
+    );
+    routes.insert(
+        "/dl/components/tesserax/stable.json.sig".to_string(),
+        stable_sig.into_bytes(),
+    );
+
+    let (base_url, server) = spawn_mock_http(routes).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    // Online stable channel resolves to 0.7.0.
+    let resolved = resolve_component_channel_or_fallback(
+        &client,
+        &base_url,
+        COMPONENT_TESSERAX,
+        "stable",
+        tesserax_version(),
+        &pubkey,
+    )
+    .await;
+    assert_eq!(resolved, "0.7.0");
+
+    // Absent canary channel falls back to stable.json (0.7.0).
+    let canary_fallback = resolve_component_channel_or_fallback(
+        &client,
+        &base_url,
+        COMPONENT_TESSERAX,
+        "canary",
+        tesserax_version(),
+        &pubkey,
+    )
+    .await;
+    assert_eq!(canary_fallback, "0.7.0");
+
+    // Unreachable/offline server falls back to compiled-in tesserax_version().
+    let offline = resolve_component_channel_or_fallback(
+        &client,
+        "http://127.0.0.1:9",
+        COMPONENT_TESSERAX,
+        "stable",
+        tesserax_version(),
+        &pubkey,
+    )
+    .await;
+    assert_eq!(offline, tesserax_version());
+
+    server.abort();
 }
