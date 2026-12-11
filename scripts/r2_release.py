@@ -463,9 +463,12 @@ def publish_component(
     platform_only: bool = False,
     files: list[str] | None = None,
     preserve_archive: bool = False,
+    channel: str | None = None,
 ) -> None:
     if name not in COMPONENT_NAMES:
         raise SystemExit(f"Unsupported component name: {name!r} (expected one of {', '.join(COMPONENT_NAMES)})")
+    if channel is not None and channel not in ("none", "stable", "canary"):
+        raise SystemExit(f"Unsupported component channel: {channel!r} (expected none, stable, or canary)")
     if not COMPONENT_VERSION_RE.fullmatch(version) or version in (".", "..") or ".." in version:
         raise SystemExit(f"Invalid component version: {version!r}")
 
@@ -603,8 +606,27 @@ def publish_component(
                 expect_name=name,
             )
 
+        ptr_path: pathlib.Path | None = None
+        ptr_sig_path: pathlib.Path | None = None
+        if channel in ("stable", "canary"):
+            ptr = {"name": name, "version": version}
+            ptr_path = td_path / f"{channel}.json"
+            ptr_sig_path = td_path / f"{channel}.json.sig"
+            ptr_path.write_text(json.dumps(ptr, indent=2) + "\n", encoding="utf-8")
+            if signing_key_file is not None:
+                sign_manifest_file(signing_key_file, ptr_path, ptr_sig_path)
+                verify_signature(
+                    public_key_file,
+                    ptr_path,
+                    ptr_sig_path,
+                    expect_version=version,
+                    expect_name=name,
+                )
+
         if dry_run:
             print(manifest_path.read_text(encoding="utf-8"), end="")
+            if ptr_path is not None:
+                print(ptr_path.read_text(encoding="utf-8"), end="")
             return
 
         client = client_from_env()
@@ -617,6 +639,10 @@ def publish_component(
         client.put_file(f"{prefix}/manifest.json.sig", sig_path, "text/plain; charset=utf-8")
         client.put_file(f"{prefix}/manifest.json", manifest_path, "application/json")
         print(f"Published {prefix}/manifest.json ({len(manifest_assets)} assets)")
+        if ptr_path is not None and ptr_sig_path is not None and channel in ("stable", "canary"):
+            client.put_file(f"components/{name}/{channel}.json.sig", ptr_sig_path, "text/plain; charset=utf-8")
+            client.put_file(f"components/{name}/{channel}.json", ptr_path, "application/json")
+            print(f"Published components/{name}/{channel}.json -> {version}")
         print(manifest_path.read_text(encoding="utf-8"), end="")
 
 
@@ -698,6 +724,12 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("--base-url", default=BASE_DOWNLOAD_URL)
     p_comp.add_argument("--signing-key-file", type=pathlib.Path, default=None)
     p_comp.add_argument("--public-key-file", type=pathlib.Path, default=default_pubkey)
+    p_comp.add_argument(
+        "--channel",
+        choices=("none", "stable", "canary"),
+        default="none",
+        help="Also sign and publish components/<name>/<channel>.json{,.sig} channel pointer",
+    )
     p_comp.add_argument("--dry-run", action="store_true")
 
     args = parser.parse_args(argv)
@@ -734,6 +766,7 @@ def main(argv: list[str] | None = None) -> int:
             platform_only=args.platform_only,
             files=args.files,
             preserve_archive=args.preserve_archive,
+            channel=args.channel,
         )
     return 0
 

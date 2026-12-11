@@ -158,9 +158,24 @@ fn is_self_or_descendant_pid(pid: u32) -> bool {
     is_self_or_descendant_with_lookup(pid, std::process::id(), parent_pid_of)
 }
 
+const NVIDIA_SMI_CANDIDATES: &[&str] = &[
+    "/usr/bin/nvidia-smi",
+    "/usr/local/bin/nvidia-smi",
+    "/run/current-system/sw/bin/nvidia-smi",
+];
+
+fn find_nvidia_smi_in<'a>(candidates: &[&'a str]) -> Option<&'a str> {
+    candidates.iter().copied().find(|p| Path::new(p).is_file())
+}
+
+fn find_nvidia_smi() -> &'static str {
+    find_nvidia_smi_in(NVIDIA_SMI_CANDIDATES).unwrap_or("nvidia-smi")
+}
+
 async fn probe_cuda() -> Option<u8> {
+    let smi = find_nvidia_smi();
     let stdout = run_probe_command(
-        "/usr/bin/nvidia-smi",
+        smi,
         &[
             "--query-gpu=utilization.gpu",
             "--format=csv,noheader,nounits",
@@ -173,11 +188,9 @@ async fn probe_cuda() -> Option<u8> {
         NvidiaUtilParse::NotAvailable => {
             // GB10 contingency: fall back to active compute apps. Any PID not equal to or
             // descending from this daemon means another GPU workload is active (100% busy).
-            let apps_out = run_probe_command(
-                "/usr/bin/nvidia-smi",
-                &["--query-compute-apps=pid", "--format=csv,noheader"],
-            )
-            .await?;
+            let apps_out =
+                run_probe_command(smi, &["--query-compute-apps=pid", "--format=csv,noheader"])
+                    .await?;
             let pids = parse_nvidia_compute_app_pids(&apps_out)?;
             if pids.into_iter().any(|pid| !is_self_or_descendant_pid(pid)) {
                 Some(100)
@@ -380,6 +393,26 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn nvidia_smi_finds_first_existing_candidate() {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("kindling-smi-test-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing-smi");
+        let local_bin = dir.join("nvidia-smi");
+        fs::write(&local_bin, b"#!/bin/sh\n").unwrap();
+        let missing_s = missing.to_string_lossy().into_owned();
+        let local_s = local_bin.to_string_lossy().into_owned();
+        assert_eq!(
+            find_nvidia_smi_in(&[missing_s.as_str(), local_s.as_str()]),
+            Some(local_s.as_str())
+        );
+        assert_eq!(find_nvidia_smi_in(&[missing_s.as_str()]), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn nvidia_smi_parses_max_and_na_fallback() {
