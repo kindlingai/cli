@@ -485,7 +485,7 @@ jobs:
       - name: Dispatch cli-r2-publish.yml in kindling-private
         env:
           GH_TOKEN: ${{ steps.private-token.outputs.token }}
-          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
           PRERELEASE: ${{ needs.release.outputs.prerelease }}
         run: |
           set -euo pipefail
@@ -499,6 +499,6 @@ jobs:
           fi
           gh workflow run cli-r2-publish.yml \
             -R kindlingai/kindling-private \
-            -f tag="$TAG" \
+            -f version="$VERSION" \
             -f channel="$channel" \
             -f bundle_tesserax=true
