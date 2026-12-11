@@ -349,6 +349,42 @@ pub async fn resolve_channel_version(
     Ok(ptr.version)
 }
 
+/// Resolves the latest signed version for component `name` on `channel`, falling back
+/// to `"stable"` if `channel == "canary"` is unavailable.
+pub async fn resolve_channel_version_with_fallback(
+    client: &Client,
+    portal_url: &str,
+    name: &str,
+    channel: &str,
+    pubkey_bytes: &[u8; 32],
+) -> Result<String, ComponentError> {
+    match resolve_channel_version(client, portal_url, name, channel, pubkey_bytes).await {
+        Ok(v) => Ok(v),
+        Err(_) if channel == "canary" => {
+            resolve_channel_version(client, portal_url, name, "stable", pubkey_bytes).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Resolves the latest signed component version on `channel` (falling back to `"stable"`
+/// when `channel == "canary"` is absent), returning `fallback` if offline or unreachable.
+pub async fn resolve_component_channel_or_fallback(
+    client: &Client,
+    portal_url: &str,
+    name: &str,
+    channel: &str,
+    fallback: &str,
+    pubkey_bytes: &[u8; 32],
+) -> String {
+    match resolve_channel_version_with_fallback(client, portal_url, name, channel, pubkey_bytes)
+        .await
+    {
+        Ok(ver) => ver,
+        Err(_) => fallback.to_string(),
+    }
+}
+
 /// Ensures signed component `name` at `version` for `backend` is present under
 /// `<state>/components/<name>/<version>/<bin>` (mode 0755) and returns its path.
 pub async fn ensure(

@@ -14,8 +14,9 @@ use kindling::campfire_cli::{
 use kindling::components::{
     self, ALLOWED_COMPONENTS, COMPONENT_MENTAT, COMPONENT_MODEL_LOADER, COMPONENT_TESSERAX,
     build_http_client, components_status, ensure_with_config, export_components_from_cache,
-    export_components_from_portal, import_components, prune_components, resolve_channel_version,
-    verify_components,
+    export_components_from_portal, import_components, prune_components,
+    read_component_current_version, resolve_channel_version, resolve_channel_version_with_fallback,
+    resolve_component_channel_or_fallback, verify_components,
 };
 use kindling::control::{
     AddInstanceRequest, ControlContext, ControlInstanceView, ControlStatusResponse,
@@ -73,9 +74,13 @@ use kindling::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use kindling::sync::run_control_loop_with_local;
 use kindling::uninstall::{self, HostEnv, OsCommandRunner};
 use kindling::update::{
-    CliUpdateOutcome, RELEASE_PUBKEY, current_platform, run_cli_update, run_update_watcher,
+    CliUpdateOutcome, RELEASE_PUBKEY, current_platform, resolve_channel, run_cli_update,
+    run_update_watcher, semver_gt,
 };
-use kindling::{DAEMON_VERSION, portal_url, resolve_tesserax_bin_with_override, tesserax_version};
+use kindling::{
+    DAEMON_VERSION, portal_url, resolve_installed_tesserax_version,
+    resolve_tesserax_bin_with_override, tesserax_version,
+};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::fs;
@@ -989,6 +994,23 @@ enum ComponentCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
+    /// Update installed signed components to the latest version on a channel.
+    Update {
+        /// Component names to update (defaults to installed components, or `tesserax`).
+        targets: Vec<String>,
+        /// Target compute backend (auto-detected if omitted).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Release channel to query (stable or canary).
+        #[arg(long, default_value = "stable")]
+        channel: String,
+        /// Only check if newer component versions are available without installing.
+        #[arg(long)]
+        check: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
     /// Remove unused older component versions.
     Prune {
         /// Number of versions to keep per component (minimum 1).
@@ -1233,13 +1255,14 @@ async fn main() -> Result<()> {
             state_dir,
         } => cmd_update(check, channel, state_dir).await,
         Commands::Version { state_dir } => {
-            let origin = Paths::resolve_cli_state_dir(state_dir)
-                .map(|p| detect_install_origin(&p).as_str())
-                .unwrap_or("unknown");
-            println!(
-                "kindling {DAEMON_VERSION} (tesserax {}, origin: {origin})",
-                tesserax_version()
-            );
+            let (tesserax_ver, origin) = match Paths::resolve_cli_state_dir(state_dir) {
+                Ok(p) => (
+                    resolve_installed_tesserax_version(&p, None),
+                    detect_install_origin(&p).as_str(),
+                ),
+                Err(_) => (tesserax_version().to_string(), "unknown"),
+            };
+            println!("kindling {DAEMON_VERSION} (tesserax {tesserax_ver}, origin: {origin})");
             Ok(())
         }
         Commands::Campfire { action } => cmd_campfire(action).await,
@@ -1491,14 +1514,22 @@ async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<P
     let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
     let platform = current_platform()?;
     let backend = resolve_cli_backend(None);
-    let version = tesserax_version();
+    let version = resolve_component_channel_or_fallback(
+        &client,
+        &portal_base,
+        COMPONENT_TESSERAX,
+        "stable",
+        tesserax_version(),
+        RELEASE_PUBKEY,
+    )
+    .await;
     eprintln!("kindling: installing tesserax {version} ({platform})...");
     ensure_with_config(
         &client,
         &portal_base,
         paths,
         COMPONENT_TESSERAX,
-        version,
+        &version,
         &backend,
         platform,
         RELEASE_PUBKEY,
@@ -1546,7 +1577,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
             (paths.tesserax_bin(), fallback_native_probe())
         }
     };
-    let tesserax_ver = tesserax_version().to_string();
+    let tesserax_ver = resolve_installed_tesserax_version(&paths, Some(&tesserax_bin));
 
     if !probe.supported {
         eprintln!(
@@ -1646,6 +1677,8 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         portal_client.clone(),
         portal_base.clone(),
         paths.clone(),
+        probe.inventory.backend.clone(),
+        tesserax_ver.clone(),
         Arc::clone(&supervisor),
         idle,
         update_rx,
@@ -3365,7 +3398,15 @@ async fn resolve_component_version(
         .await
         .map_err(|e| anyhow::anyhow!("{e}")),
         Some(ver) => Ok(ver.to_string()),
-        None if name == COMPONENT_TESSERAX => Ok(tesserax_version().to_string()),
+        None if name == COMPONENT_TESSERAX => Ok(resolve_component_channel_or_fallback(
+            client,
+            portal_base,
+            COMPONENT_TESSERAX,
+            default_channel,
+            tesserax_version(),
+            RELEASE_PUBKEY,
+        )
+        .await),
         None => resolve_channel_version(client, portal_base, name, default_channel, RELEASE_PUBKEY)
             .await
             .map_err(|e| anyhow::anyhow!("{e}")),
@@ -3465,6 +3506,111 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
                         eprintln!("Skipping {name} {version}: {err}");
                     }
                     Err(err) => bail!("failed to install {name} {version}: {err}"),
+                }
+            }
+            Ok(())
+        }
+        ComponentCommands::Update {
+            targets,
+            backend,
+            channel,
+            check,
+            state_dir,
+        } => {
+            let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            let portal_base = portal_url();
+            let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let platform = current_platform()?;
+            let resolved_backend = resolve_cli_backend(backend.as_deref());
+            let resolved_channel = resolve_channel(Some(&channel))?;
+
+            let names: Vec<String> = if targets.is_empty() {
+                let installed: Vec<String> = components_status(&paths)
+                    .into_iter()
+                    .filter(|s| s.active_version.is_some())
+                    .map(|s| s.name)
+                    .collect();
+                if installed.is_empty() {
+                    vec![COMPONENT_TESSERAX.to_string()]
+                } else {
+                    installed
+                }
+            } else {
+                targets
+                    .iter()
+                    .map(|t| {
+                        let (name, _) = parse_component_spec(t)?;
+                        Ok(name)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+
+            for name in names {
+                let target_ver = match resolve_channel_version_with_fallback(
+                    &client,
+                    &portal_base,
+                    &name,
+                    resolved_channel,
+                    RELEASE_PUBKEY,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        if name == COMPONENT_TESSERAX {
+                            tesserax_version().to_string()
+                        } else if targets.is_empty() {
+                            eprintln!("Skipping {name}: {err}");
+                            continue;
+                        } else {
+                            bail!("failed to resolve {name} ({resolved_channel}): {err}");
+                        }
+                    }
+                };
+
+                let current_ver = read_component_current_version(&paths, &name);
+                let needs_update = match current_ver.as_deref() {
+                    Some(cur) if cur == target_ver => false,
+                    Some(cur) => semver_gt(&target_ver, cur).unwrap_or(true),
+                    None => true,
+                };
+
+                if !needs_update {
+                    let cur = current_ver.as_deref().unwrap_or(&target_ver);
+                    println!("{name} {cur} is already up to date (latest: {target_ver}).");
+                    continue;
+                }
+
+                if check {
+                    match current_ver.as_deref() {
+                        Some(cur) => println!("Update available: {name} {cur} -> {target_ver}."),
+                        None => println!("Update available: {name} {target_ver} (not installed)."),
+                    }
+                    continue;
+                }
+
+                let bin_path = ensure_with_config(
+                    &client,
+                    &portal_base,
+                    &paths,
+                    &name,
+                    &target_ver,
+                    &resolved_backend,
+                    platform,
+                    RELEASE_PUBKEY,
+                )
+                .await
+                .map_err(|err| anyhow::anyhow!("failed to update {name} to {target_ver}: {err}"))?;
+                match current_ver.as_deref() {
+                    Some(cur) => {
+                        println!(
+                            "Updated {name} {cur} -> {target_ver} ({}).",
+                            bin_path.display()
+                        );
+                    }
+                    None => {
+                        println!("Installed {name} {target_ver} -> {}", bin_path.display());
+                    }
                 }
             }
             Ok(())
@@ -3659,6 +3805,53 @@ async fn cmd_update(
             new_version,
         } => {
             println!("Updated kindling {previous_version} -> {new_version}.");
+        }
+    }
+
+    let resolved_channel = resolve_channel(channel.as_deref())?;
+    if let Ok(target_tesserax) = resolve_channel_version_with_fallback(
+        &client,
+        &portal_base,
+        COMPONENT_TESSERAX,
+        resolved_channel,
+        RELEASE_PUBKEY,
+    )
+    .await
+    {
+        let current_tesserax = resolve_installed_tesserax_version(&paths, None);
+        let has_managed = read_component_current_version(&paths, COMPONENT_TESSERAX).is_some();
+        if semver_gt(&target_tesserax, &current_tesserax).unwrap_or(false) {
+            if check {
+                println!("Update available: tesserax {current_tesserax} -> {target_tesserax}.");
+            } else {
+                let resolved_backend = resolve_cli_backend(None);
+                match ensure_with_config(
+                    &client,
+                    &portal_base,
+                    &paths,
+                    COMPONENT_TESSERAX,
+                    &target_tesserax,
+                    &resolved_backend,
+                    platform,
+                    RELEASE_PUBKEY,
+                )
+                .await
+                {
+                    Ok(bin_path) => {
+                        println!(
+                            "Updated tesserax {current_tesserax} -> {target_tesserax} ({}).",
+                            bin_path.display()
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("Warning: failed to update tesserax to {target_tesserax}: {err}");
+                    }
+                }
+            }
+        } else if has_managed {
+            println!(
+                "tesserax {current_tesserax} is already up to date (latest: {target_tesserax})."
+            );
         }
     }
 

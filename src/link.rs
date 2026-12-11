@@ -5,7 +5,7 @@ use crate::proto::{
     DeviceCodeRequest, DeviceCodeResponse, DeviceTokenRequest, DeviceTokenResponse, ErrorBody,
     InstanceKnobs, LinkPrompt, MachineInventory,
 };
-use crate::{DAEMON_VERSION, PROTOCOL_VERSION, tesserax_version};
+use crate::{DAEMON_VERSION, PROTOCOL_VERSION, resolve_installed_tesserax_version};
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -96,7 +96,7 @@ pub async fn link_machine_with_user_token(
             if t.is_empty() { None } else { Some(t) }
         }),
         daemon_version: DAEMON_VERSION.to_string(),
-        tesserax_version: tesserax_version().to_string(),
+        tesserax_version: resolve_installed_tesserax_version(paths, None),
         install_mode: paths.install_mode().as_str().to_string(),
         install_origin: detect_install_origin(paths).as_str().to_string(),
         inventory: machine.clone(),

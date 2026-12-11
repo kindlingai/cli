@@ -235,6 +235,8 @@ pub struct UpdateSpec {
     pub now: bool,
     #[serde(default)]
     pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tesserax_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
