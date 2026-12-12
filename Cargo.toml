@@ -1,6 +1,6 @@
 [package]
 name = "kindling"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 description = "Kindling CLI and local inference host daemon for tesserax"
 license = "MIT OR Apache-2.0"
