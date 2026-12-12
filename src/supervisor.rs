@@ -6,7 +6,7 @@ use crate::guard::{
     parse_fetch_progress_line, process_remove_weights, scan_weights_dir, should_use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
-use crate::machine::apply_tesserax_env;
+use crate::machine::instance_command;
 use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{Mutex, RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -1345,7 +1345,14 @@ impl Supervisor {
                 return;
             };
 
-            let mut cmd = Command::new(&self.tesserax_bin);
+            let loader_store = self.loader_store_for_instance(&inst).await;
+            let mut cmd = instance_command(
+                &self.tesserax_bin,
+                &self.paths,
+                effective_budget,
+                loader_store.as_deref(),
+            )
+            .await;
             cmd.arg("--recipe")
                 .arg(&instance_dir)
                 .arg("serve")
@@ -1359,13 +1366,6 @@ impl Supervisor {
                 .arg(&internal_key);
             append_knob_flags(&mut cmd, &inst.knobs);
 
-            let loader_store = self.loader_store_for_instance(&inst).await;
-            apply_tesserax_env(
-                &mut cmd,
-                &self.paths,
-                Some(effective_budget),
-                loader_store.as_deref(),
-            );
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
                 .stderr(Stdio::from(stderr_file));
@@ -1649,7 +1649,16 @@ impl Supervisor {
             None
         };
 
-        let mut cmd = Command::new(&self.tesserax_bin);
+        let loader_store = self.loader_store_for_instance(&inst).await;
+        let effective_budget =
+            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
+        let mut cmd = instance_command(
+            &self.tesserax_bin,
+            &self.paths,
+            effective_budget,
+            loader_store.as_deref(),
+        )
+        .await;
         cmd.arg("--recipe").arg(&instance_dir).arg("serve");
         if let Some(ref key) = internal_key {
             cmd.arg("--host")
@@ -1667,15 +1676,6 @@ impl Supervisor {
             &cluster,
             mentat_addr.as_deref(),
             &self.tesserax_version,
-        );
-        let loader_store = self.loader_store_for_instance(&inst).await;
-        let effective_budget =
-            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
-        apply_tesserax_env(
-            &mut cmd,
-            &self.paths,
-            Some(effective_budget),
-            loader_store.as_deref(),
         );
         cmd.stdin(Stdio::null())
             .stdout(Stdio::from(stdout_file))
@@ -1866,9 +1866,9 @@ impl Supervisor {
 
         let initial_repo_bytes = self.repo_bytes(&validated.repos);
 
-        let mut cmd = Command::new(&self.tesserax_bin);
+        let mut cmd =
+            instance_command(&self.tesserax_bin, &self.paths, budget_bytes, loader_store).await;
         cmd.arg("--recipe").arg(instance_dir).arg("fetch");
-        apply_tesserax_env(&mut cmd, &self.paths, Some(budget_bytes), loader_store);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
