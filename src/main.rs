@@ -61,6 +61,7 @@ use kindling::models_cli::{
     weights_dir_status,
 };
 use kindling::net::interfaces;
+use kindling::osproc;
 use kindling::paths::{Paths, read_trimmed_secret, write_atomic};
 use kindling::proto::{
     DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, LocalStatus, UpdateSpec,
@@ -790,6 +791,14 @@ enum DaemonCommands {
     },
     /// Stop the running local daemon cleanly.
     Stop {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Windows Scheduled Task entry point: run the daemon and restart it when it exits.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Supervise {
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -1587,10 +1596,51 @@ async fn cmd_daemon(action: DaemonCommands) -> Result<()> {
         } => cmd_daemon_run(state_dir, tesserax).await,
         DaemonCommands::Status { json, state_dir } => cmd_daemon_status(json, state_dir).await,
         DaemonCommands::Stop { state_dir } => cmd_daemon_stop(state_dir).await,
+        #[cfg(windows)]
+        DaemonCommands::Supervise { state_dir } => cmd_daemon_supervise(state_dir),
+    }
+}
+
+/// Task Scheduler does not restart a task that exits 0, and a self-update exits 0 on purpose,
+/// so the task runs this loop instead of the daemon itself.
+#[cfg(windows)]
+fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
+    let paths = Paths::resolve(state_dir)?;
+    paths.ensure_layout()?;
+    // A crashed supervisor must not leave tesserax.exe holding VRAM.
+    osproc::kill_children_on_exit();
+
+    let mut delay = Duration::from_secs(2);
+    // shortcut: the supervisor keeps running its original exe until logoff/reboot, so one old versions/<v> dir cannot be pruned; re-exec the supervisor if that matters
+    loop {
+        let current = paths.current_dir().join(kindling::paths::KINDLING_BIN);
+        let exe = if current.is_file() {
+            current
+        } else {
+            std::env::current_exe().context("failed to locate current kindling executable")?
+        };
+        let (out, err) = open_truncated_log(&paths.daemon_log_file())
+            .with_context(|| format!("failed to open {}", paths.daemon_log_file().display()))?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["daemon", "run", "--state-dir"])
+            .arg(paths.root())
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err));
+        osproc::detach(&mut cmd);
+        let started = Instant::now();
+        match cmd.spawn().and_then(|mut child| child.wait()) {
+            Ok(status) => eprintln!("kindling daemon exited ({status}); restarting"),
+            Err(err) => eprintln!("kindling daemon could not run ({err}); retrying"),
+        }
+        delay = osproc::next_restart_delay(delay, started.elapsed());
+        std::thread::sleep(delay);
     }
 }
 
 async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Result<()> {
+    #[cfg(windows)]
+    osproc::kill_children_on_exit();
     let paths = Paths::resolve(state_dir)?;
     paths.ensure_layout()?;
 
@@ -1851,14 +1901,16 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
 
     let pid_path = paths.daemon_pid_file();
     if let Ok(raw) = fs::read_to_string(&pid_path)
-        && let Ok(pid_num) = raw.trim().parse::<i32>()
-        && pid_num > 0
+        && let Ok(pid) = raw.trim().parse::<u32>()
+        && pid > 0
+        && osproc::terminate_pid(pid)
     {
-        let pid = nix::unistd::Pid::from_raw(pid_num);
-        if nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).is_ok() {
-            println!("Sent SIGTERM to Kindling daemon (pid {pid_num}).");
-            return Ok(());
+        if cfg!(windows) {
+            println!("Sent stop to Kindling daemon (pid {pid}).");
+        } else {
+            println!("Sent SIGTERM to Kindling daemon (pid {pid}).");
         }
+        return Ok(());
     }
 
     println!("Kindling daemon is not running.");
@@ -2311,6 +2363,7 @@ fn spawn_detached_daemon(paths: &Paths, tesserax: Option<&Path>) -> Result<()> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(err_file));
+    osproc::detach(&mut cmd);
     cmd.spawn()
         .context("failed to spawn detached kindling daemon")?;
     Ok(())
@@ -4170,6 +4223,7 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
                 &validated.peers,
             );
             let mut cmd = std::process::Command::new(&bin_path);
+            osproc::detach(&mut cmd);
             cmd.args(&args);
             cmd.env_clear();
             cmd.env("PATH", "/usr/bin:/bin");
@@ -4335,6 +4389,7 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("failed to open {}: {e}", log_path.display()))?;
 
                 let mut cmd = std::process::Command::new(&serve_bin);
+                osproc::detach(&mut cmd);
                 cmd.env_clear();
                 cmd.env("PATH", "/usr/bin:/bin");
                 cmd.env("HOME", &mentat_dir);
@@ -4520,6 +4575,7 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                 effective_mentat_url.as_deref(),
             );
             let mut cmd = std::process::Command::new(&bin_path);
+            osproc::detach(&mut cmd);
             cmd.args(&args);
             cmd.env_clear();
             cmd.env("PATH", "/usr/bin:/bin");
