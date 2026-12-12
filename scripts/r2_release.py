@@ -805,7 +805,7 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument(
         "--platform-only",
         action="store_true",
-        help="Require platform-only asset keys (linux-x64, linux-arm64, darwin-arm64) without backend suffix",
+        help="Require platform-only asset keys (linux-x64, linux-arm64, darwin-arm64, windows-x64) without backend suffix",
     )
     p_comp.add_argument(
         "--preserve-archive",
