@@ -32,6 +32,8 @@ env:
 jobs:
   release:
     name: Release metadata & release-please
+    # The main run already builds tags pushed by release-please with the app token.
+    if: github.event_name != 'push' || github.ref_type != 'tag' || github.actor != 'kindling-release-bot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

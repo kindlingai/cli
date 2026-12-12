@@ -31,6 +31,24 @@ fn temp_paths(label: &str) -> (std::path::PathBuf, Paths) {
     (root, paths)
 }
 
+#[cfg(windows)]
+#[test]
+fn clean_windows_profile_can_check_login_without_home() {
+    let (root, _) = temp_paths("profile");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kindling"))
+        .args(["whoami", "--json", "--state-dir"])
+        .arg(&root)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("HOME")
+        .env("USERPROFILE", &root)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&root);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["logged_in"], false);
+}
+
 #[test]
 fn current_dir_follows_staged_versions() {
     let (root, paths) = temp_paths("current");

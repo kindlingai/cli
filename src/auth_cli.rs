@@ -187,15 +187,17 @@ struct PortalErrorBody {
 
 /// Resolves the user CLI credentials path:
 /// `$XDG_CONFIG_HOME/kindling/credentials.json`, falling back to
-/// `$HOME/.config/kindling/credentials.json`.
+/// `$HOME/.config/kindling/credentials.json` (Windows also accepts `USERPROFILE`).
 pub fn credentials_path() -> Result<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
         return Ok(PathBuf::from(xdg).join("kindling").join("credentials.json"));
     }
-    let home = std::env::var_os("HOME")
-        .context("HOME is not set; set XDG_CONFIG_HOME or HOME to locate credentials.json")?;
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+    let home = home.context("No home directory; set XDG_CONFIG_HOME to locate credentials.json")?;
     Ok(PathBuf::from(home)
         .join(".config")
         .join("kindling")
