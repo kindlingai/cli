@@ -13,6 +13,7 @@ const PLATFORMS = [
   { key: "darwin-arm64", os: "darwin", cpu: "arm64" },
   { key: "linux-x64", os: "linux", cpu: "x64" },
   { key: "linux-arm64", os: "linux", cpu: "arm64" },
+  { key: "win32-x64", os: "win32", cpu: "x64", asset: "windows-x64", exe: ".exe" },
 ];
 const TEST_VERSION = "1.2.3";
 
@@ -33,15 +34,15 @@ function makeFakeBinaryScript(marker) {
   ].join("\n");
 }
 
-function createTarball(distDir, version, platformKey) {
+function createTarball(distDir, version, platformKey, asset = platformKey, exe = "") {
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), `kindling-fake-${platformKey}-`));
   try {
-    const binPath = path.join(stageDir, "kindling");
+    const binPath = path.join(stageDir, `kindling${exe}`);
     fs.writeFileSync(binPath, makeFakeBinaryScript(platformKey), { mode: 0o755 });
     fs.chmodSync(binPath, 0o755);
 
-    const tarball = path.join(distDir, `kindling-${version}-${platformKey}.tar.gz`);
-    const tar = spawnSync("tar", ["-czf", tarball, "-C", stageDir, "kindling"], {
+    const tarball = path.join(distDir, `kindling-${version}-${asset}.tar.gz`);
+    const tar = spawnSync("tar", ["-czf", tarball, "-C", stageDir, `kindling${exe}`], {
       encoding: "utf8",
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
@@ -92,7 +93,7 @@ function main() {
     fs.mkdirSync(distDir, { recursive: true });
 
     for (const platform of PLATFORMS) {
-      createTarball(distDir, TEST_VERSION, platform.key);
+      createTarball(distDir, TEST_VERSION, platform.key, platform.asset, platform.exe);
     }
 
     const stage = spawnSync(
@@ -102,7 +103,7 @@ function main() {
     );
     assert.equal(stage.status, 0, `npm-stage.mjs failed:\n${stage.stderr}\n${stage.stdout}`);
 
-    // 1. Validate all 3 staged platform packages.
+    // 1. Validate all staged platform packages.
     for (const platform of PLATFORMS) {
       const pkgDir = path.join(nodeModulesDir, "@kindlingai", `cli-${platform.key}`);
       const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
@@ -118,7 +119,7 @@ function main() {
         `platform package ${pkg.name} must not set libc`,
       );
 
-      const binPath = path.join(pkgDir, "bin", "kindling");
+      const binPath = path.join(pkgDir, "bin", `kindling${platform.exe ?? ""}`);
       const mode = fs.statSync(binPath).mode & 0o777;
       assert.equal(mode, 0o755, `${binPath} mode should be 0755, got 0${mode.toString(8)}`);
 
@@ -139,6 +140,7 @@ function main() {
       "@kindlingai/cli-darwin-arm64": TEST_VERSION,
       "@kindlingai/cli-linux-x64": TEST_VERSION,
       "@kindlingai/cli-linux-arm64": TEST_VERSION,
+      "@kindlingai/cli-win32-x64": TEST_VERSION,
     });
 
     const aliasPkg = JSON.parse(
@@ -215,7 +217,7 @@ function main() {
 
       // 7. Unsupported platform prints a crisp error and exits 1.
       for (const [osName, archName] of [
-        ["win32", "x64"],
+        ["win32", "arm64"],
         ["darwin", "x64"],
       ]) {
         const unsupported = runLauncherWithMockPlatform(launcher.path, osName, archName);
@@ -225,7 +227,7 @@ function main() {
           new RegExp(`unsupported platform ${osName}-${archName}`),
           `expected unsupported platform message, got: ${unsupported.stderr}`,
         );
-        assert.match(unsupported.stderr, /darwin-arm64, linux-x64, linux-arm64/);
+        assert.match(unsupported.stderr, /darwin-arm64, linux-x64, linux-arm64, win32-x64/);
       }
     }
 

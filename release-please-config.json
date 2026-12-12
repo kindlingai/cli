@@ -27,10 +27,12 @@
         { "type": "json", "path": "npm/cli/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-darwin-arm64']" },
         { "type": "json", "path": "npm/cli/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-linux-x64']" },
         { "type": "json", "path": "npm/cli/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-linux-arm64']" },
+        { "type": "json", "path": "npm/cli/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-win32-x64']" },
         { "type": "json", "path": "npm/kindlingai/package.json", "jsonpath": "$.version" },
         { "type": "json", "path": "npm/kindlingai/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-darwin-arm64']" },
         { "type": "json", "path": "npm/kindlingai/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-linux-x64']" },
-        { "type": "json", "path": "npm/kindlingai/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-linux-arm64']" }
+        { "type": "json", "path": "npm/kindlingai/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-linux-arm64']" },
+        { "type": "json", "path": "npm/kindlingai/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-win32-x64']" }
       ]
     }
   }

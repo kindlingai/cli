@@ -6,7 +6,7 @@ const { spawnSync } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 
-const SUPPORTED_PLATFORMS = ["darwin-arm64", "linux-x64", "linux-arm64"];
+const SUPPORTED_PLATFORMS = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
 
 function runBinary(binPath) {
   const env = {
@@ -78,5 +78,5 @@ if (installedVersion !== version) {
   fail(`${platformPkg} is ${installedVersion} at ${path.dirname(found)}, but ${metaName} is ${version}`);
 }
 
-const binPath = path.join(path.dirname(found), "bin", "kindling");
+const binPath = path.join(path.dirname(found), "bin", platformKey.startsWith("win32") ? "kindling.exe" : "kindling");
 runBinary(binPath);

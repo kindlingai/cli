@@ -34,7 +34,8 @@
   "optionalDependencies": {
     "@kindlingai/cli-darwin-arm64": "0.3.4",
     "@kindlingai/cli-linux-x64": "0.3.4",
-    "@kindlingai/cli-linux-arm64": "0.3.4"
+    "@kindlingai/cli-linux-arm64": "0.3.4",
+    "@kindlingai/cli-win32-x64": "0.3.4"
   },
   "publishConfig": {
     "access": "public",

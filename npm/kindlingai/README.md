@@ -21,6 +21,7 @@ This package provides both `kindling` and `kindlingai` commands.
 - macOS Apple Silicon (`darwin-arm64`)
 - Linux x86_64 (`linux-x64`, static musl binary for glibc and musl hosts)
 - Linux ARM64 (`linux-arm64`, static musl binary for glibc and musl hosts)
+- Windows x64 (`win32-x64`)
 
 Set `KINDLING_BIN=/path/to/kindling` to run a specific local binary.
 

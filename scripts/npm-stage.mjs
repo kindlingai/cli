@@ -14,6 +14,8 @@ export const PLATFORMS = [
   { key: "darwin-arm64", os: "darwin", cpu: "arm64" },
   { key: "linux-x64", os: "linux", cpu: "x64" },
   { key: "linux-arm64", os: "linux", cpu: "arm64" },
+  // npm keys follow process.platform-process.arch; release assets use the kindling platform key.
+  { key: "win32-x64", os: "win32", cpu: "x64", asset: "windows-x64", exe: ".exe" },
 ];
 
 export const META_PACKAGES = [
@@ -62,7 +64,7 @@ function usage() {
   return [
     "Usage: node scripts/npm-stage.mjs --version <semver> [--dist <dir>] --out <dir> [--only <pkg>]",
     "",
-    "Stages @kindlingai/cli-{darwin-arm64,linux-x64,linux-arm64}, @kindlingai/cli,",
+    "Stages @kindlingai/cli-{darwin-arm64,linux-x64,linux-arm64,win32-x64}, @kindlingai/cli,",
     "and kindlingai into <out> from kindling-<version>-<platform>.tar.gz archives",
     "(or pre-extracted kindling-<platform> / <platform>/kindling binaries) in <dist>.",
     "",
@@ -85,7 +87,7 @@ function copyLicenses(targetDir) {
   }
 }
 
-function extractBinaryFromTarball(tarballPath, destBinaryPath) {
+function extractBinaryFromTarball(tarballPath, destBinaryPath, member) {
   const list = spawnSync("tar", ["-tzf", tarballPath], { encoding: "utf8" });
   if (list.error) {
     throw new Error(`failed to list ${tarballPath}: ${list.error.message}`);
@@ -105,13 +107,13 @@ function extractBinaryFromTarball(tarballPath, destBinaryPath) {
     if (cleaned.startsWith("/") || cleaned.split("/").includes("..")) {
       throw new Error(`unsafe archive entry in ${tarballPath}: ${raw}`);
     }
-    if (cleaned === "kindling") {
+    if (cleaned === member) {
       foundKindling = true;
     }
   }
 
   if (!foundKindling) {
-    throw new Error(`archive ${tarballPath} does not contain top-level 'kindling' binary`);
+    throw new Error(`archive ${tarballPath} does not contain top-level '${member}' binary`);
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kindling-npm-extract-"));
@@ -126,10 +128,10 @@ function extractBinaryFromTarball(tarballPath, destBinaryPath) {
       throw new Error(`tar -xzf failed for ${tarballPath}: ${(extract.stderr || "").trim()}`);
     }
 
-    const extracted = path.join(tmpDir, "kindling");
+    const extracted = path.join(tmpDir, member);
     const stat = fs.lstatSync(extracted);
     if (!stat.isFile()) {
-      throw new Error(`extracted 'kindling' from ${tarballPath} is not a regular file`);
+      throw new Error(`extracted '${member}' from ${tarballPath} is not a regular file`);
     }
 
     fs.mkdirSync(path.dirname(destBinaryPath), { recursive: true });
@@ -140,16 +142,18 @@ function extractBinaryFromTarball(tarballPath, destBinaryPath) {
   }
 }
 
-function copyPlatformBinary(distDir, version, platformKey, destBinaryPath) {
+function copyPlatformBinary(distDir, version, platform, destBinaryPath) {
+  const platformKey = platform.asset ?? platform.key;
+  const member = `kindling${platform.exe ?? ""}`;
   const tarball = path.join(distDir, `kindling-${version}-${platformKey}.tar.gz`);
   if (fs.existsSync(tarball)) {
-    extractBinaryFromTarball(tarball, destBinaryPath);
+    extractBinaryFromTarball(tarball, destBinaryPath, member);
     return tarball;
   }
 
   const candidates = [
     path.join(distDir, `kindling-${platformKey}`),
-    path.join(distDir, platformKey, "kindling"),
+    path.join(distDir, platformKey, member),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
@@ -165,7 +169,7 @@ function copyPlatformBinary(distDir, version, platformKey, destBinaryPath) {
   }
 
   throw new Error(
-    `missing artifact for ${platformKey} in ${distDir}: expected ${path.basename(tarball)} (or kindling-${platformKey} / ${platformKey}/kindling)`,
+    `missing artifact for ${platformKey} in ${distDir}: expected ${path.basename(tarball)} (or kindling-${platformKey} / ${platformKey}/${member})`,
   );
 }
 
@@ -175,8 +179,9 @@ function stagePlatformPackage(platform, version, distDir, outDir) {
   fs.rmSync(pkgDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(pkgDir, "bin"), { recursive: true });
 
-  const binPath = path.join(pkgDir, "bin", "kindling");
-  const source = copyPlatformBinary(distDir, version, platform.key, binPath);
+  const binName = `kindling${platform.exe ?? ""}`;
+  const binPath = path.join(pkgDir, "bin", binName);
+  const source = copyPlatformBinary(distDir, version, platform, binPath);
 
   const pkgJson = {
     name: pkgName,
@@ -191,7 +196,7 @@ function stagePlatformPackage(platform, version, distDir, outDir) {
     os: [platform.os],
     cpu: [platform.cpu],
     files: [
-      "bin/kindling",
+      `bin/${binName}`,
       "install-origin.json",
       "LICENSE-MIT",
       "LICENSE-APACHE",
