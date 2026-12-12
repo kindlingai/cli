@@ -4,7 +4,7 @@ use crate::mentat::{
     MentatManager, detect_running_standalone_mentat, fetch_mentat_live_status, read_live_pid,
 };
 use crate::net::{Interface, interfaces, is_ip_in_local_networks};
-use crate::paths::{Paths, write_atomic};
+use crate::paths::{Paths, bin_name, is_executable, write_atomic};
 use crate::proto::{DesiredInstance, DesiredModelLoader, LoaderState, LoaderStatus};
 use crate::recipe::validate_recipe;
 use crate::supervisor::{open_truncated_log, terminate_child_with_grace};
@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::SocketAddrV4;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -718,7 +717,7 @@ pub fn resolve_loader_bin(paths: &Paths, explicit: Option<&Path>) -> Option<Path
     }
     let current = paths
         .component_current_link(COMPONENT_MODEL_LOADER)
-        .join("model-loader");
+        .join(bin_name("model-loader"));
     if current.is_file() {
         return Some(current);
     }
@@ -727,11 +726,8 @@ pub fn resolve_loader_bin(paths: &Paths, explicit: Option<&Path>) -> Option<Path
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("model-loader");
-            if let Ok(meta) = fs::metadata(&candidate)
-                && meta.is_file()
-                && (meta.permissions().mode() & 0o111 != 0)
-            {
+            let candidate = dir.join(bin_name("model-loader"));
+            if is_executable(&candidate) {
                 return Some(candidate);
             }
         }
