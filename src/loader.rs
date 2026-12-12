@@ -202,11 +202,11 @@ fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option
 
 #[cfg(windows)]
 fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option<(u16, Vec<u8>)> {
-    let (mut stream, token) = windows::connect(loader_dir)?;
+    let (mut stream, session) = windows::connect(loader_dir)?;
     let _ = stream.set_read_timeout(Some(UNIX_SYNC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(UNIX_SYNC_TIMEOUT));
     stream
-        .write_all(local_request(method, path, Some(&token)).as_bytes())
+        .write_all(local_request(method, path, Some(&session.token)).as_bytes())
         .ok()?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).ok()?;

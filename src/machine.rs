@@ -255,11 +255,11 @@ pub fn apply_tesserax_env(
         #[cfg(unix)]
         cmd.env("MODEL_LOADER_STORE", store);
         #[cfg(windows)]
-        if let Some((_stream, token)) = crate::loader::windows::connect(store) {
-            // shortcut: tesserax must verify the owner itself to cover later reconnects.
+        if let Some((_stream, session)) = crate::loader::windows::connect(store) {
             cmd.env("MODEL_LOADER_STORE", store);
             cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
-            cmd.env("MODEL_LOADER_LOCAL_TOKEN", token);
+            cmd.env("MODEL_LOADER_LOCAL_OWNER", session.owner_id());
+            cmd.env("MODEL_LOADER_LOCAL_TOKEN", session.token);
         }
     }
     if let Some(hf_token) = crate::paths::read_trimmed_secret(&paths.hf_token_file()) {
