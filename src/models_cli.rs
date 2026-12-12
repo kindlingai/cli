@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -454,9 +455,12 @@ pub fn set_hf_token_from_stdin(paths: &Paths) -> Result<PathBuf> {
 pub fn hf_token_status(paths: &Paths) -> HfTokenStatus {
     let token_path = paths.hf_token_file();
     let token = read_trimmed_secret(&token_path);
+    #[cfg(unix)]
     let mode_octal = fs::metadata(&token_path)
         .ok()
         .map(|m| format!("{:04o}", m.permissions().mode() & 0o777));
+    #[cfg(not(unix))]
+    let mode_octal = None;
     let preview = token.as_deref().map(mask_token);
     HfTokenStatus {
         configured: token.is_some(),
@@ -569,6 +573,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn hf_token_set_status_clear_enforces_0600() {
         let (dir, paths) = temp_paths("hf-token");

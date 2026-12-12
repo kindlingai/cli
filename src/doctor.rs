@@ -166,8 +166,8 @@ pub async fn collect_doctor_report(
             ),
         });
     }
-    if cfg!(target_os = "linux")
-        && paths.install_mode() == crate::paths::InstallMode::User
+    #[cfg(target_os = "linux")]
+    if paths.install_mode() == crate::paths::InstallMode::User
         && linux_user_unit_installed()
         && let Some((user, false)) = probe_linux_user_linger().await
     {
@@ -282,6 +282,7 @@ async fn probe_python3_version() -> Option<String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn linux_user_unit_installed() -> bool {
     let config_dir = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
@@ -301,6 +302,7 @@ fn linux_user_unit_installed() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(target_os = "linux")]
 async fn probe_linux_user_linger() -> Option<(String, bool)> {
     let user = nix::unistd::User::from_uid(nix::unistd::geteuid())
         .ok()
