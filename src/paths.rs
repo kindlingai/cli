@@ -236,6 +236,10 @@ impl Paths {
         self.loader_dir().join("loader.pid")
     }
 
+    pub fn loader_local_token_file(&self) -> PathBuf {
+        self.loader_dir().join("local-token")
+    }
+
     pub fn loader_config_file(&self) -> PathBuf {
         self.loader_dir().join("loader.toml")
     }
@@ -327,6 +331,101 @@ pub fn default_state_dir(mode: InstallMode) -> Result<PathBuf> {
                 Ok(PathBuf::from(home).join(".local/share/kindling"))
             }
         }
+    }
+}
+
+pub const KINDLING_BIN: &str = if cfg!(windows) {
+    "kindling.exe"
+} else {
+    "kindling"
+};
+pub const TESSERAX_BIN: &str = if cfg!(windows) {
+    "tesserax.exe"
+} else {
+    "tesserax"
+};
+
+/// `stem` with the platform executable suffix (`.exe` on Windows).
+pub fn bin_name(stem: &str) -> String {
+    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Sets Unix permission bits; Windows has no equivalent, so it is a no-op.
+pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
+
+/// Sets the creation mode on `opts` on Unix; no-op on Windows.
+pub fn create_mode(opts: &mut OpenOptions, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (opts, mode);
+    }
+}
+
+/// True for a regular file that can be run: any execute bit on Unix, any file on Windows.
+pub fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Atomically points directory link `link` at `target` (relative to `link`'s parent):
+/// a symlink swapped by rename on Unix, a junction swapped via a sibling `.old` on Windows.
+pub fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
+    let parent = link.parent().unwrap_or_else(|| Path::new("."));
+    let name = link
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid link"))?;
+    let pid = std::process::id();
+    let tmp = parent.join(format!(".{name}.{pid}.tmp"));
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(&tmp);
+        std::os::unix::fs::symlink(target, &tmp)?;
+        if let Err(err) = fs::rename(&tmp, link) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let old = parent.join(format!(".{name}.{pid}.old"));
+        let _ = fs::remove_dir(&tmp);
+        junction::create(parent.join(target), &tmp)?;
+        let had = fs::rename(link, &old).is_ok();
+        if let Err(err) = fs::rename(&tmp, link) {
+            if had {
+                let _ = fs::rename(&old, link);
+            }
+            let _ = fs::remove_dir(&tmp);
+            return Err(err);
+        }
+        // Removes only the junction, never its target directory.
+        let _ = fs::remove_dir(&old);
+        Ok(())
     }
 }
 
@@ -434,6 +533,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn swap_dir_link_repoints_and_keeps_old_target() {
+        let base = temp_dir("swap");
+        for v in ["1", "2"] {
+            fs::create_dir_all(base.join("versions").join(v)).unwrap();
+            fs::write(base.join("versions").join(v).join("id"), v).unwrap();
+        }
+        let link = base.join("current");
+        swap_dir_link(&link, &Path::new("versions").join("1")).unwrap();
+        assert_eq!(fs::read_to_string(link.join("id")).unwrap(), "1");
+        swap_dir_link(&link, &Path::new("versions").join("2")).unwrap();
+        assert_eq!(fs::read_to_string(link.join("id")).unwrap(), "2");
+        assert!(fs::read_link(&link).unwrap().ends_with("2"));
+        assert!(base.join("versions/1/id").is_file());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

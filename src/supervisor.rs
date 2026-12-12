@@ -2169,7 +2169,7 @@ fn stop_grace(rx: &watch::Receiver<Option<Duration>>) -> Option<Duration> {
     *rx.borrow()
 }
 
-fn generate_internal_key() -> String {
+pub fn generate_internal_key() -> String {
     let mut buf = [0u8; 32];
     rand::rng().fill_bytes(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)
