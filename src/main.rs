@@ -1838,13 +1838,19 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     let sock = paths.control_sock_file();
 
+    let reachable = is_socket_reachable(&sock).await;
+    // A service-writable PID file is not authority to terminate a process as administrator.
+    if cfg!(windows) && paths.install_mode() == kindling::paths::InstallMode::System && !reachable {
+        bail!("cannot stop the system daemon without its control pipe");
+    }
+
     // Tell a Windows supervisor this exit is a stop, not a self-update to restart after.
     #[cfg(windows)]
     let stop_marker = paths.root().join(SUPERVISOR_STOP_FILE);
     #[cfg(windows)]
     let _ = fs::write(&stop_marker, b"");
 
-    if is_socket_reachable(&sock).await {
+    if reachable {
         let shutdown = client_shutdown(&sock).await;
         #[cfg(windows)]
         if shutdown.is_err() {
@@ -3217,12 +3223,21 @@ async fn cmd_link(
         }
     };
 
-    let inventory = match resolve_tesserax_bin_with_override(&paths, tesserax.as_deref()) {
-        Some(bin) => match probe_machine(&bin, &paths).await {
-            Ok(probe) => probe.inventory,
-            Err(_) => fallback_native_probe().inventory,
-        },
-        None => fallback_native_probe().inventory,
+    // An administrator linking the system daemon must not execute its writable runtime cache.
+    let inventory = if cfg!(windows) && paths.install_mode() == kindling::paths::InstallMode::System
+    {
+        client_get_status(&paths.control_sock_file())
+            .await
+            .context("start the Kindling system task before linking")?
+            .machine
+    } else {
+        match resolve_tesserax_bin_with_override(&paths, tesserax.as_deref()) {
+            Some(bin) => match probe_machine(&bin, &paths).await {
+                Ok(probe) => probe.inventory,
+                Err(_) => fallback_native_probe().inventory,
+            },
+            None => fallback_native_probe().inventory,
+        }
     };
 
     let creds = load_credentials()?;
