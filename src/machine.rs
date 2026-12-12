@@ -2,7 +2,7 @@ use crate::paths::Paths;
 use crate::proto::MachineInventory;
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::process::Command;
 
@@ -60,8 +60,17 @@ pub fn detect_backend_native() -> &'static str {
         std::env::consts::ARCH,
         Path::new("/dev"),
         Path::new("/sys/class/drm"),
-        Path::new("/usr/bin/nvidia-smi"),
+        &nvidia_smi_path(),
     )
+}
+
+fn nvidia_smi_path() -> PathBuf {
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        PathBuf::from(root).join("System32").join("nvidia-smi.exe")
+    } else {
+        PathBuf::from("/usr/bin/nvidia-smi")
+    }
 }
 
 pub fn detect_backend_from_fs(
@@ -73,6 +82,9 @@ pub fn detect_backend_from_fs(
 ) -> &'static str {
     if os == "macos" && arch == "aarch64" {
         return "metal";
+    }
+    if os == "windows" {
+        return if nvidia_smi.is_file() { "cuda" } else { "host" };
     }
     if os != "linux" {
         return "host";
@@ -157,9 +169,7 @@ pub fn parse_machine_json(json_str: &str, hostname: String) -> Result<MachinePro
 }
 
 pub fn get_hostname() -> String {
-    nix::unistd::gethostname()
-        .ok()
-        .and_then(|s| s.into_string().ok())
+    System::host_name()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "unknown".to_string())
 }
@@ -253,6 +263,7 @@ pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<Machine
     parse_machine_json(&stdout, get_hostname())
 }
 
+#[cfg(unix)]
 pub fn disk_free_bytes(path: &Path) -> u64 {
     let Ok(stat) = nix::sys::statvfs::statvfs(path) else {
         return 0;
@@ -260,6 +271,31 @@ pub fn disk_free_bytes(path: &Path) -> u64 {
     let frsize = stat.fragment_size() as u128;
     let bavail = stat.blocks_available() as u128;
     (frsize * bavail).min(u64::MAX as u128) as u64
+}
+
+#[cfg(windows)]
+pub fn disk_free_bytes(path: &Path) -> u64 {
+    let Ok(abs) = std::path::absolute(path) else {
+        return 0;
+    };
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    longest_mount(
+        &abs,
+        disks
+            .list()
+            .iter()
+            .map(|d| (d.mount_point(), d.available_space())),
+    )
+    .unwrap_or(0)
+}
+
+/// Picks the value of the mount point that is the longest prefix of `path`.
+#[cfg(any(windows, test))]
+fn longest_mount<'a, T>(path: &Path, mounts: impl Iterator<Item = (&'a Path, T)>) -> Option<T> {
+    mounts
+        .filter(|(mount, _)| path.starts_with(mount))
+        .max_by_key(|(mount, _)| mount.components().count())
+        .map(|(_, v)| v)
 }
 
 pub fn host_available_bytes() -> u64 {
@@ -386,6 +422,23 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn longest_mount_prefers_deepest_prefix() {
+        let mounts = [
+            (Path::new("/"), 1u64),
+            (Path::new("/data"), 2),
+            (Path::new("/data2"), 3),
+        ];
+        let pick = |p: &str| longest_mount(Path::new(p), mounts.iter().copied());
+        assert_eq!(pick("/data/models/x"), Some(2));
+        assert_eq!(pick("/data2/x"), Some(3));
+        assert_eq!(pick("/other"), Some(1));
+        assert_eq!(
+            longest_mount(Path::new("/x"), std::iter::empty::<(&Path, u64)>()),
+            None
+        );
     }
 
     #[test]
