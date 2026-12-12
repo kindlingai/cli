@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.3.5](https://github.com/kindlingai/cli/compare/v0.3.4...v0.3.5) (2026-12-12)
+
+
+### Features
+
+* **campfire:** manage weight loading and refresh signed components at launch ([#53](https://github.com/kindlingai/cli/issues/53)) ([4ab125b](https://github.com/kindlingai/cli/commit/4ab125bda020920867039a7c4de97a3beaefec23))
+* **windows:** add cross-platform path and process helpers ([#33](https://github.com/kindlingai/cli/issues/33)) ([0b163ec](https://github.com/kindlingai/cli/commit/0b163ec5a0cb87d43737cf38c8d81b0ad3179981))
+* **windows:** add Windows state dirs, install-mode detection and platform key ([#40](https://github.com/kindlingai/cli/issues/40)) ([9680163](https://github.com/kindlingai/cli/commit/9680163de37edceb7e3e287995dcdeb9be0c31fd))
+* **windows:** add windows-x64 to r2_release.py ([#27](https://github.com/kindlingai/cli/issues/27)) ([3437f5b](https://github.com/kindlingai/cli/commit/3437f5b958196869b9e43e5c38f2893878b1b6ee))
+* **windows:** browser open, python default, campfire gate, no SIGTERM ([#32](https://github.com/kindlingai/cli/issues/32)) ([81d7ac4](https://github.com/kindlingai/cli/commit/81d7ac45046a2f45a932250a17ef6692bca26d37))
+* **windows:** daemon supervise loop, process helpers at call sites ([#43](https://github.com/kindlingai/cli/issues/43)) ([a52ce3c](https://github.com/kindlingai/cli/commit/a52ce3cbe234e91dab0c6c48b468f2e91d7e607f))
+* **windows:** enumerate network interfaces via sysinfo ([#30](https://github.com/kindlingai/cli/issues/30)) ([afc6714](https://github.com/kindlingai/cli/commit/afc6714b7f87834c425cbb1f007a627123abfc2f))
+* **windows:** gate Unix-only hw_runner, doctor linger and token mode ([#35](https://github.com/kindlingai/cli/issues/35)) ([9594e72](https://github.com/kindlingai/cli/commit/9594e72b82c886e95785ef0bd9c082bee4b225ea))
+* **windows:** host probes for hostname, disk space and CUDA backend ([#31](https://github.com/kindlingai/cli/issues/31)) ([723ad91](https://github.com/kindlingai/cli/commit/723ad91799d6929164ba73cad6fa7fa2df836d11))
+* **windows:** lock components with std File::lock ([#49](https://github.com/kindlingai/cli/issues/49)) ([1be5c67](https://github.com/kindlingai/cli/commit/1be5c67e4a4701f80ae1bd17d35e854a1c33b561))
+* **windows:** model-loader local API over loopback TCP with bearer token ([#46](https://github.com/kindlingai/cli/issues/46)) ([7bd7eb2](https://github.com/kindlingai/cli/commit/7bd7eb25cb9462814c81b9a4aa6eb0923a53f22d))
+* **windows:** portable executable checks, binary names and pid handling in mentat and loader ([#45](https://github.com/kindlingai/cli/issues/45)) ([621a90f](https://github.com/kindlingai/cli/commit/621a90f4ad8bdf3247b21aa84b371542277efb79))
+* **windows:** preserve the base environment for standalone mesh and loader processes ([#48](https://github.com/kindlingai/cli/issues/48)) ([2b5c980](https://github.com/kindlingai/cli/commit/2b5c9809164c0a16bcff26faabe5abdecc5075f2))
+* **windows:** serve and reach the control channel through a named pipe ([#50](https://github.com/kindlingai/cli/issues/50)) ([e0256f0](https://github.com/kindlingai/cli/commit/e0256f0d5f0fbee34b2e7cbad9214eae10bcacaf))
+* **windows:** shared child base environment ([#36](https://github.com/kindlingai/cli/issues/36)) ([d3039a2](https://github.com/kindlingai/cli/commit/d3039a2655c0b83abce5ad4b910aa1a42712552f))
+* **windows:** stage and launch the win32-x64 npm package ([#29](https://github.com/kindlingai/cli/issues/29)) ([5884653](https://github.com/kindlingai/cli/commit/58846534979e6338386d3ad2815aed341b497ccb))
+* **windows:** stop supervised children through osproc ([#42](https://github.com/kindlingai/cli/issues/42)) ([5d5df33](https://github.com/kindlingai/cli/commit/5d5df330780897ee8f91e8375c2c91a9828864d8))
+* **windows:** uninstall plan for Windows ([#28](https://github.com/kindlingai/cli/issues/28)) ([b33cf78](https://github.com/kindlingai/cli/commit/b33cf78f7e4a4fafde9198914e3c82b5f3fcf16e))
+* **windows:** use portable helpers for modes, links and binary names ([#41](https://github.com/kindlingai/cli/issues/41)) ([9f4e4f7](https://github.com/kindlingai/cli/commit/9f4e4f7ebc96993101983278a35ce173a2b0b9d4))
+
+
+### Bug Fixes
+
+* **windows:** compile the bench SIGTERM variant only on Unix ([#47](https://github.com/kindlingai/cli/issues/47)) ([01f92ce](https://github.com/kindlingai/cli/commit/01f92ce3459ce3ccfc5befff73bb50710162b23d))
+* **windows:** hw_runner second SIGTERM wait compiles on Windows ([#44](https://github.com/kindlingai/cli/issues/44)) ([ac7f9ff](https://github.com/kindlingai/cli/commit/ac7f9ffd31d51b88a301144024c88693ebe3e7fd))
+* **windows:** reserve enough stack for the CLI dispatcher ([#52](https://github.com/kindlingai/cli/issues/52)) ([2bce7a3](https://github.com/kindlingai/cli/commit/2bce7a3d7a954ed1efa822b769c798dd13064a6a))
+
 ## [0.3.4](https://github.com/kindlingai/cli/compare/v0.3.3...v0.3.4) (2026-12-11)
 
 
