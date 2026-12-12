@@ -35,6 +35,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
+      platforms: ${{ steps.meta.outputs.platforms }}
     steps:
       - name: Resolve release tag and version
         id: meta
@@ -94,7 +95,14 @@ jobs:
             *-*) dist_tag="next" ;;
           esac
 
+          # Retry old tags with the platforms their wrappers actually shipped.
+          platforms=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/${GITHUB_REPOSITORY}/contents/npm/cli/package.json?ref=${tag}" \
+            | jq -c '.optionalDependencies |
+                ["darwin-arm64","linux-x64","linux-arm64"] +
+                (if has("@kindlingai/cli-win32-x64") then ["win32-x64"] else [] end)')
           {
+            echo "platforms=$platforms"
             echo "should_publish=true"
             echo "tag=$tag"
             echo "version=$ver"
@@ -110,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [darwin-arm64, linux-x64, linux-arm64, win32-x64]
+        platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
