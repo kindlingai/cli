@@ -1059,7 +1059,10 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
     };
 
     // Start with realtime = false first.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "0.0.0.0".to_string(),
@@ -1110,7 +1113,10 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
     assert_eq!(r501.status().as_u16(), 501);
 
     // Enable settings.realtime = true.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "0.0.0.0".to_string(),
@@ -1195,7 +1201,7 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
 
     let _ = stop_tx.send(true);
     let _ = proxy_task.await;
-    ctx.supervisor.stop_all().await;
+    ctx.status.as_ref().unwrap().supervisor.stop_all().await;
     let _ = fs::remove_dir_all(&ctx_dir);
 }
 
@@ -1215,6 +1221,9 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
 
     // Daemon B: LAN mode with key_fleet and running `remote-llm`.
     ctx_b
+        .status
+        .as_ref()
+        .unwrap()
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
@@ -1233,6 +1242,9 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
     // Daemon A: loopback mode with 1 local LLM (`local-llm`), a valid route to B,
     // AND an off-LAN route (`203.0.113.5:8080`) that must be ignored.
     ctx_a
+        .status
+        .as_ref()
+        .unwrap()
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
@@ -1411,6 +1423,9 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
 
     // Also test with 0 local candidates on A + X-Kindling-Forwarded -> 503 (never forwarded).
     ctx_a
+        .status
+        .as_ref()
+        .unwrap()
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
@@ -1455,8 +1470,8 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
     let _ = stop_tx.send(true);
     let _ = task_a.await;
     let _ = task_b.await;
-    ctx_a.supervisor.stop_all().await;
-    ctx_b.supervisor.stop_all().await;
+    ctx_a.status.as_ref().unwrap().supervisor.stop_all().await;
+    ctx_b.status.as_ref().unwrap().supervisor.stop_all().await;
     let _ = fs::remove_dir_all(&dir_a);
     let _ = fs::remove_dir_all(&dir_b);
 }
@@ -1468,7 +1483,10 @@ async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
     let allowed_origin = portal_origin();
 
     // 1. playground = true, LAN mode (to verify preflight needs NO key & 401 still gets CORS).
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "0.0.0.0".to_string(),
@@ -1611,7 +1629,10 @@ async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
     );
 
     // 2. playground = false -> NO CORS headers even from portal origin.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "127.0.0.1".to_string(),

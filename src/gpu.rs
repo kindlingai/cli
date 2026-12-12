@@ -4,6 +4,7 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -27,12 +28,42 @@ impl GpuProbe for SystemGpuProbe {
     }
 }
 
+/// `SystemGpuProbe` for a caller whose own GPU processes are not descendants of this process
+/// (the Kubernetes node agent, which sees the host PID namespace).
+pub struct OwnPidGpuProbe {
+    is_own: Arc<dyn Fn(u32) -> bool + Send + Sync>,
+}
+
+impl OwnPidGpuProbe {
+    pub fn new(is_own: impl Fn(u32) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            is_own: Arc::new(is_own),
+        }
+    }
+}
+
+impl GpuProbe for OwnPidGpuProbe {
+    fn utilization<'a>(
+        &'a self,
+        backend: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<u8>> + Send + 'a>> {
+        Box::pin(utilization_with(backend, &*self.is_own))
+    }
+}
+
 /// Probes current GPU utilization percentage (0..=100) for the given backend.
 /// Returns `None` if the backend has no supported probe, the probe fails, times out,
 /// or produces unparseable / N/A output.
 pub async fn utilization(backend: &str) -> Option<u8> {
+    utilization_with(backend, &is_self_or_descendant_pid).await
+}
+
+/// Like [`utilization`]; `is_own(pid)` tells the CUDA compute-apps fallback (used when the
+/// driver reports utilization as N/A) which GPU processes belong to the caller and so
+/// do not count as other work.
+pub async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
     match backend {
-        "cuda" => probe_cuda().await,
+        "cuda" => probe_cuda(is_own).await,
         "rocm" => probe_rocm(),
         "metal" => probe_metal().await,
         "intel" => probe_intel().await,
@@ -177,7 +208,7 @@ fn find_nvidia_smi() -> &'static str {
     find_nvidia_smi_in(NVIDIA_SMI_CANDIDATES).unwrap_or("nvidia-smi")
 }
 
-async fn probe_cuda() -> Option<u8> {
+async fn probe_cuda(is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
     let smi = find_nvidia_smi();
     let stdout = run_probe_command(
         smi,
@@ -191,13 +222,13 @@ async fn probe_cuda() -> Option<u8> {
     match parse_nvidia_smi_utilization(&stdout) {
         NvidiaUtilParse::Percent(pct) => Some(pct),
         NvidiaUtilParse::NotAvailable => {
-            // GB10 contingency: fall back to active compute apps. Any PID not equal to or
-            // descending from this daemon means another GPU workload is active (100% busy).
+            // GB10 contingency: fall back to active compute apps. Any PID that is not the
+            // caller's own means another GPU workload is active (100% busy).
             let apps_out =
                 run_probe_command(smi, &["--query-compute-apps=pid", "--format=csv,noheader"])
                     .await?;
             let pids = parse_nvidia_compute_app_pids(&apps_out)?;
-            if pids.into_iter().any(|pid| !is_self_or_descendant_pid(pid)) {
+            if pids.into_iter().any(|pid| !is_own(pid)) {
                 Some(100)
             } else {
                 Some(0)
