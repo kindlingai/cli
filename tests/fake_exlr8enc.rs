@@ -72,6 +72,8 @@ fn main() {
             "args": args,
             "url": url,
             "hf_cache": hf_cache,
+            "hf_endpoint": std::env::var("HF_ENDPOINT").ok(),
+            "has_hf_token": std::env::var_os("HF_TOKEN").is_some(),
             "cache_gb": cache_gb,
             "has_key": std::env::var("EXLR8ENC_KEY").is_ok(),
             "vram_mb": std::env::var("EXLR8ENC_VRAM_MB").ok(),

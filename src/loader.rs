@@ -82,6 +82,10 @@ pub fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
         }
     }
 
+    catalog_from_pins(pinned)
+}
+
+pub(crate) fn catalog_from_pins(pinned: BTreeSet<(String, String)>) -> LoaderCatalog {
     let models = pinned
         .into_iter()
         .map(|(repo, revision)| LoaderCatalogModel {

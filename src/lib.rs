@@ -1,6 +1,7 @@
 pub mod auth_cli;
 pub mod bench_cli;
 pub mod campfire_cli;
+mod campfire_loader;
 pub mod components;
 pub mod control;
 pub mod doctor;

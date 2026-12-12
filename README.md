@@ -9,7 +9,11 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 | Command | Purpose |
 |---|---|
 | `kindling run` | Start the foreground daemon service. |
-| `kindling login` | Link this machine through the Portal device code flow. |
+| `kindling campfire` | Watch for encoding work on the foreground GPU. |
+| `kindling campfire encode --job JOB` | Encode available slots for one job, then exit. Add `--watch` to stay online. |
+| `kindling campfire status` | Show contributor and runner status. |
+| `kindling campfire donate on` | Enable idle donation on a standalone daemon. Use `off` to stop. |
+| `kindling login` | Sign in with your Kindling account. |
 | `kindling status` | Show the running daemon status and active model instances. |
 | `kindling logs [target] [-n N] [-f]` | Show or follow daemon and model instance logs. |
 | `kindling logout` | Remove local machine credentials and desired state. |
@@ -30,6 +34,29 @@ brew install kindlingai/tap/kindling
 ```
 
 Prebuilt release tarballs for `linux-x64`, `linux-arm64`, and `darwin-arm64` are published on the [GitHub Releases](https://github.com/kindlingai/cli/releases) page.
+
+## Contribute to Campfire
+
+On Linux with a supported GPU or an Apple Silicon Mac, run:
+
+```sh
+kindling login
+kindling campfire
+```
+
+For a headless worker, use `kindling campfire --key-file /path/to/key` with a Campfire key file (mode `0600`). Stop the foreground worker with Ctrl-C. Stop any previous worker before switching.
+
+Each launch checks the signed stable channels for `exlr8enc` and `model-loader`. A network failure during the channel check allows an installed copy. Restart a watcher to pick up new releases. `--encoder-version` pins a version, and `--exlr8enc` selects a local binary. Portal-managed donation keeps its assigned encoder version.
+
+The encoder talks directly to Campfire. A separate loopback-only model-loader root caches ranges of the pinned checkpoints from `/api/jobs`. The default `--cache-gb 20` budget is split between the root and the encoder. Foreground and idle workers share layer Hessians under `<state>/campfire/shared-hess`.
+
+For a fleet, point foreground workers at a trusted model-loader **root** with a catalog of the active repositories and their revisions:
+
+```sh
+HF_ENDPOINT=http://root:7762/hf kindling campfire --shared-hess-cache /mnt/campfire/hess
+```
+
+This skips the local root. Configure gated access on the root. Workers keep their Hugging Face credentials off the mirror. A shared mount is optional.
 
 ## Build and test
 

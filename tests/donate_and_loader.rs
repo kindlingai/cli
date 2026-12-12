@@ -308,11 +308,15 @@ impl ComponentResolver for StaticComponentResolver {
         &'a self,
         _portal_url: &'a str,
         _paths: &'a Paths,
-        _name: &'a str,
+        name: &'a str,
         _version: &'a str,
         _backend: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<PathBuf, ComponentError>> + Send + 'a>> {
-        let res = self.result.lock().unwrap().clone();
+        let res = if name == "model-loader" {
+            Ok(find_test_binary("fake_model_loader"))
+        } else {
+            self.result.lock().unwrap().clone()
+        };
         Box::pin(async move { res.map_err(ComponentError::Unsupported) })
     }
 }
@@ -372,6 +376,15 @@ async fn spawn_mock_site(
                                     .body(Full::new(Bytes::from_static(b"{\"error\":\"denied\"}")))
                                     .unwrap()
                             }
+                        } else if method == Method::GET && path == "/api/jobs" {
+                            assert!(auth.is_none());
+                            let jobs = json!([
+                                {"job":"first","weights":{"hf":"org/model","revision":REV_A}},
+                                {"job":"second","weights":{"hf":"org/model","revision":REV_A}},
+                                {"job":"other","kind":"vproj","weights":{"hf":"org/other","revision":REV_B}},
+                                {"job":"invalid","weights":{"hf":"../escape","revision":REV_B}}
+                            ]);
+                            Response::new(Full::new(Bytes::from(jobs.to_string())))
                         } else if method == Method::DELETE && path == "/api/claims" {
                             let mut st = state.lock().unwrap();
                             st.claims_delete_calls += 1;
@@ -547,6 +560,28 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
         "fake_exlr8enc should append work"
     );
 
+    let loader_dir = mgr.donate_dir().join("loader");
+    let loader: Value =
+        serde_json::from_slice(&fs::read(loader_dir.join("started.json")).unwrap()).unwrap();
+    let encoder: Value =
+        serde_json::from_slice(&fs::read(mgr.work_dir().join("started.json")).unwrap()).unwrap();
+    assert_eq!(loader["models_count"], 1);
+    assert_eq!(loader["has_hf_token"], false);
+    assert_eq!(encoder["has_hf_token"], false);
+    assert_eq!(encoder["url"], site_url);
+    let listen = loader["listen"].as_str().unwrap();
+    assert!(listen.starts_with("127.0.0.1:"));
+    assert_eq!(encoder["hf_endpoint"], format!("http://{listen}/hf"));
+    assert_eq!(encoder["cache_gb"], "10");
+    assert!(
+        encoder["args"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|pair| pair[0] == "--shared-hess-cache"
+                && pair[1] == root.join("campfire/shared-hess").to_str().unwrap())
+    );
+
     // 4. 50% duty cycle stops after 1800 active seconds in an hour and resumes at next hour.
     // Use no hours restriction so clock.advance cleanly crosses the hour boundary.
     mgr.apply_desired(Some(spec.clone())).await;
@@ -598,6 +633,8 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
     assert!(!mgr.is_encoder_running().await);
     assert!(!mgr.key_file().exists(), "donate key must be removed");
     assert!(!mgr.hf_dir().exists(), "donate hf/ must be removed");
+    assert!(!loader_dir.exists(), "donation must remove its root store");
+    assert!(std::net::TcpStream::connect(listen).is_err());
     assert!(!mgr.work_dir().exists(), "donate work/ must be removed");
     {
         let st = site_state.lock().unwrap();
