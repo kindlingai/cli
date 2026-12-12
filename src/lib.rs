@@ -18,6 +18,7 @@ pub mod mentat;
 pub mod metrics;
 pub mod models_cli;
 pub mod net;
+pub mod osproc;
 pub mod paths;
 pub mod pause;
 pub mod proto;
