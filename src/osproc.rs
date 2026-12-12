@@ -31,6 +31,7 @@ pub fn terminate_pid(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
+        // shortcut: Windows has no SIGTERM, this is a hard kill; add a console ctrl event if graceful stop is needed
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
         let pid = Pid::from_u32(pid);
         let mut sys = System::new();
