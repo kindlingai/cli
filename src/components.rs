@@ -1,4 +1,5 @@
 use crate::paths::{Paths, write_atomic};
+use crate::paths::{bin_name, create_mode, is_executable, swap_dir_link};
 use crate::update::{
     ReleaseKeyring, SignatureAlgorithm, current_platform, release_keyring, validate_asset_url,
     verify_manifest_signature, verify_sha256_hex,
@@ -15,7 +16,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tar::{Archive, Builder, Header};
@@ -254,12 +254,10 @@ fn acquire_component_lock_sync(paths: &Paths, name: &str) -> Result<Flock<File>,
             .with_context(|| format!("failed to create {}", parent.display()))
             .map_err(ComponentError::Other)?;
     }
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .mode(0o644)
+    let mut opts = OpenOptions::new();
+    opts.create(true).read(true).write(true).truncate(false);
+    create_mode(&mut opts, 0o644);
+    let file = opts
         .open(&lock_path)
         .with_context(|| format!("failed to open component lock {}", lock_path.display()))
         .map_err(ComponentError::Other)?;
@@ -569,7 +567,7 @@ fn find_cached_component_bin(version_dir: &Path, name: &str) -> Option<PathBuf> 
         }
     }
 
-    let default_cached = version_dir.join(name);
+    let default_cached = version_dir.join(bin_name(name));
     if default_cached.is_file() {
         return Some(default_cached);
     }
@@ -844,16 +842,8 @@ pub fn repoint_component_current(paths: &Paths, name: &str, version: &str) -> an
     let comp_dir = paths.component_dir(name);
     fs::create_dir_all(&comp_dir)?;
     let current_link = paths.component_current_link(name);
-    let tmp_link = comp_dir.join(format!(".current.{}.tmp", std::process::id()));
-    let _ = fs::remove_file(&tmp_link);
-    symlink(version, &tmp_link)
-        .with_context(|| format!("failed to create temp symlink {}", tmp_link.display()))?;
-    if let Err(err) = fs::rename(&tmp_link, &current_link) {
-        let _ = fs::remove_file(&tmp_link);
-        return Err(err)
-            .with_context(|| format!("failed to repoint {} -> {version}", current_link.display()));
-    }
-    Ok(())
+    swap_dir_link(&current_link, Path::new(version))
+        .with_context(|| format!("failed to repoint {} -> {version}", current_link.display()))
 }
 
 pub fn read_component_current_version(paths: &Paths, name: &str) -> Option<String> {
@@ -1124,11 +1114,9 @@ fn verify_installed_version(
 }
 
 fn check_executable_mode(path: &Path) -> Result<(), ComponentError> {
-    let mode = fs::metadata(path)
-        .map_err(|e| ComponentError::Invalid(format!("stat {}: {e}", path.display())))?
-        .permissions()
-        .mode();
-    if mode & 0o111 == 0 {
+    fs::metadata(path)
+        .map_err(|e| ComponentError::Invalid(format!("stat {}: {e}", path.display())))?;
+    if !is_executable(path) {
         return Err(ComponentError::Invalid(format!(
             "binary {} is not executable",
             path.display()
@@ -1607,11 +1595,10 @@ fn write_executable_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
     let part_path = parent.join(format!(".{file_name}.{}.part", std::process::id()));
 
     let write_res = (|| -> anyhow::Result<()> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o755)
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        create_mode(&mut opts, 0o755);
+        let mut file = opts
             .open(&part_path)
             .with_context(|| format!("failed to create {}", part_path.display()))?;
         file.write_all(data)
@@ -1675,6 +1662,12 @@ mod tests {
     use tokio::net::TcpListener;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
 
     fn temp_paths(prefix: &str) -> (PathBuf, Paths) {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1965,8 +1958,8 @@ mod tests {
             .join("ripal.py");
         assert_eq!(bin_path, expected_path);
         assert_eq!(fs::read(&bin_path).unwrap(), payload);
-        let mode = fs::metadata(&bin_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o755);
+        #[cfg(unix)]
+        assert_eq!(mode_of(&bin_path), 0o755);
         assert_eq!(
             latest_installed_component_bin(&paths, COMPONENT_REALMARK),
             Some(expected_path.clone())
@@ -1993,14 +1986,8 @@ mod tests {
         assert_eq!(imported[0].version, "v19");
         assert_eq!(imported[0].asset_key, "any");
         assert_eq!(fs::read(&imported[0].bin_path).unwrap(), payload);
-        assert_eq!(
-            fs::metadata(&imported[0].bin_path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
+        #[cfg(unix)]
+        assert_eq!(mode_of(&imported[0].bin_path), 0o755);
 
         // Online portal export also selects "any" asset across any platform/backend.
         let portal_bundle = root.join("realmark-portal.tar.gz");
@@ -2106,8 +2093,8 @@ mod tests {
                 .join("exlr8enc")
         );
         assert_eq!(fs::read(&bin_path).unwrap(), payload);
-        let mode = fs::metadata(&bin_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o755);
+        #[cfg(unix)]
+        assert_eq!(mode_of(&bin_path), 0o755);
         assert!(!old_dir.exists(), "old version directory should be pruned");
         assert_eq!(
             read_component_current_version(&paths, "exlr8enc").as_deref(),
@@ -2233,22 +2220,10 @@ mod tests {
         assert_eq!(fs::read(vdir.join("mentatd")).unwrap(), mentatd_bytes);
         assert_eq!(fs::read(vdir.join("mentatd-serve")).unwrap(), serve_bytes);
         assert!(!vdir.join("README.md").exists());
-        assert_eq!(
-            fs::metadata(vdir.join("mentatd"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::metadata(vdir.join("mentatd-serve"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
+        #[cfg(unix)]
+        assert_eq!(mode_of(&vdir.join("mentatd")), 0o755);
+        #[cfg(unix)]
+        assert_eq!(mode_of(&vdir.join("mentatd-serve")), 0o755);
 
         let checks = verify_components(&paths, &pubkey);
         assert_eq!(checks.len(), 1);

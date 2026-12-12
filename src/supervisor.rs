@@ -11,7 +11,7 @@ use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
 use crate::osproc::{kill_pid, terminate_pid};
-use crate::paths::{Paths, read_trimmed_secret, write_atomic};
+use crate::paths::{Paths, create_mode, read_trimmed_secret, set_mode, write_atomic};
 use crate::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, DonateStatus,
     FetchProgress, HealthInstance, InstanceReason, InstanceState, InstanceStatus, LinkReport,
@@ -2238,19 +2238,11 @@ fn append_instance_refusal_log(
     let ts = format_utc_timestamp();
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o644);
-    }
+    create_mode(&mut opts, 0o644);
     if let Ok(mut f) = opts.open(&log_path) {
         let _ = writeln!(f, "[{ts}] kindling: refused ({reason_str}): {detail}");
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&log_path, fs::Permissions::from_mode(0o644));
-    }
+    let _ = set_mode(&log_path, 0o644);
 }
 
 pub fn open_truncated_log(path: &Path) -> std::io::Result<(fs::File, fs::File)> {
@@ -2277,18 +2269,10 @@ pub fn open_truncated_log(path: &Path) -> std::io::Result<(fs::File, fs::File)> 
     let stdout_file = {
         let mut opts = OpenOptions::new();
         opts.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o644);
-        }
+        create_mode(&mut opts, 0o644);
         opts.open(path)?
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
-    }
+    let _ = set_mode(path, 0o644);
     let stderr_file = stdout_file.try_clone()?;
     Ok((stdout_file, stderr_file))
 }

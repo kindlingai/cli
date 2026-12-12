@@ -32,7 +32,6 @@ pub mod update;
 pub mod ws;
 
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -142,7 +141,7 @@ pub fn resolve_tesserax_bin_from(
     // 2. Managed component: <state>/components/tesserax/current/tesserax or latest installed version.
     let component_current = paths
         .component_current_link(components::COMPONENT_TESSERAX)
-        .join("tesserax");
+        .join(paths::TESSERAX_BIN);
     if component_current.is_file() {
         return Some(component_current);
     }
@@ -156,7 +155,7 @@ pub fn resolve_tesserax_bin_from(
     if let Some(exe) = exe_path
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join("tesserax");
+        let sibling = dir.join(paths::TESSERAX_BIN);
         if sibling.is_file() {
             return Some(sibling);
         }
@@ -169,21 +168,14 @@ pub fn resolve_tesserax_bin_from(
     // 4. `tesserax` on PATH.
     if let Some(path_var) = path_env {
         for dir in std::env::split_paths(path_var) {
-            let candidate = dir.join("tesserax");
-            if is_executable_file(&candidate) {
+            let candidate = dir.join(paths::TESSERAX_BIN);
+            if paths::is_executable(&candidate) {
                 return Some(candidate);
             }
         }
     }
 
     None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
 }
 
 pub fn tesserax_binary(paths: &paths::Paths) -> PathBuf {
@@ -217,9 +209,7 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, b"#!/bin/sh\necho ok\n").unwrap();
-        let mut perms = fs::metadata(path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(path, perms).unwrap();
+        paths::set_mode(path, 0o755).unwrap();
     }
 
     #[test]
@@ -230,12 +220,12 @@ mod tests {
         paths.ensure_layout().unwrap();
 
         let path_dir = base.join("path-bin");
-        let path_tesserax = path_dir.join("tesserax");
+        let path_tesserax = path_dir.join(paths::TESSERAX_BIN);
         write_exec(&path_tesserax);
         let path_env = OsString::from(path_dir.as_os_str());
 
         let exe_dir = base.join("exe-dir");
-        let fake_exe = exe_dir.join("kindling");
+        let fake_exe = exe_dir.join(paths::KINDLING_BIN);
         write_exec(&fake_exe);
 
         // 4. Only on PATH -> returns PATH binary.
@@ -245,7 +235,7 @@ mod tests {
         );
 
         // 3. Legacy sibling <exe_dir>/tesserax beats PATH.
-        let sibling = exe_dir.join("tesserax");
+        let sibling = exe_dir.join(paths::TESSERAX_BIN);
         write_exec(&sibling);
         assert_eq!(
             resolve_tesserax_bin_from(&paths, None, None, Some(&fake_exe), Some(&path_env)),
@@ -255,10 +245,10 @@ mod tests {
         // 2b. Latest version under <state>/components/tesserax/ beats sibling.
         let v1_bin = paths
             .component_version_dir("tesserax", "0.6.11")
-            .join("tesserax");
+            .join(paths::TESSERAX_BIN);
         let v2_bin = paths
             .component_version_dir("tesserax", "0.6.12")
-            .join("tesserax");
+            .join(paths::TESSERAX_BIN);
         write_exec(&v1_bin);
         write_exec(&v2_bin);
         assert_eq!(
@@ -270,7 +260,11 @@ mod tests {
         repoint_component_current(&paths, "tesserax", "0.6.11").unwrap();
         assert_eq!(
             resolve_tesserax_bin_from(&paths, None, None, Some(&fake_exe), Some(&path_env)),
-            Some(paths.component_current_link("tesserax").join("tesserax"))
+            Some(
+                paths
+                    .component_current_link("tesserax")
+                    .join(paths::TESSERAX_BIN)
+            )
         );
 
         // 1b. KINDLING_TESSERAX_BIN env var beats component cache.
@@ -316,7 +310,7 @@ mod tests {
         // Version directory without current symlink can be inferred from resolved binary path.
         let v_bin = paths
             .component_version_dir("tesserax", "0.7.0")
-            .join("tesserax");
+            .join(paths::TESSERAX_BIN);
         write_exec(&v_bin);
         assert_eq!(
             resolve_installed_tesserax_version(&paths, Some(&v_bin)),
@@ -331,7 +325,7 @@ mod tests {
         // Once components/tesserax/current points to 0.7.1, it wins over compiled-in TESSERAX_VERSION.
         let v2_bin = paths
             .component_version_dir("tesserax", "0.7.1")
-            .join("tesserax");
+            .join(paths::TESSERAX_BIN);
         write_exec(&v2_bin);
         repoint_component_current(&paths, "tesserax", "0.7.1").unwrap();
         assert_eq!(resolve_installed_tesserax_version(&paths, None), "0.7.1");
