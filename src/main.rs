@@ -4505,8 +4505,8 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             if read_live_pid(&pid_file).is_some() {
                 stop_pid_file(&pid_file, Duration::from_secs(10)).await;
             }
-            let sock_path = loader_dir.join("model-loader.sock");
-            let _ = fs::remove_file(&sock_path);
+            #[cfg(unix)]
+            let _ = fs::remove_file(loader_dir.join("model-loader.sock"));
 
             let cfg = StandaloneLoaderConfig {
                 version,
@@ -4536,6 +4536,11 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             osproc::detach(&mut cmd);
             cmd.args(&args);
             apply_base_env(&mut cmd, &loader_dir);
+            #[cfg(windows)]
+            cmd.env(
+                "MODEL_LOADER_LOCAL_TOKEN",
+                kindling::loader::write_local_token(&paths)?,
+            );
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
                 .stderr(Stdio::from(stderr_file));
@@ -4549,7 +4554,7 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut ready = false;
             while Instant::now() < deadline {
-                if sock_path.exists() && query_loader_catalog_sync(&sock_path).is_some() {
+                if query_loader_catalog_sync(&loader_dir).is_some() {
                     ready = true;
                     break;
                 }

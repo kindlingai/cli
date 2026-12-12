@@ -325,18 +325,12 @@ pub fn remove_cached_model(paths: &Paths, repo: &str, force: bool) -> Result<Rem
             )?;
 
             let loader_name = loader_model_name(&normalized);
-            let sock_path = paths.loader_dir().join("model-loader.sock");
-            if sock_path.exists() {
-                let _ = crate::loader::delete_loader_request_sync(&sock_path, &loader_name);
-            }
+            let _ = crate::loader::delete_loader_request_sync(&paths.loader_dir(), &loader_name);
             try_remove_dir(paths.loader_dir().join("models").join(&loader_name), None)?;
         }
         None => {
             try_remove_dir(paths.weights_dir().join(name), None)?;
-            let sock_path = paths.loader_dir().join("model-loader.sock");
-            if sock_path.exists() {
-                let _ = crate::loader::delete_loader_request_sync(&sock_path, name);
-            }
+            let _ = crate::loader::delete_loader_request_sync(&paths.loader_dir(), name);
             try_remove_dir(paths.loader_dir().join("models").join(name), None)?;
         }
     }

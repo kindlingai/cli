@@ -253,6 +253,14 @@ pub fn apply_tesserax_env(
     }
     if let Some(store) = loader_store {
         cmd.env("MODEL_LOADER_STORE", store);
+        #[cfg(windows)]
+        {
+            cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
+            if let Some(token) = crate::paths::read_trimmed_secret(&paths.loader_local_token_file())
+            {
+                cmd.env("MODEL_LOADER_LOCAL_TOKEN", token);
+            }
+        }
     }
     if let Some(hf_token) = crate::paths::read_trimmed_secret(&paths.hf_token_file()) {
         cmd.env("HF_TOKEN", hf_token);

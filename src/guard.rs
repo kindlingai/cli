@@ -901,17 +901,15 @@ pub fn process_remove_weights(
 
 fn delete_loader_weights(paths: &Paths, model_name: &str) -> bool {
     let mut removed = false;
-    let sock_path = paths.loader_dir().join("model-loader.sock");
-    if sock_path.exists() {
-        if crate::loader::delete_loader_request_sync(&sock_path, model_name) {
+    let loader_dir = paths.loader_dir();
+    if crate::loader::delete_loader_request_sync(&loader_dir, model_name) {
+        removed = true;
+    }
+    for req_name in crate::loader::find_loader_requests_for_model_sync(&loader_dir, model_name) {
+        if req_name != model_name
+            && crate::loader::delete_loader_request_sync(&loader_dir, &req_name)
+        {
             removed = true;
-        }
-        for req_name in crate::loader::find_loader_requests_for_model_sync(&sock_path, model_name) {
-            if req_name != model_name
-                && crate::loader::delete_loader_request_sync(&sock_path, &req_name)
-            {
-                removed = true;
-            }
         }
     }
     let stale_dir = paths.loader_dir().join("models").join(model_name);
