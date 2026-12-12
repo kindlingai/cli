@@ -4,6 +4,8 @@ use crate::mentat::{
     MentatManager, detect_running_standalone_mentat, fetch_mentat_live_status, read_live_pid,
 };
 use crate::net::{Interface, interfaces, is_ip_in_local_networks};
+#[cfg(windows)]
+use crate::paths::read_trimmed_secret;
 use crate::paths::{Paths, bin_name, is_executable, write_atomic};
 use crate::proto::{DesiredInstance, DesiredModelLoader, LoaderState, LoaderStatus};
 use crate::recipe::validate_recipe;
@@ -15,12 +17,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::SocketAddrV4;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(windows)]
+use tokio::net::TcpStream;
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
@@ -36,6 +42,39 @@ const CRASH_BACKOFF_SECS: [u64; 5] = [2, 4, 8, 16, 32];
 const MAX_CRASHES_IN_WINDOW: usize = 6;
 const SOCKET_NAME: &str = "model-loader.sock";
 const UNIX_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const LOCAL_TOKEN_NAME: &str = "local-token";
+
+/// Windows has no unix sockets: model-loader serves its local API on loopback TCP
+/// and every request carries `MODEL_LOADER_LOCAL_TOKEN` as a bearer token.
+#[cfg(windows)]
+pub const LOADER_LOCAL_ADDR: &str = "127.0.0.1:7763";
+
+#[cfg(unix)]
+fn local_listen_arg() -> String {
+    format!("unix:{SOCKET_NAME}")
+}
+
+#[cfg(windows)]
+fn local_listen_arg() -> String {
+    LOADER_LOCAL_ADDR.to_string()
+}
+
+/// Writes a fresh local-API token for the next model-loader spawn and returns it.
+/// The caller must pass it as `MODEL_LOADER_LOCAL_TOKEN`; never log it.
+#[cfg(windows)]
+pub fn write_local_token(paths: &Paths) -> Result<String> {
+    let token = crate::supervisor::generate_internal_key();
+    write_atomic(&paths.loader_local_token_file(), token.as_bytes(), true)?;
+    Ok(token)
+}
+
+fn local_request(method: &str, path: &str, token: Option<&str>) -> String {
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\n{auth}Connection: close\r\n\r\n")
+}
 
 /// Converts a Hugging Face `owner/name` repo ID into a valid `model-loader` v0.2.0
 /// catalog model name (must not contain `/`).
@@ -161,30 +200,49 @@ fn parse_http_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
     Some((code, raw[header_end + 4..].to_vec()))
 }
 
-fn unix_http_request_sync(sock_path: &Path, method: &str, path: &str) -> Option<(u16, Vec<u8>)> {
-    let mut stream = StdUnixStream::connect(sock_path).ok()?;
+#[cfg(unix)]
+fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option<(u16, Vec<u8>)> {
+    let mut stream = StdUnixStream::connect(loader_dir.join(SOCKET_NAME)).ok()?;
     let _ = stream.set_read_timeout(Some(UNIX_SYNC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(UNIX_SYNC_TIMEOUT));
-    let req = format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-    stream.write_all(req.as_bytes()).ok()?;
+    stream
+        .write_all(local_request(method, path, None).as_bytes())
+        .ok()?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).ok()?;
     parse_http_response(&raw)
 }
 
-/// Sends `DELETE /requests/<name>` over the model-loader unix socket.
+#[cfg(windows)]
+fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option<(u16, Vec<u8>)> {
+    use std::net::{SocketAddr, TcpStream};
+    // A missing token file means the loader was never started.
+    let token = read_trimmed_secret(&loader_dir.join(LOCAL_TOKEN_NAME))?;
+    let addr: SocketAddr = LOADER_LOCAL_ADDR.parse().ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, UNIX_SYNC_TIMEOUT).ok()?;
+    let _ = stream.set_read_timeout(Some(UNIX_SYNC_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(UNIX_SYNC_TIMEOUT));
+    stream
+        .write_all(local_request(method, path, Some(&token)).as_bytes())
+        .ok()?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).ok()?;
+    parse_http_response(&raw)
+}
+
+/// Sends `DELETE /requests/<name>` over the model-loader local API.
 /// Returns `true` on HTTP 2xx, `false` on 404 or connection error.
-pub fn delete_loader_request_sync(sock_path: &Path, name: &str) -> bool {
+pub fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
     let path = format!("/requests/{name}");
     matches!(
-        unix_http_request_sync(sock_path, "DELETE", &path),
+        unix_http_request_sync(loader_dir, "DELETE", &path),
         Some((200..=299, _))
     )
 }
 
 /// Lists active request names targeting `model_name` via `GET /requests`.
-pub fn find_loader_requests_for_model_sync(sock_path: &Path, model_name: &str) -> Vec<String> {
-    let Some((200, body)) = unix_http_request_sync(sock_path, "GET", "/requests") else {
+pub fn find_loader_requests_for_model_sync(loader_dir: &Path, model_name: &str) -> Vec<String> {
+    let Some((200, body)) = unix_http_request_sync(loader_dir, "GET", "/requests") else {
         return Vec::new();
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) else {
@@ -208,14 +266,37 @@ pub fn find_loader_requests_for_model_sync(sock_path: &Path, model_name: &str) -
         .collect()
 }
 
-async fn check_loader_catalog_ready(sock_path: &Path) -> bool {
-    let Ok(Ok(mut stream)) =
-        tokio::time::timeout(Duration::from_secs(1), UnixStream::connect(sock_path)).await
-    else {
-        return false;
-    };
-    let req = b"GET /catalog HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    if tokio::time::timeout(Duration::from_secs(1), stream.write_all(req))
+async fn check_loader_catalog_ready(loader_dir: &Path) -> bool {
+    let connect_timeout = Duration::from_secs(1);
+    #[cfg(unix)]
+    {
+        let sock = loader_dir.join(SOCKET_NAME);
+        let Ok(Ok(stream)) = tokio::time::timeout(connect_timeout, UnixStream::connect(sock)).await
+        else {
+            return false;
+        };
+        catalog_ready_over(stream, None).await
+    }
+    #[cfg(windows)]
+    {
+        let Some(token) = read_trimmed_secret(&loader_dir.join(LOCAL_TOKEN_NAME)) else {
+            return false;
+        };
+        let Ok(Ok(stream)) =
+            tokio::time::timeout(connect_timeout, TcpStream::connect(LOADER_LOCAL_ADDR)).await
+        else {
+            return false;
+        };
+        catalog_ready_over(stream, Some(&token)).await
+    }
+}
+
+async fn catalog_ready_over<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    token: Option<&str>,
+) -> bool {
+    let req = local_request("GET", "/catalog", token);
+    if tokio::time::timeout(Duration::from_secs(1), stream.write_all(req.as_bytes()))
         .await
         .is_err()
     {
@@ -247,7 +328,7 @@ pub fn build_loader_serve_args(
         "--listen".to_string(),
         listen.to_string(),
         "--local-listen".to_string(),
-        format!("unix:{SOCKET_NAME}"),
+        local_listen_arg(),
     ];
 
     if let Some(url) = mentat_http_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -271,17 +352,17 @@ pub fn build_loader_serve_args(
     args
 }
 
-/// Queries `GET /catalog` on the local `model-loader` Unix socket.
-pub fn query_loader_catalog_sync(sock_path: &Path) -> Option<Value> {
-    let (200, body) = unix_http_request_sync(sock_path, "GET", "/catalog")? else {
+/// Queries `GET /catalog` on the local `model-loader` API.
+pub fn query_loader_catalog_sync(loader_dir: &Path) -> Option<Value> {
+    let (200, body) = unix_http_request_sync(loader_dir, "GET", "/catalog")? else {
         return None;
     };
     serde_json::from_slice(&body).ok()
 }
 
-/// Queries `GET /requests` on the local `model-loader` Unix socket.
-pub fn query_loader_requests_sync(sock_path: &Path) -> Option<Value> {
-    let (200, body) = unix_http_request_sync(sock_path, "GET", "/requests")? else {
+/// Queries `GET /requests` on the local `model-loader` API.
+pub fn query_loader_requests_sync(loader_dir: &Path) -> Option<Value> {
+    let (200, body) = unix_http_request_sync(loader_dir, "GET", "/requests")? else {
         return None;
     };
     serde_json::from_slice(&body).ok()
@@ -363,6 +444,12 @@ impl LoaderManager {
 
     pub fn socket_file(&self) -> PathBuf {
         self.loader_dir().join(SOCKET_NAME)
+    }
+
+    /// Drops a stale unix socket file; Windows serves over loopback TCP and has none.
+    fn remove_socket_file(&self) {
+        #[cfg(unix)]
+        let _ = fs::remove_file(self.socket_file());
     }
 
     pub async fn state(&self) -> LoaderState {
@@ -484,7 +571,7 @@ impl LoaderManager {
     pub async fn cleanup_on_revoke(&self) {
         self.stop_inner(LoaderState::Off).await;
         let _ = fs::remove_file(self.catalog_file());
-        let _ = fs::remove_file(self.socket_file());
+        self.remove_socket_file();
     }
 
     async fn stop_inner(&self, next_state: LoaderState) {
@@ -508,7 +595,6 @@ impl LoaderManager {
         let mut crash_times: VecDeque<Instant> = VecDeque::new();
         let store_dir = self.loader_dir();
         let log_path = store_dir.join("log");
-        let sock_path = self.socket_file();
 
         loop {
             if *stop_rx.borrow() {
@@ -551,7 +637,7 @@ impl LoaderManager {
                 return;
             };
 
-            let _ = fs::remove_file(&sock_path);
+            self.remove_socket_file();
 
             let effective_mentat_url = self
                 .active_mentat_http_url()
@@ -569,6 +655,19 @@ impl LoaderManager {
 
             // Cleared env: base env only. NEVER pass HF_TOKEN.
             crate::machine::apply_base_env(cmd.as_std_mut(), &store_dir);
+            #[cfg(windows)]
+            match write_local_token(&self.paths) {
+                Ok(token) => {
+                    cmd.env("MODEL_LOADER_LOCAL_TOKEN", token);
+                }
+                Err(err) => {
+                    eprintln!("kindling: failed to write model-loader local token: {err}");
+                    if !self.handle_crash(&mut crash_times, &mut stop_rx).await {
+                        return;
+                    }
+                    continue;
+                }
+            }
 
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
@@ -585,18 +684,18 @@ impl LoaderManager {
                 }
             };
 
-            // Wait for local unix socket readiness (`GET /catalog` == 200).
+            // Wait for local API readiness (`GET /catalog` == 200).
             let mut ready = false;
             loop {
                 if *stop_rx.borrow() {
                     terminate_child_with_grace(&mut child, LOADER_STOP_GRACE).await;
-                    let _ = fs::remove_file(&sock_path);
+                    self.remove_socket_file();
                     return;
                 }
                 if let Ok(Some(_)) = child.try_wait() {
                     break;
                 }
-                if sock_path.exists() && check_loader_catalog_ready(&sock_path).await {
+                if check_loader_catalog_ready(&store_dir).await {
                     ready = true;
                     *self.state.write().await = LoaderState::Running;
                     break;
@@ -606,7 +705,7 @@ impl LoaderManager {
                     _ = stop_rx.changed() => {
                         if *stop_rx.borrow() {
                             terminate_child_with_grace(&mut child, LOADER_STOP_GRACE).await;
-                            let _ = fs::remove_file(&sock_path);
+                            self.remove_socket_file();
                             return;
                         }
                     }
@@ -619,14 +718,14 @@ impl LoaderManager {
                     _ = stop_rx.changed() => {
                         if *stop_rx.borrow() {
                             terminate_child_with_grace(&mut child, LOADER_STOP_GRACE).await;
-                            let _ = fs::remove_file(&sock_path);
+                            self.remove_socket_file();
                             return;
                         }
                     }
                 }
             }
 
-            let _ = fs::remove_file(&sock_path);
+            self.remove_socket_file();
             if *stop_rx.borrow() {
                 return;
             }
@@ -759,16 +858,9 @@ pub fn query_standalone_loader_status(paths: &Paths) -> Result<StandaloneLoaderS
     let cfg = load_standalone_loader_config(paths)?;
     let pid = read_live_pid(&paths.loader_pid_file());
     let sock_path = paths.loader_dir().join(SOCKET_NAME);
-    let catalog = if sock_path.exists() {
-        query_loader_catalog_sync(&sock_path)
-    } else {
-        None
-    };
-    let requests = if sock_path.exists() {
-        query_loader_requests_sync(&sock_path)
-    } else {
-        None
-    };
+    let loader_dir = paths.loader_dir();
+    let catalog = query_loader_catalog_sync(&loader_dir);
+    let requests = query_loader_requests_sync(&loader_dir);
     let socket_ready = catalog.is_some();
 
     let catalog_models = catalog
@@ -920,6 +1012,33 @@ mod tests {
     use super::*;
     use crate::proto::InstanceKnobs;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn serve_args_pick_local_listen_per_os() {
+        let args = build_loader_serve_args(
+            Path::new("store"),
+            Path::new("catalog.toml"),
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LOADER_PORT),
+            &[],
+            None,
+        );
+        let i = args.iter().position(|a| a == "--local-listen").unwrap();
+        let want = if cfg!(windows) {
+            "127.0.0.1:7763"
+        } else {
+            "unix:model-loader.sock"
+        };
+        assert_eq!(args[i + 1], want);
+    }
+
+    #[test]
+    fn local_request_adds_bearer_only_with_token() {
+        assert!(!local_request("GET", "/catalog", None).contains("Authorization"));
+        assert!(
+            local_request("GET", "/catalog", Some("tok"))
+                .contains("Authorization: Bearer tok\r\nConnection: close\r\n\r\n")
+        );
+    }
 
     fn sample_instance(id: &str, gated: bool, hf: &str, extra: Option<&str>) -> DesiredInstance {
         let extra_block = match extra {
