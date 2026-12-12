@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
-PLATFORM_ORDER = ("linux-x64", "linux-arm64", "darwin-arm64")
+PLATFORM_ORDER = ("linux-x64", "linux-arm64", "darwin-arm64", "windows-x64")
 REQUIRED_PLATFORMS = ("linux-x64", "linux-arm64")
 COMPONENT_NAMES = ("tesserax", "model-loader", "mentat", "exlr8enc", "realmark")
 COMPONENT_BACKENDS = ("cuda", "rocm", "metal", "intel")
@@ -212,8 +212,9 @@ def package_release(
         raise SystemExit(f"Tesserax binary not found: {tesserax_bin}")
 
     created: list[pathlib.Path] = []
+    exe = ".exe" if platform == "windows-x64" else ""
     slim_path = out_dir / f"kindling-{version}-{platform}.tar.gz"
-    _write_release_tarball(slim_path, [("kindling", kindling_bin)])
+    _write_release_tarball(slim_path, [(f"kindling{exe}", kindling_bin)])
     created.append(slim_path)
     print(f"{sha256_file(slim_path)}  {slim_path.name}")
 
@@ -221,7 +222,7 @@ def package_release(
         bundled_path = out_dir / f"kindling-{version}-{platform}-bundled.tar.gz"
         _write_release_tarball(
             bundled_path,
-            [("kindling", kindling_bin), ("tesserax", tesserax_bin)],
+            [(f"kindling{exe}", kindling_bin), (f"tesserax{exe}", tesserax_bin)],
         )
         created.append(bundled_path)
         print(f"{sha256_file(bundled_path)}  {bundled_path.name}")
@@ -262,7 +263,8 @@ def build_manifest(
             }
 
     if prefer_bundled:
-        missing_bundled = [p for p in PLATFORM_ORDER if p not in bundled_assets]
+        # Windows never bundles tesserax
+        missing_bundled = [p for p in PLATFORM_ORDER if p != "windows-x64" and p not in bundled_assets]
         if missing_bundled:
             raise SystemExit(
                 f"Missing required bundled platform tarballs in {dist_dir}: {', '.join(missing_bundled)}"
@@ -518,6 +520,16 @@ def _hash_binaries_in_tarball(tarball_path: pathlib.Path, target_files: list[str
     return found
 
 
+def _top_level_dlls(tarball_path: pathlib.Path) -> list[str]:
+    with tarfile.open(tarball_path, mode="r:gz") as tf:
+        names = {
+            m.name.removeprefix("./")
+            for m in tf.getmembers()
+            if m.isfile() and "/" not in m.name.removeprefix("./") and m.name.lower().endswith(".dll")
+        }
+    return sorted(names)
+
+
 def publish_component(
     name: str,
     version: str,
@@ -601,12 +613,21 @@ def publish_component(
                 src_path_part = raw_source.name
 
             is_tarball = src_path_part.endswith(".tar.gz") or src_path_part.endswith(".tgz")
-            keep_tarball = is_tarball and (preserve_archive or len(resolved_files) > 1)
+            win = key.startswith("windows-")
+            key_bin = resolved_bin + ".exe" if win and "." not in resolved_bin else resolved_bin
+            key_files = [f + ".exe" if win and "." not in f else f for f in resolved_files] or [key_bin]
+            if win and is_tarball:
+                # runtime DLLs shipped beside the exe
+                for dll in _top_level_dlls(raw_source):
+                    if not SAFE_BIN_RE.fullmatch(dll):
+                        raise SystemExit(f"Invalid DLL name in {src_path_part}: {dll!r}")
+                    if dll not in key_files:
+                        key_files.append(dll)
+            keep_tarball = is_tarball and (preserve_archive or len(key_files) > 1)
             asset_entry: dict[str, object]
 
             if keep_tarball:
-                target_list = resolved_files if resolved_files else [resolved_bin]
-                file_hashes = _hash_binaries_in_tarball(raw_source, target_list)
+                file_hashes = _hash_binaries_in_tarball(raw_source, key_files)
                 if not is_http:
                     archive_name = f"{name}-{version}-{key}.tar.gz"
                     r2_key = f"components/{name}/{version}/{key}/{archive_name}"
@@ -617,32 +638,32 @@ def publish_component(
                 asset_entry = {
                     "url": asset_url,
                     "sha256": sha256_file(raw_source),
-                    "bin": resolved_bin,
+                    "bin": key_bin,
                     "format": "tar.gz",
-                    "files": target_list,
+                    "files": key_files,
                     "file_sha256s": file_hashes,
                 }
             elif is_tarball:
                 extracted = td_path / f"bin-{key}"
-                _extract_binary_from_tarball(raw_source, resolved_bin, extracted)
+                _extract_binary_from_tarball(raw_source, key_bin, extracted)
                 final_bin_path = extracted
-                r2_bin_key = f"components/{name}/{version}/{key}/{resolved_bin}"
+                r2_bin_key = f"components/{name}/{version}/{key}/{key_bin}"
                 uploads.append((r2_bin_key, final_bin_path, "application/octet-stream"))
                 asset_url = f"{base}/{r2_bin_key}"
                 asset_entry = {
                     "url": asset_url,
                     "sha256": sha256_file(final_bin_path),
-                    "bin": resolved_bin,
+                    "bin": key_bin,
                 }
             elif not is_http:
                 final_bin_path = raw_source
-                r2_bin_key = f"components/{name}/{version}/{key}/{resolved_bin}"
+                r2_bin_key = f"components/{name}/{version}/{key}/{key_bin}"
                 uploads.append((r2_bin_key, final_bin_path, "application/octet-stream"))
                 asset_url = f"{base}/{r2_bin_key}"
                 asset_entry = {
                     "url": asset_url,
                     "sha256": sha256_file(final_bin_path),
-                    "bin": resolved_bin,
+                    "bin": key_bin,
                 }
             else:
                 final_bin_path = raw_source
@@ -650,7 +671,7 @@ def publish_component(
                 asset_entry = {
                     "url": asset_url,
                     "sha256": sha256_file(final_bin_path),
-                    "bin": resolved_bin,
+                    "bin": key_bin,
                 }
 
             manifest_assets[key] = asset_entry
@@ -784,7 +805,7 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument(
         "--platform-only",
         action="store_true",
-        help="Require platform-only asset keys (linux-x64, linux-arm64, darwin-arm64) without backend suffix",
+        help="Require platform-only asset keys (linux-x64, linux-arm64, darwin-arm64, windows-x64) without backend suffix",
     )
     p_comp.add_argument(
         "--preserve-archive",
