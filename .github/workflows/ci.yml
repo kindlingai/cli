@@ -25,8 +25,12 @@ jobs:
         os:
           - ubuntu-latest
           - macos-15
+          - windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
