@@ -169,6 +169,7 @@ fn sample_instance(id: &str, name: &str) -> DesiredInstance {
         catalog_id: name.to_string(),
         revision: 1,
         workload: "llm".to_string(),
+        profile: None,
         gated: false,
         recipe_toml: format!(
             r#"name = "{name}"

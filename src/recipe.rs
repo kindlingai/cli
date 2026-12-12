@@ -11,6 +11,7 @@ const ALLOWED_TOP_LEVEL: &[&str] = &[
     "serve",
     "lower",
     "config",
+    "draft",
     "default_profile",
     "profile",
 ];
@@ -29,7 +30,7 @@ const ALLOWED_WEIGHTS_EXTRA: &[&str] = &[
 // Safe fields of `tessera_recipe::Profile`.
 // `names`, `module`, and `script` are strictly excluded because they accept local paths/WASM/scripts.
 const ALLOWED_PROFILE: &[&str] = &[
-    "about", "filter", "weights", "lower", "serve", "unset", "config",
+    "about", "filter", "weights", "lower", "draft", "serve", "unset", "config",
 ];
 
 const ALLOWED_PROFILE_FILTER: &[&str] = &[
@@ -50,8 +51,10 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
 // - `vad` is excluded because it accepts local paths.
 // - `draft` is restricted to literal "auto".
 // - `vision_path` is restricted to literals "auto", "off", or "none".
-// - `kv_store` is restricted to literals "off" or "none".
-// - `no_host_embed` and `allow_weight_streaming` are restricted to boolean values.
+// - `kv_store` is restricted to "off", "none", or in-memory tiers (see `is_safe_kv_store`).
+// - `reads` is restricted to "cached", "direct", or "mmap".
+// - `read_threads` is restricted to positive integers.
+// - `attic`, `no_host_embed` and `allow_weight_streaming` are restricted to boolean values.
 const ALLOWED_SERVE: &[&str] = &[
     "task",
     "served_model_name",
@@ -71,6 +74,9 @@ const ALLOWED_SERVE: &[&str] = &[
     "vision_path",
     "no_host_embed",
     "allow_weight_streaming",
+    "attic",
+    "reads",
+    "read_threads",
     "mtp",
     "spec_len",
     "spec_adaptive",
@@ -182,6 +188,78 @@ pub fn is_valid_safe_string(s: &str) -> bool {
     true
 }
 
+/// Checks a `/`-separated path that stays inside its base directory: every segment is
+/// non-empty and starts with neither `.` nor `~`, and the string has no `\\`, NUL or `:`.
+pub fn is_valid_relative_path(s: &str) -> bool {
+    !s.contains(['\\', '\0', ':'])
+        && s.split('/')
+            .all(|seg| !seg.is_empty() && !seg.starts_with(['.', '~']))
+}
+
+/// Checks `N`, `N.N` followed by `M`, `G` or `T`, where the number is positive.
+fn is_kv_size(s: &str) -> bool {
+    let Some(num) = s.strip_suffix(['M', 'G', 'T']) else {
+        return false;
+    };
+    let (int, frac) = num.split_once('.').unwrap_or((num, "0"));
+    [int, frac]
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && num.bytes().any(|b| matches!(b, b'1'..=b'9'))
+}
+
+/// Accepts `off`, `none`, or `;`-separated host-memory tiers: `ram:` or `mem:` with
+/// `size` (required), `keep`, `name`, `cache`, `spare_ram_cache`, `spare_ram_floor`,
+/// and `cache:<name>,kind=spare_ram[,floor=<size>]` definitions. `ssd:`, `remote:`,
+/// `@file` and tier options that name hosts or groups are rejected.
+fn is_safe_kv_store(spec: &str) -> bool {
+    if matches!(spec, "off" | "none") {
+        return true;
+    }
+    let mut any = false;
+    for entry in spec.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+        any = true;
+        let mut parts = entry.split(',').map(str::trim);
+        let head = parts.next().unwrap_or_default();
+        let cache = head.strip_prefix("cache:");
+        if cache.is_none() && !matches!(head, "ram:" | "mem:") {
+            return false;
+        }
+        if cache.is_some_and(|name| !is_hf_segment(name)) {
+            return false;
+        }
+        let (mut sized, mut spare) = (false, false);
+        for opt in parts.filter(|o| !o.is_empty()) {
+            let Some((k, v)) = opt.split_once('=') else {
+                return false;
+            };
+            let (k, v) = (k.trim(), v.trim());
+            let ok = match (cache.is_some(), k) {
+                (false, "size") => {
+                    sized = true;
+                    is_kv_size(v)
+                }
+                (false, "keep") => matches!(v, "system" | "sessions" | "all"),
+                (false, "name" | "cache") => is_hf_segment(v),
+                (false, "spare_ram_cache") => matches!(v, "on" | "off" | "true" | "false"),
+                (false, "spare_ram_floor") | (true, "floor") => is_kv_size(v),
+                (true, "kind") => {
+                    spare = v == "spare_ram";
+                    spare
+                }
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if !(if cache.is_some() { spare } else { sized }) {
+            return false;
+        }
+    }
+    any
+}
+
 /// Checks `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
 pub fn is_valid_model_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 64 {
@@ -285,7 +363,7 @@ fn validate_weights_table(
         if wk == "hf" || wk == "extra" {
             continue;
         }
-        check_strings_recursive(wv, &format!("{ctx}.{wk}"))?;
+        check_strings_recursive(wv, &format!("{ctx}.{wk}"), false)?;
     }
 
     Ok(())
@@ -315,14 +393,29 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
                 }
             },
             "kv_store" => match v.as_str() {
-                Some("off" | "none") => {}
+                Some(s) if is_safe_kv_store(s) => {}
                 _ => {
                     return Err(RecipeError::new(format!(
-                        "`{ctx}.kv_store` may only be \"off\" or \"none\""
+                        "`{ctx}.kv_store` may only be \"off\", \"none\", or `ram:`/`mem:` tiers with `size=<N>M|G|T`"
                     )));
                 }
             },
-            "no_host_embed" | "allow_weight_streaming" => {
+            "reads" => match v.as_str() {
+                Some("cached" | "direct" | "mmap") => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.reads` may only be \"cached\", \"direct\", or \"mmap\""
+                    )));
+                }
+            },
+            "read_threads" => {
+                if !v.as_integer().is_some_and(|n| n > 0) {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.read_threads` must be a positive integer"
+                    )));
+                }
+            }
+            "attic" | "no_host_embed" | "allow_weight_streaming" => {
                 if !v.is_bool() {
                     return Err(RecipeError::new(format!("`{ctx}.{k}` must be a boolean")));
                 }
@@ -359,7 +452,7 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
             }
             _ => {}
         }
-        check_strings_recursive(v, &format!("{ctx}.{k}"))?;
+        check_strings_recursive(v, &format!("{ctx}.{k}"), false)?;
     }
     Ok(served_model_name)
 }
@@ -371,7 +464,34 @@ fn validate_config_table(config: &toml::Table, ctx: &str) -> Result<(), RecipeEr
                 "config key `{k}` at `{ctx}` must be a 1- or 2-segment safe identifier"
             )));
         }
-        check_strings_recursive(v, &format!("{ctx}.{k}"))?;
+        check_strings_recursive(v, &format!("{ctx}.{k}"), true)?;
+    }
+    Ok(())
+}
+
+/// `[draft]` and `[profile.<name>.draft]` only carry a `lower` table. Knobs under
+/// `spec:` belong on the target's `[lower]`, so they are rejected here.
+fn validate_draft_table(draft: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
+    for (k, v) in draft {
+        if k != "lower" {
+            return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
+        }
+        let lower = v
+            .as_table()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}.lower` must be a table")))?;
+        check_strings_recursive(v, &format!("{ctx}.lower"), false)?;
+        let spec_knob = lower
+            .get("shape")
+            .and_then(|s| s.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.as_array()?.first()?.as_str())
+            .any(|knob| knob.starts_with("spec:"));
+        if spec_knob {
+            return Err(RecipeError::new(format!(
+                "`{ctx}.lower.shape` must not set `spec:` knobs; put them in `[lower]`"
+            )));
+        }
     }
     Ok(())
 }
@@ -381,7 +501,7 @@ fn validate_profile_filter(filter: &toml::Table, ctx: &str) -> Result<(), Recipe
         if !ALLOWED_PROFILE_FILTER.contains(&k.as_str()) {
             return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
         }
-        check_strings_recursive(v, &format!("{ctx}.{k}"))?;
+        check_strings_recursive(v, &format!("{ctx}.{k}"), false)?;
     }
     Ok(())
 }
@@ -431,7 +551,13 @@ fn validate_profiles_table(
                     if !pv.is_table() {
                         return Err(RecipeError::new(format!("`{ctx}.lower` must be a table")));
                     }
-                    check_strings_recursive(pv, &format!("profile.{profile_name}.lower"))?;
+                    check_strings_recursive(pv, &format!("profile.{profile_name}.lower"), false)?;
+                }
+                "draft" => {
+                    let draft = pv.as_table().ok_or_else(|| {
+                        RecipeError::new(format!("`{ctx}.draft` must be a table"))
+                    })?;
+                    validate_draft_table(draft, &format!("[profile.{profile_name}.draft]"))?;
                 }
                 "serve" => {
                     let serve = pv.as_table().ok_or_else(|| {
@@ -499,7 +625,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
 
     let name = match table.get("name") {
         Some(v @ toml::Value::String(s)) => {
-            check_strings_recursive(v, "name")?;
+            check_strings_recursive(v, "name", false)?;
             Some(s.clone())
         }
         Some(_) => {
@@ -548,7 +674,14 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         if !lower.is_table() {
             return Err(RecipeError::new("`[lower]` must be a table"));
         }
-        check_strings_recursive(lower, "lower")?;
+        check_strings_recursive(lower, "lower", false)?;
+    }
+
+    if let Some(draft_val) = table.get("draft") {
+        let draft = draft_val
+            .as_table()
+            .ok_or_else(|| RecipeError::new("`[draft]` must be a table"))?;
+        validate_draft_table(draft, "[draft]")?;
     }
 
     if let Some(config_val) = table.get("config") {
@@ -588,19 +721,31 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
     })
 }
 
-fn check_strings_recursive(val: &toml::Value, path: &str) -> Result<(), RecipeError> {
+/// Rejects strings that could reach the host filesystem. `allow_paths` (used for `[config]`
+/// values, which are relative to the weights directory) also accepts in-tree relative paths.
+fn check_strings_recursive(
+    val: &toml::Value,
+    path: &str,
+    allow_paths: bool,
+) -> Result<(), RecipeError> {
     match val {
         toml::Value::String(s) => {
-            if !is_valid_safe_string(s) {
+            let ok = if allow_paths && s.contains('/') {
+                is_valid_relative_path(s)
+            } else {
+                is_valid_safe_string(s)
+            };
+            if !ok {
                 return Err(RecipeError::new(format!(
-                    "string at `{path}` contains forbidden character (`/`, `\\`, NUL) or leading `.`/`~`"
+                    "string at `{path}` contains forbidden character (`\\`, NUL{}) or leading `.`/`~`",
+                    if allow_paths { ", `:`, `..`" } else { ", `/`" }
                 )));
             }
             Ok(())
         }
         toml::Value::Array(items) => {
             for (idx, item) in items.iter().enumerate() {
-                check_strings_recursive(item, &format!("{path}[{idx}]"))?;
+                check_strings_recursive(item, &format!("{path}[{idx}]"), allow_paths)?;
             }
             Ok(())
         }
@@ -611,7 +756,7 @@ fn check_strings_recursive(val: &toml::Value, path: &str) -> Result<(), RecipeEr
                         "table key `{k}` at `{path}` contains forbidden character or leading `.`/`~`"
                     )));
                 }
-                check_strings_recursive(v, &format!("{path}.{k}"))?;
+                check_strings_recursive(v, &format!("{path}.{k}"), allow_paths)?;
             }
             Ok(())
         }

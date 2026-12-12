@@ -428,6 +428,7 @@ mod tests {
             catalog_id: catalog_id.to_string(),
             revision: 1,
             workload: "llm".to_string(),
+            profile: None,
             gated: false,
             recipe_toml: format!(
                 "name = \"{catalog_id}\"\n[weights]\nhf = \"kindlingai/test@0123456789abcdef0123456789abcdef01234567\"\n"

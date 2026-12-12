@@ -78,6 +78,28 @@ pub struct DirectMachineLinkResponse {
     pub adopted: Option<serde_json::Value>,
 }
 
+/// Warns when `link` runs as root against a state dir owned by the service user. The files it
+/// writes are handed to that user, but linking as the service user avoids root-owned leftovers.
+pub fn warn_if_root_link(paths: &Paths) {
+    #[cfg(unix)]
+    {
+        use crate::paths::root_in_foreign_dir;
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = fs::metadata(paths.root()) else {
+            return;
+        };
+        if root_in_foreign_dir(nix::unistd::geteuid().as_raw(), meta.uid()) {
+            let user = system_user_name();
+            eprintln!(
+                "kindling: linking as root. Files in {} are handed to {user} so the daemon can read them; prefer: sudo -u {user} kindling link",
+                paths.root().display()
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = paths;
+}
+
 /// Links this machine directly using an authenticated `kdu_*` user CLI token via
 /// `POST {portal_url}/api/v1/machines/link`.
 pub async fn link_machine_with_user_token(
@@ -89,6 +111,7 @@ pub async fn link_machine_with_user_token(
     name: Option<String>,
     adopt_local: Option<Vec<AdoptLocalInstance>>,
 ) -> Result<DirectMachineLinkResponse> {
+    warn_if_root_link(paths);
     let url = format!("{}/api/v1/machines/link", portal_url.trim_end_matches('/'));
     let req_body = DirectMachineLinkRequest {
         name: name.and_then(|s| {
@@ -221,6 +244,7 @@ pub async fn run_device_link_flow(
     active_link: &ActiveLink,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<Option<String>> {
+    warn_if_root_link(paths);
     let code_url = format!("{portal_url}/api/v1/device/code");
     let token_url = format!("{portal_url}/api/v1/device/token");
     let mut retry_delay = Duration::from_secs(2);

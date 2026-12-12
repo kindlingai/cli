@@ -8,7 +8,7 @@ use crate::machine::{
 };
 use crate::models_cli::hf_token_status;
 use crate::net::{self, to_net_inventory};
-use crate::paths::Paths;
+use crate::paths::{Paths, TokenProblem, system_user_name, token_problem};
 use crate::proto::{GIB, LocalStatus, MachineInventory, NetInterface};
 use crate::{DAEMON_VERSION, resolve_tesserax_bin_with_override, tesserax_version};
 use reqwest::Client;
@@ -216,6 +216,9 @@ pub async fn collect_doctor_report(
             remediation: Some("Run: kindling models hf-token set".to_string()),
         });
     }
+    if let Some(problem) = token_problem(paths) {
+        tips.push(token_tip(paths, problem));
+    }
     if !daemon.running {
         tips.push(DoctorTip {
             severity: "info".to_string(),
@@ -254,6 +257,46 @@ pub async fn collect_doctor_report(
         hf_token_configured: hf_configured,
         daemon,
         tips,
+    }
+}
+
+/// The daemon reads `<state>/token` as its own user; a token it cannot read leaves it standalone
+/// while Portal shows the machine as never seen.
+fn token_tip(paths: &Paths, problem: TokenProblem) -> DoctorTip {
+    let token = paths.token_file();
+    let user = system_user_name();
+    let (message, remediation) = match problem {
+        TokenProblem::WrongOwner { .. }
+            if paths.install_mode() == crate::paths::InstallMode::System =>
+        {
+            (
+                format!(
+                    "{} is not owned by {user}, so the daemon cannot read it and runs standalone.",
+                    token.display()
+                ),
+                format!("Run: sudo chown {user}:{user} {}", token.display()),
+            )
+        }
+        TokenProblem::WrongOwner { .. } => (
+            format!(
+                "{} is owned by another user, so the daemon cannot read it and runs standalone.",
+                token.display()
+            ),
+            format!("Run: sudo chown $(id -un) {}", token.display()),
+        ),
+        TokenProblem::Unreadable => (
+            format!(
+                "{} is not readable by its owner, so the daemon runs standalone.",
+                token.display()
+            ),
+            format!("Run: chmod 600 {}", token.display()),
+        ),
+    };
+    DoctorTip {
+        severity: "error".to_string(),
+        check: "token".to_string(),
+        message,
+        remediation: Some(remediation),
     }
 }
 
@@ -589,5 +632,53 @@ mod tests {
         assert!(text.contains("Daemon: stopped"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn doctor_flags_token_its_owner_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("kindling-doctor-token-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = Paths::with_root(dir.clone(), InstallMode::User);
+        paths.ensure_layout().unwrap();
+        fs::write(paths.token_file(), "kdm_token\n").unwrap();
+        fs::set_permissions(paths.token_file(), fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Root ignores mode bits, so the unreadable case only exists for unprivileged runs.
+        if fs::File::open(paths.token_file()).is_err() {
+            let report =
+                collect_doctor_report(&paths, Some(Path::new("/nonexistent/tesserax"))).await;
+            let tip = report.tips.iter().find(|t| t.check == "token").unwrap();
+            assert_eq!(tip.severity, "error");
+            assert!(tip.remediation.as_deref().unwrap().contains("chmod 600"));
+        }
+
+        fs::set_permissions(paths.token_file(), fs::Permissions::from_mode(0o600)).unwrap();
+        let report = collect_doctor_report(&paths, Some(Path::new("/nonexistent/tesserax"))).await;
+        assert!(report.tips.iter().all(|t| t.check != "token"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_tip_names_the_service_user_for_system_installs() {
+        let paths = Paths::with_root(PathBuf::from("/var/lib/kindling"), InstallMode::System);
+        let tip = token_tip(
+            &paths,
+            TokenProblem::WrongOwner {
+                owner_uid: 0,
+                expected_uid: 999,
+            },
+        );
+        let user = system_user_name();
+        assert!(tip.message.contains(&format!("not owned by {user}")));
+        assert!(
+            tip.remediation
+                .unwrap()
+                .contains(&format!("sudo chown {user}:{user} /var/lib/kindling/token"))
+        );
     }
 }

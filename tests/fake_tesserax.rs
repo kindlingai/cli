@@ -40,16 +40,24 @@ struct ServerState {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    // Parse optional leading `--recipe <dir>`.
+    // Optionally record every invocation so tests can assert which flags tesserax received.
+    if let Some(log) = std::env::var_os("FAKE_DUMP_ENV") {
+        use std::io::Write;
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
+            let _ = writeln!(f, "{}", args.join(" "));
+        }
+    }
+
+    // Parse optional leading `--recipe <dir>` and `--profile <name>`.
     let mut i = 0;
     let mut recipe_dir: Option<PathBuf> = None;
-    while i < args.len() {
-        if args[i] == "--recipe" && i + 1 < args.len() {
-            recipe_dir = Some(PathBuf::from(&args[i + 1]));
-            i += 2;
-        } else {
-            break;
+    while i + 1 < args.len() {
+        match args[i].as_str() {
+            "--recipe" => recipe_dir = Some(PathBuf::from(&args[i + 1])),
+            "--profile" => {}
+            _ => break,
         }
+        i += 2;
     }
 
     let Some(subcmd) = args.get(i).map(String::as_str) else {

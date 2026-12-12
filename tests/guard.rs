@@ -173,6 +173,7 @@ fn make_instance(
         catalog_id: name.to_string(),
         revision: 1,
         workload: "llm".to_string(),
+        profile: None,
         gated,
         recipe_toml: make_recipe(name, name),
         budget_bytes,

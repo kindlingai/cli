@@ -464,11 +464,12 @@ pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .context("invalid target path")?;
-    let part_path = path.with_file_name(format!(".{file_name}.{}.part", std::process::id()));
+    let part_path =
+        path.with_file_name(format!(".{file_name}.{:016x}.part", rand::random::<u64>()));
 
     let mode = if secret { 0o600 } else { 0o644 };
     let mut opts = OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
+    opts.create_new(true).write(true);
     create_mode(&mut opts, mode);
     let mut file = opts
         .open(&part_path)
@@ -477,6 +478,11 @@ pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
         .with_context(|| format!("failed to write {}", part_path.display()))?;
     file.sync_all()
         .with_context(|| format!("failed to sync {}", part_path.display()))?;
+    #[cfg(unix)]
+    if let Err(err) = hand_off_to_service_user(&file, path) {
+        let _ = fs::remove_file(&part_path);
+        return Err(err);
+    }
     drop(file);
 
     fs::rename(&part_path, path).with_context(|| {
@@ -528,6 +534,110 @@ pub fn resolve_client_paths(
         return Paths::with_root(system_dir, InstallMode::System);
     }
     Paths::with_root(user_dir, InstallMode::User)
+}
+
+/// True when a root process writes into a directory owned by someone else (a system state dir
+/// owned by the service user), where the files it creates must be handed to that owner.
+pub fn root_in_foreign_dir(euid: u32, dir_uid: u32) -> bool {
+    euid == 0 && dir_uid != 0
+}
+
+/// Owner `(uid, gid)` for files that `euid` writes into a directory owned by `dir_uid`:
+/// the service user when root writes into that user's state dir, otherwise no change.
+#[cfg(unix)]
+fn handoff_owner(euid: u32, dir_uid: u32, svc: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    svc.filter(|(uid, _)| root_in_foreign_dir(euid, dir_uid) && *uid == dir_uid)
+}
+
+/// Chowns `part` to the service user when root is writing into the service user's directory,
+/// so the unprivileged daemon can still read the file after the rename.
+#[cfg(unix)]
+fn hand_off_to_service_user(part: &fs::File, dest: &Path) -> Result<()> {
+    use nix::unistd::{Gid, Uid, User, fchown, geteuid};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let euid = geteuid();
+    if !euid.is_root() {
+        return Ok(());
+    }
+    let parent = match dest.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let meta = fs::metadata(parent)?;
+    if meta.uid() == 0 {
+        return Ok(());
+    }
+    let svc = User::from_name(system_user_name())?.map(|u| (u.uid.as_raw(), u.gid.as_raw()));
+    if let Some((uid, gid)) = handoff_owner(euid.as_raw(), meta.uid(), svc) {
+        fchown(
+            part.as_raw_fd(),
+            Some(Uid::from_raw(uid)),
+            Some(Gid::from_raw(gid)),
+        )
+        .with_context(|| {
+            format!(
+                "failed to hand {} to {}",
+                dest.display(),
+                system_user_name()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Why the machine token cannot be used by the daemon even though the file exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenProblem {
+    /// Owned by a different user than the one the daemon runs as.
+    WrongOwner { owner_uid: u32, expected_uid: u32 },
+    /// Owned by the expected user but not readable by it (bad mode).
+    Unreadable,
+}
+
+/// Checks `<state>/token` for the failure that makes the daemon fall back to standalone mode.
+/// A token owned by the service user is healthy even when this process cannot read it.
+#[cfg(unix)]
+pub fn token_problem(paths: &Paths) -> Option<TokenProblem> {
+    use nix::unistd::{User, geteuid};
+    let euid = geteuid().as_raw();
+    let expected = match paths.install_mode() {
+        InstallMode::System => User::from_name(system_user_name())
+            .ok()
+            .flatten()?
+            .uid
+            .as_raw(),
+        InstallMode::User => euid,
+    };
+    token_problem_at(&paths.token_file(), euid, expected)
+}
+
+#[cfg(not(unix))]
+pub fn token_problem(_paths: &Paths) -> Option<TokenProblem> {
+    None
+}
+
+#[cfg(unix)]
+fn token_problem_at(path: &Path, euid: u32, expected_uid: u32) -> Option<TokenProblem> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path).ok()?;
+    let owner_uid = metadata.uid();
+    if owner_uid != expected_uid {
+        return Some(TokenProblem::WrongOwner {
+            owner_uid,
+            expected_uid,
+        });
+    }
+    // Only the owner's own read says anything: other users are denied by design.
+    if metadata.mode() & 0o400 == 0
+        || (euid == expected_uid
+            && fs::File::open(path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied))
+    {
+        return Some(TokenProblem::Unreadable);
+    }
+    None
 }
 
 pub fn read_trimmed_secret(path: &Path) -> Option<String> {
@@ -647,5 +757,63 @@ mod tests {
         assert_eq!(resolved.install_mode(), InstallMode::User);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_hands_files_only_to_the_service_user_owning_the_dir() {
+        let svc = Some((300, 301));
+        assert_eq!(handoff_owner(0, 300, svc), Some((300, 301)));
+        // Not root, root-owned dir (user-mode root install), or a dir owned by someone else.
+        assert_eq!(handoff_owner(1000, 300, svc), None);
+        assert_eq!(handoff_owner(0, 0, svc), None);
+        assert_eq!(handoff_owner(0, 1000, svc), None);
+        assert_eq!(handoff_owner(0, 300, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_caller_ownership_outside_root() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = temp_dir("owner");
+        let target = dir.join("token");
+        write_atomic(&target, b"secret\n", true).unwrap();
+        let meta = fs::metadata(&target).unwrap();
+        assert_eq!(meta.uid(), nix::unistd::geteuid().as_raw());
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_problem_flags_wrong_owner_and_unreadable_but_not_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("token-problem");
+        let token = dir.join("token");
+        let me = nix::unistd::geteuid().as_raw();
+        assert_eq!(token_problem_at(&token, me, me), None, "missing token");
+
+        fs::write(&token, "kdm_token\n").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(token_problem_at(&token, me, me), None);
+        assert_eq!(
+            token_problem_at(&token, me, me + 1),
+            Some(TokenProblem::WrongOwner {
+                owner_uid: me,
+                expected_uid: me + 1
+            })
+        );
+        // The service user owns it; an unprivileged caller is denied by mode, which is healthy.
+        assert_eq!(token_problem_at(&token, me + 1, me), None);
+
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&token).is_err() {
+            // Root bypasses mode bits, so this half only runs for unprivileged test users.
+            assert_eq!(
+                token_problem_at(&token, me, me),
+                Some(TokenProblem::Unreadable)
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

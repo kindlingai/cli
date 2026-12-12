@@ -1038,6 +1038,7 @@ mod tests {
             catalog_id: "cat1".to_string(),
             revision: 1,
             workload: "llm".to_string(),
+            profile: None,
             gated,
             recipe_toml: format!(
                 "name = \"test\"\n[weights]\nhf = \"{hf}\"{extra_block}\n[serve]\ntask = \"generate\"\n"

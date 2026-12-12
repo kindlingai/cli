@@ -110,6 +110,14 @@ pub fn append_knob_flags(cmd: &mut Command, knobs: &InstanceKnobs) {
     cmd.args(knob_args(knobs));
 }
 
+/// Adds `--recipe <dir>` and, when set, `--profile <name>` (both lead the verb).
+pub fn append_recipe_args(cmd: &mut Command, dir: &Path, profile: Option<&str>) {
+    cmd.arg("--recipe").arg(dir);
+    if let Some(p) = profile {
+        cmd.arg("--profile").arg(p);
+    }
+}
+
 pub fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(max_len) = knobs.max_model_len {
@@ -231,19 +239,21 @@ pub async fn probe_size(
     tesserax_bin: &Path,
     paths: &Paths,
     instance_dir: &Path,
+    profile: Option<&str>,
     knobs: &InstanceKnobs,
     cluster: Option<&ClusterSpec>,
     mentat_control_addr: Option<&str>,
     tesserax_version: &str,
-    budget_bytes: u64,
+    budget_bytes: Option<u64>,
 ) -> Result<TesseraxSizeOutput> {
     let mut cmd = Command::new(tesserax_bin);
-    cmd.arg("--recipe").arg(instance_dir).arg("size");
+    append_recipe_args(&mut cmd, instance_dir, profile);
+    cmd.arg("size");
     append_knob_flags(&mut cmd, knobs);
     if let Some(c) = cluster {
         append_cluster_flags(&mut cmd, c, mentat_control_addr, tesserax_version);
     }
-    apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), None);
+    apply_tesserax_env(&mut cmd, paths, budget_bytes, None);
 
     let output = cmd
         .output()
@@ -456,6 +466,7 @@ pub async fn check_admission(
     tesserax_bin: &Path,
     paths: &Paths,
     instance_dir: &Path,
+    profile: Option<&str>,
     knobs: &InstanceKnobs,
     cluster: Option<&ClusterSpec>,
     mentat_control_addr: Option<&str>,
@@ -499,11 +510,12 @@ pub async fn check_admission(
         tesserax_bin,
         paths,
         instance_dir,
+        profile,
         knobs,
         cluster,
         mentat_control_addr,
         tesserax_version,
-        budget_bytes,
+        Some(budget_bytes),
     )
     .await
     .map_err(|err| {

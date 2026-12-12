@@ -549,7 +549,8 @@ pub async fn handle_request(
         else {
             return empty_response(StatusCode::NOT_FOUND);
         };
-        let linked = provider.paths.token_file().exists();
+        // Readable by the daemon, not merely present: an unreadable token leaves it standalone.
+        let linked = crate::local_state::is_linked(&provider.paths);
         let machine_id = if linked {
             crate::paths::read_trimmed_secret(&provider.paths.machine_id_file())
         } else {
@@ -567,7 +568,7 @@ pub async fn handle_request(
             link,
             machine: provider.probe.inventory.clone(),
             hardware_status,
-            instances: provider.supervisor.statuses().await,
+            instances: crate::control::collect_instance_views(&provider.supervisor).await,
             settings: ctx.route.settings().await,
             daemon_version: DAEMON_VERSION.to_string(),
             tesserax_version: provider.tesserax_version.clone(),

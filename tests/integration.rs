@@ -368,6 +368,7 @@ fn sample_instance(id: &str, name: &str, start_seq: u64) -> DesiredInstance {
         catalog_id: name.to_string(),
         revision: 1,
         workload: "llm".to_string(),
+        profile: None,
         gated: false,
         recipe_toml: sample_recipe(name),
         budget_bytes: 2 * (1u64 << 30),

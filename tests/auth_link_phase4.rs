@@ -596,6 +596,7 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
         recipe_source: Some("alpha-1x-rtx5090".to_string()),
         recipe_toml: sample_recipe("alpha-local"),
         workload: "llm".to_string(),
+        profile: None,
         budget_bytes: 0,
         disk_bytes: 0,
         gated: false,

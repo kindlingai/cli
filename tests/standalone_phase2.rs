@@ -784,3 +784,161 @@ fn run_with_model_and_prompt_executes_one_shot_against_fake_tesserax() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+fn profiled_recipe(name: &str) -> String {
+    format!(
+        "{}\n[profile.fast.serve]\ntask = \"embed\"\n",
+        sample_recipe(name)
+    )
+}
+
+fn wait_for_log_line(log: &std::path::Path, needle: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if fs::read_to_string(log).is_ok_and(|t| t.lines().any(|l| l.contains(needle))) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
+    let base = temp_dir("detach-profile");
+    let state_dir = base.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let log = base.join("argv.log");
+    let recipe_file = base.join("prof.toml");
+    fs::write(&recipe_file, profiled_recipe("prof-alpha")).unwrap();
+
+    let out = Command::new(kindling_bin())
+        .arg("serve")
+        .arg(&recipe_file)
+        .args(["-d", "--profile", "fast", "--budget-gb", "8", "--port"])
+        .arg(pick_free_port().to_string())
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .arg("--tesserax")
+        .arg(fake_tesserax_bin())
+        .env("FAKE_DUMP_ENV", &log)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "serve -d failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let local = fs::read_to_string(state_dir.join("local.toml")).unwrap();
+    assert!(local.contains("profile = \"fast\""), "{local}");
+    assert!(local.contains("workload = \"embed\""), "{local}");
+    assert!(
+        local.contains(&format!("budget_bytes = {}", 8u64 << 30)),
+        "{local}"
+    );
+
+    // The daemon must hand the profile to size, fetch and serve.
+    for verb in ["size", "fetch", "serve"] {
+        assert!(
+            wait_for_log_line(&log, &format!("--profile fast {verb}")),
+            "tesserax never ran `{verb}` with --profile fast: {:?}",
+            fs::read_to_string(&log)
+        );
+    }
+
+    let _ = Command::new(kindling_bin())
+        .args(["daemon", "stop", "--state-dir"])
+        .arg(&state_dir)
+        .output();
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn foreground_serve_checks_fit_before_tesserax_serve() {
+    let base = temp_dir("preflight");
+    let state_dir = base.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let log = base.join("argv.log");
+    let recipe_file = base.join("big.toml");
+    fs::write(&recipe_file, profiled_recipe("big-model")).unwrap();
+    let serve = |need_gib: u64, extra: &[&str]| {
+        let mut cmd = Command::new(kindling_bin());
+        cmd.arg("serve")
+            .arg(&recipe_file)
+            .args(["--profile", "fast", "--port"])
+            .arg(pick_free_port().to_string())
+            .args(extra)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .arg("--tesserax")
+            .arg(fake_tesserax_bin())
+            .env("FAKE_DUMP_ENV", &log)
+            .env("FAKE_NEED", (need_gib << 30).to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        cmd
+    };
+
+    // 200 GiB needed on a fake device with 100 GiB free: refused before `serve` or `fetch`.
+    let out = serve(200, &[]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("needs 200.00 GiB"), "{stderr}");
+    // Over an explicit budget even though the device has room.
+    let out = serve(10, &["--budget-gb", "4"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("4.00 GiB budget"), "{stderr}");
+    let argv = fs::read_to_string(&log).unwrap();
+    assert!(
+        argv.lines().any(|l| l.contains("--profile fast size")),
+        "{argv}"
+    );
+    assert!(
+        !argv
+            .lines()
+            .any(|l| l.contains(" serve") || l.contains(" fetch")),
+        "tesserax serve/fetch started despite a failed preflight:\n{argv}"
+    );
+
+    // A fitting recipe passes the preflight and then starts `serve` with the same profile.
+    let _child = ChildGuard(serve(10, &["--budget-gb", "16"]).spawn().unwrap());
+    assert!(
+        wait_for_log_line(&log, "--profile fast serve"),
+        "serve never started"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn portal_linked_detached_serve_rejects_profile_and_budget() {
+    let base = temp_dir("portal-reject");
+    let state_dir = base.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(state_dir.join("token"), "kdm_linked_test\n").unwrap();
+    let recipe_file = base.join("prof.toml");
+    fs::write(&recipe_file, profiled_recipe("prof-beta")).unwrap();
+
+    for flags in [["--profile", "fast"], ["--budget-gb", "4"]] {
+        let out = Command::new(kindling_bin())
+            .arg("serve")
+            .arg(&recipe_file)
+            .arg("-d")
+            .args(flags)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .env("KINDLING_PORTAL_URL", "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            stderr.contains(&format!("`{}` is not supported", flags[0])),
+            "{stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&base);
+}

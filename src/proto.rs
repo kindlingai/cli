@@ -438,6 +438,9 @@ pub struct DesiredInstance {
     pub catalog_id: String,
     pub revision: u64,
     pub workload: String,
+    /// Recipe `[profile.<name>]` passed to every `tesserax --profile`; `None` lets tesserax pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(default)]
     pub gated: bool,
     pub recipe_toml: String,
@@ -481,7 +484,7 @@ pub struct LocalStatus {
     pub machine: MachineInventory,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hardware_status: Option<String>,
-    pub instances: Vec<InstanceStatus>,
+    pub instances: Vec<crate::control::ControlInstanceView>,
     pub settings: DesiredSettings,
     pub daemon_version: String,
     pub tesserax_version: String,

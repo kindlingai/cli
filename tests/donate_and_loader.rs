@@ -965,6 +965,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
                 catalog_id: "cat1".to_string(),
                 revision: 1,
                 workload: "llm".to_string(),
+                profile: None,
                 gated: false,
                 recipe_toml: format!(
                     "name = \"mini\"\n[weights]\nhf = \"org/mini@{REV_A}\"\n[serve]\ntask = \"generate\"\n"
@@ -1098,6 +1099,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
                 catalog_id: "cat1".to_string(),
                 revision: 1,
                 workload: "llm".to_string(),
+                profile: None,
                 gated: false,
                 recipe_toml: format!(
                     "name = \"mini\"\n[weights]\nhf = \"org/mini@{REV_A}\"\n[serve]\ntask = \"generate\"\n"
@@ -1207,6 +1209,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
         catalog_id: "open-cat".to_string(),
         revision: 1,
         workload: "llm".to_string(),
+        profile: None,
         gated: false,
         recipe_toml: format!(
             "name = \"open-model\"\n[weights]\nhf = \"Qwen/Qwen3-0.6B@{REV_A}\"\n[serve]\ntask = \"generate\"\n"
@@ -1223,6 +1226,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
         catalog_id: "gated-cat".to_string(),
         revision: 1,
         workload: "llm".to_string(),
+        profile: None,
         gated: true,
         recipe_toml: format!(
             "name = \"gated-model\"\n[weights]\nhf = \"meta-llama/Llama-3@{REV_B}\"\n[serve]\ntask = \"generate\"\n"

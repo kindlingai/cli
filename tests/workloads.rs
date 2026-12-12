@@ -134,6 +134,7 @@ fn make_instance(id: &str, workload: &str, model_name: &str) -> DesiredInstance 
         catalog_id: model_name.to_string(),
         revision: 1,
         workload: workload.to_string(),
+        profile: None,
         gated: false,
         recipe_toml: make_recipe(model_name),
         budget_bytes: 2 * GIB,

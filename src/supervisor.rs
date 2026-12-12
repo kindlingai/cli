@@ -1,8 +1,8 @@
 use crate::donate::DonateManager;
 use crate::guard::{
     DiskReader, INSTANCE_OOM_SCORE_ADJ, StatvfsDiskReader, WEIGHTS_SCAN_INTERVAL,
-    append_cluster_flags, append_knob_flags, apply_linux_isolation, check_admission,
-    check_disk_space, check_live_disk_space, cleanup_linux_cgroup, dir_size_bytes,
+    append_cluster_flags, append_knob_flags, append_recipe_args, apply_linux_isolation,
+    check_admission, check_disk_space, check_live_disk_space, cleanup_linux_cgroup, dir_size_bytes,
     parse_fetch_progress_line, process_remove_weights, scan_weights_dir, should_use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
@@ -899,6 +899,7 @@ impl Supervisor {
                 &self.tesserax_bin,
                 &self.paths,
                 &instance_dir,
+                inst.profile.as_deref(),
                 &inst.knobs,
                 inst.cluster.as_ref(),
                 mentat_addr.as_deref(),
@@ -1249,6 +1250,7 @@ impl Supervisor {
                 .run_fetch(
                     &id,
                     &instance_dir,
+                    inst.profile.as_deref(),
                     &log_path,
                     &validated,
                     inst.disk_bytes,
@@ -1359,9 +1361,8 @@ impl Supervisor {
             else {
                 return;
             };
-            cmd.arg("--recipe")
-                .arg(&instance_dir)
-                .arg("serve")
+            append_recipe_args(&mut cmd, &instance_dir, inst.profile.as_deref());
+            cmd.arg("serve")
                 .arg("--host")
                 .arg("127.0.0.1")
                 .arg("--port")
@@ -1681,7 +1682,8 @@ impl Supervisor {
                 return;
             }
         }
-        cmd.arg("--recipe").arg(&instance_dir).arg("serve");
+        append_recipe_args(&mut cmd, &instance_dir, inst.profile.as_deref());
+        cmd.arg("serve");
         if let Some(ref key) = internal_key {
             cmd.arg("--host")
                 .arg("127.0.0.1")
@@ -1879,6 +1881,7 @@ impl Supervisor {
         &self,
         id: &str,
         instance_dir: &Path,
+        profile: Option<&str>,
         log_path: &Path,
         validated: &ValidatedRecipe,
         disk_bytes: u64,
@@ -1900,7 +1903,8 @@ impl Supervisor {
         else {
             return FetchOutcome::Stopped;
         };
-        cmd.arg("--recipe").arg(instance_dir).arg("fetch");
+        append_recipe_args(&mut cmd, instance_dir, profile);
+        cmd.arg("fetch");
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

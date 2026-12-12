@@ -19,13 +19,13 @@ use kindling::components::{
     resolve_component_channel_or_fallback, verify_components,
 };
 use kindling::control::{
-    AddInstanceRequest, ControlContext, ControlInstanceView, ControlStatusResponse,
-    PORTAL_MANAGED_MESSAGE, client_add_instance, client_delete_instance, client_get_status,
-    client_reload, client_shutdown, client_stop_all, is_socket_reachable, run_control_server,
+    AddInstanceRequest, ControlContext, ControlStatusResponse, PORTAL_MANAGED_MESSAGE,
+    client_add_instance, client_delete_instance, client_get_status, client_reload, client_shutdown,
+    client_stop_all, is_socket_reachable, run_control_server,
 };
 use kindling::doctor::{collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
-use kindling::guard::{SysinfoMemoryReader, append_knob_flags, run_watchdog};
+use kindling::guard::{SysinfoMemoryReader, append_knob_flags, probe_size, run_watchdog};
 use kindling::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use kindling::install_origin::detect_install_origin;
 use kindling::link::{
@@ -42,7 +42,7 @@ use kindling::loader::{
 };
 use kindling::local_state::{
     LocalInstance, generate_instance_id, is_linked, load_local_config,
-    load_or_default_local_config, save_local_config,
+    load_or_default_local_config, recipe_workload, save_local_config,
 };
 use kindling::logs;
 use kindling::machine::{
@@ -69,7 +69,7 @@ use kindling::proto::{
     DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, LocalStatus, UpdateSpec,
 };
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
-use kindling::recipe::validate_knobs;
+use kindling::recipe::{is_valid_model_name, validate_knobs};
 use kindling::recipes_cli::{
     ListFilters, check_recipe_path, fetch_entry_recipe_toml, fetch_index, fetch_recipe_folder,
     filter_recipes, find_recipe, resolve_recipe_target, run_recipe_size,
@@ -183,7 +183,8 @@ enum Commands {
         /// Override served model name.
         #[arg(long)]
         name: Option<String>,
-        /// Memory budget in GiB for detached daemon admission (0 = auto).
+        /// Memory budget in GiB for this instance (0 = auto). Not available with `-d` on a
+        /// Portal-linked machine, where Portal sizes the instance.
         #[arg(long)]
         budget_gb: Option<u64>,
         /// Override recipes repository.
@@ -2194,7 +2195,27 @@ async fn cmd_serve(
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     paths.ensure_layout()?;
 
+    let profile = profile.filter(|p| !p.trim().is_empty());
+    if let Some(p) = &profile
+        && !is_valid_model_name(p)
+    {
+        bail!("invalid --profile `{p}`: expected letters, digits, `.`, `_` or `-`");
+    }
+
     if detach && is_linked(&paths) {
+        // Portal picks the recipe revision and sizes the instance, so these cannot be honored.
+        for (set, flag) in [
+            (profile.is_some(), "--profile"),
+            (budget_gb.is_some(), "--budget-gb"),
+        ] {
+            if set {
+                bail!(
+                    "`{flag}` is not supported with `kindling serve -d` on a Portal-linked machine: \
+                     Portal selects the recipe revision and memory budget. Pick a catalog variant in \
+                     Portal, drop `{flag}`, or run `kindling serve` without `-d` for an unmanaged local session."
+                );
+            }
+        }
         let Some(creds) = load_credentials()? else {
             bail!("{PORTAL_MANAGED_MESSAGE}");
         };
@@ -2240,6 +2261,7 @@ async fn cmd_serve(
 
     if detach {
         let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
+        let workload = recipe_workload(&resolved.recipe_toml, profile.as_deref())?;
         let sock = paths.control_sock_file();
         if is_socket_reachable(&sock).await {
             let created = client_add_instance(
@@ -2249,7 +2271,8 @@ async fn cmd_serve(
                     model_name: resolved.model_name.clone(),
                     recipe_source: resolved.recipe_source.clone(),
                     recipe_toml: resolved.recipe_toml.clone(),
-                    workload: Some("llm".to_string()),
+                    workload: Some(workload),
+                    profile,
                     budget_bytes,
                     disk_bytes: None,
                     gated: false,
@@ -2279,7 +2302,8 @@ async fn cmd_serve(
             model_name: resolved.model_name.clone(),
             recipe_source: resolved.recipe_source.clone(),
             recipe_toml: resolved.recipe_toml.clone(),
-            workload: "llm".to_string(),
+            workload,
+            profile,
             budget_bytes: budget_bytes.unwrap_or(0),
             disk_bytes: 0,
             gated: false,
@@ -2303,6 +2327,24 @@ async fn cmd_serve(
     // Foreground serve (no auth required, works whether or not machine is linked).
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
+    // 0 means auto, same as the detached daemon.
+    let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB)).filter(|b| *b > 0);
+
+    // Tesserax starts fetching weights as soon as `serve` runs, so check the fit first.
+    if let Err(err) = preflight_fit(
+        &tesserax_bin,
+        &paths,
+        &tmp_dir,
+        profile.as_deref(),
+        &knobs,
+        budget_bytes,
+        &model,
+    )
+    .await
+    {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(err);
+    }
 
     let mut cmd = TokioCommand::new(&tesserax_bin);
     cmd.arg("--recipe").arg(&tmp_dir);
@@ -2315,7 +2357,7 @@ async fn cmd_serve(
         .arg("--port")
         .arg(port.to_string());
     append_knob_flags(&mut cmd, &knobs);
-    apply_tesserax_env(&mut cmd, &paths, None, None);
+    apply_tesserax_env(&mut cmd, &paths, budget_bytes, None);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::inherit());
     cmd.stderr(Stdio::inherit());
@@ -2345,6 +2387,50 @@ async fn cmd_serve(
 
     let _ = fs::remove_dir_all(&tmp_dir);
     exit_res
+}
+
+/// Refuse to fetch weights until the selected recipe and overrides fit.
+async fn preflight_fit(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    recipe_dir: &Path,
+    profile: Option<&str>,
+    knobs: &InstanceKnobs,
+    budget_bytes: Option<u64>,
+    target: &str,
+) -> Result<()> {
+    let out = probe_size(
+        tesserax_bin,
+        paths,
+        recipe_dir,
+        profile,
+        knobs,
+        None,
+        None,
+        "",
+        budget_bytes,
+    )
+    .await
+    .with_context(|| format!("cannot verify memory fit for `{target}` before serving"))?;
+    let over_budget = budget_bytes.is_some_and(|b| out.need > b);
+    if out.fits && !over_budget {
+        return Ok(());
+    }
+    let limit = match budget_bytes {
+        Some(b) if over_budget => format!("the {} budget", format_bytes(b)),
+        _ => format!(
+            "{} of {} {} memory",
+            format_bytes(out.device.free.unwrap_or(out.device.total)),
+            format_bytes(out.device.total),
+            out.device.backend
+        ),
+    };
+    bail!(
+        "`{target}` needs {} but only {limit} is available; no weights were downloaded. \
+         Run `kindling recipes size {target}` for details, or pick another --profile, smaller knobs, \
+         or a recipe for this hardware.",
+        format_bytes(out.need)
+    );
 }
 
 fn spawn_detached_daemon(paths: &Paths, tesserax: Option<&Path>) -> Result<()> {
@@ -2384,24 +2470,12 @@ async fn fetch_unified_status(paths: &Paths) -> Result<ControlStatusResponse> {
     } else {
         "standalone".to_string()
     };
-    let instances = legacy
-        .instances
-        .into_iter()
-        .map(|st| ControlInstanceView {
-            instance_id: st.instance_id.clone(),
-            model_name: st.instance_id,
-            catalog_id: String::new(),
-            workload: "llm".to_string(),
-            start_seq: st.start_seq,
-            state: st.state,
-            reason: st.reason,
-            progress: st.progress,
-            resident_bytes: st.resident_bytes,
-            load_seconds: st.load_seconds,
-            need_bytes: st.need_bytes,
-            port: None,
-        })
-        .collect();
+    let mut instances = legacy.instances;
+    for instance in &mut instances {
+        if instance.model_name.is_empty() {
+            instance.model_name.clone_from(&instance.instance_id);
+        }
+    }
     Ok(ControlStatusResponse {
         mode,
         linked: legacy.linked,

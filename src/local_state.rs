@@ -123,6 +123,8 @@ pub struct LocalInstance {
     pub recipe_toml: String,
     #[serde(default = "default_workload")]
     pub workload: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(default)]
     pub budget_bytes: u64,
     #[serde(default)]
@@ -256,6 +258,7 @@ impl LocalConfig {
                     } else {
                         inst.workload.clone()
                     },
+                    profile: inst.profile.clone(),
                     gated: inst.gated,
                     recipe_toml: inst.recipe_toml.clone(),
                     budget_bytes,
@@ -433,6 +436,41 @@ pub fn sanitize_model_name(raw: &str) -> String {
     }
 }
 
+/// Proxy workload for a recipe: its `[serve].task` (or the chosen profile's `[serve].task`)
+/// mapped to a workload name; `generate` and an absent task are `llm`. A `profile` that the
+/// recipe does not define is an error so a typo never reaches a detached daemon.
+pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<String> {
+    let table: toml::Table = recipe_toml.parse().context("recipe is not valid TOML")?;
+    let task_of = |serve: Option<&toml::Value>| {
+        serve
+            .and_then(|v| v.get("task"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    let mut task = task_of(table.get("serve"));
+    if let Some(name) = profile {
+        let profiles = table.get("profile").and_then(|v| v.as_table());
+        let Some(selected) = profiles.and_then(|p| p.get(name)) else {
+            let defined: Vec<&str> = profiles
+                .map(|p| p.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            if defined.is_empty() {
+                bail!("recipe defines no profiles, cannot use profile `{name}`");
+            }
+            bail!(
+                "recipe has no profile `{name}` (defined: {})",
+                defined.join(", ")
+            );
+        };
+        task = task_of(selected.get("serve")).or(task);
+    }
+    match task.as_deref() {
+        None | Some("generate" | "chat") => Ok("llm".to_string()),
+        Some(t @ ("embed" | "image" | "transcribe" | "diarize" | "speech")) => Ok(t.to_string()),
+        Some(other) => bail!("unsupported `[serve].task` `{other}`"),
+    }
+}
+
 /// Synthesizes a minimal valid `recipe.toml` from a pinned Hugging Face spec
 /// (`owner/name@<40-hex-commit>`).
 pub fn synthesize_pinned_hf_recipe(
@@ -503,6 +541,7 @@ mod tests {
             recipe_source: Some("alpha-1x-spark".to_string()),
             recipe_toml: sample_recipe("alpha"),
             workload: "llm".to_string(),
+            profile: None,
             budget_bytes: 0,
             disk_bytes: 1024,
             gated: false,
@@ -522,6 +561,7 @@ mod tests {
             recipe_source: Some("beta-1x-spark".to_string()),
             recipe_toml: sample_recipe("beta"),
             workload: "llm".to_string(),
+            profile: None,
             budget_bytes: 20 * GIB,
             disk_bytes: 2048,
             gated: true,
@@ -560,6 +600,7 @@ mod tests {
             recipe_source: Some("alpha-1x-spark".to_string()),
             recipe_toml: sample_recipe("alpha"),
             workload: "llm".to_string(),
+            profile: None,
             budget_bytes: 0,
             disk_bytes: 1024,
             gated: false,
@@ -591,5 +632,18 @@ mod tests {
         let validated = validate_recipe(&toml_str).unwrap();
         assert_eq!(validated.repos, vec!["kindlingai/demo-model".to_string()]);
         assert_eq!(validated.served_model_name.as_deref(), Some("demo-model"));
+    }
+
+    #[test]
+    fn recipe_workload_follows_serve_task_and_profile_override() {
+        let toml = "[serve]\ntask = \"embed\"\n\n[profile.big.serve]\ntask = \"generate\"\n\n[profile.small]\nabout = \"x\"\n";
+        assert_eq!(recipe_workload(toml, None).unwrap(), "embed");
+        assert_eq!(recipe_workload(toml, Some("small")).unwrap(), "embed");
+        assert_eq!(recipe_workload(toml, Some("big")).unwrap(), "llm");
+        assert_eq!(recipe_workload("name = \"m\"\n", None).unwrap(), "llm");
+        let err = recipe_workload(toml, Some("nope")).unwrap_err().to_string();
+        assert!(err.contains("big") && err.contains("small"), "{err}");
+        assert!(recipe_workload("name = \"m\"\n", Some("x")).is_err());
+        assert!(recipe_workload("[serve]\ntask = \"tune\"\n", None).is_err());
     }
 }

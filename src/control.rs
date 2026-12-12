@@ -3,7 +3,8 @@ use crate::install_origin::detect_install_origin;
 use crate::ipc;
 use crate::link::ActiveLink;
 use crate::local_state::{
-    LocalInstance, generate_instance_id, is_linked, load_or_default_local_config, save_local_config,
+    LocalInstance, generate_instance_id, is_linked, load_or_default_local_config, recipe_workload,
+    save_local_config,
 };
 use crate::machine::MachineProbe;
 use crate::paths::{InstallMode, Paths};
@@ -11,7 +12,7 @@ use crate::proto::{
     DesiredSettings, FetchProgress, InstanceKnobs, InstanceReason, InstanceState, LinkPrompt,
     MachineInventory,
 };
-use crate::recipe::{effective_model_name, validate_knobs, validate_recipe};
+use crate::recipe::{effective_model_name, is_valid_model_name, validate_knobs, validate_recipe};
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
@@ -37,8 +38,11 @@ pub const PORTAL_MANAGED_MESSAGE: &str = "This machine is linked to Kindling Por
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlInstanceView {
     pub instance_id: String,
+    #[serde(default)]
     pub model_name: String,
+    #[serde(default)]
     pub catalog_id: String,
+    #[serde(default)]
     pub workload: String,
     pub start_seq: u64,
     pub state: InstanceState,
@@ -82,8 +86,11 @@ pub struct AddInstanceRequest {
     #[serde(default)]
     pub recipe_source: Option<String>,
     pub recipe_toml: String,
+    /// Derived from the recipe's `[serve].task` when absent.
     #[serde(default)]
     pub workload: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
     #[serde(default)]
     pub budget_bytes: Option<u64>,
     #[serde(default)]
@@ -225,7 +232,7 @@ async fn handle_control_request(
     }
 
     if method == Method::GET && path == "/instances" {
-        let instances = collect_instance_views(&ctx).await;
+        let instances = collect_instance_views(&ctx.supervisor).await;
         return json_response(StatusCode::OK, &instances);
     }
 
@@ -278,6 +285,27 @@ async fn handle_control_request(
                 &json!({"error": "invalid_knobs", "message": err.to_string()}),
             );
         }
+        let profile = add_req.profile.filter(|p| !p.trim().is_empty());
+        if let Some(p) = &profile
+            && !is_valid_model_name(p)
+        {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error": "invalid_profile", "message": "profile must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`"}),
+            );
+        }
+        let workload = match add_req.workload {
+            Some(w) => w,
+            None => match recipe_workload(&add_req.recipe_toml, profile.as_deref()) {
+                Ok(w) => w,
+                Err(err) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error": "invalid_recipe", "message": err.to_string()}),
+                    );
+                }
+            },
+        };
 
         let _guard = ctx.state_lock.lock().await;
         let mut cfg = match load_or_default_local_config(&ctx.paths) {
@@ -311,10 +339,8 @@ async fn handle_control_request(
                 .clone()
                 .unwrap_or_else(|| add_req.model_name.clone()),
             revision: 1,
-            workload: add_req
-                .workload
-                .clone()
-                .unwrap_or_else(|| "llm".to_string()),
+            workload: workload.clone(),
+            profile: profile.clone(),
             gated: add_req.gated,
             recipe_toml: add_req.recipe_toml.clone(),
             budget_bytes: add_req.budget_bytes.unwrap_or(0),
@@ -334,7 +360,8 @@ async fn handle_control_request(
             model_name,
             recipe_source: add_req.recipe_source,
             recipe_toml: add_req.recipe_toml,
-            workload: add_req.workload.unwrap_or_else(|| "llm".to_string()),
+            workload,
+            profile,
             budget_bytes: add_req.budget_bytes.unwrap_or(0),
             disk_bytes: add_req.disk_bytes.unwrap_or(0),
             gated: add_req.gated,
@@ -472,8 +499,8 @@ async fn handle_control_request(
     )
 }
 
-async fn collect_instance_views(ctx: &ControlContext) -> Vec<ControlInstanceView> {
-    ctx.supervisor
+pub(crate) async fn collect_instance_views(supervisor: &Supervisor) -> Vec<ControlInstanceView> {
+    supervisor
         .detailed_statuses()
         .await
         .into_iter()
@@ -525,7 +552,7 @@ async fn build_control_status(ctx: &ControlContext) -> ControlStatusResponse {
             Some("unsupported_hardware".to_string())
         },
         settings: ctx.supervisor.settings().await,
-        instances: collect_instance_views(ctx).await,
+        instances: collect_instance_views(&ctx.supervisor).await,
         link,
     }
 }
@@ -829,6 +856,7 @@ mod tests {
                 recipe_source: Some("demo-recipe".to_string()),
                 recipe_toml: sample_recipe("demo-llm"),
                 workload: Some("llm".to_string()),
+                profile: None,
                 budget_bytes: None,
                 disk_bytes: None,
                 gated: false,
@@ -865,6 +893,37 @@ mod tests {
                 .is_empty()
         );
 
+        // A profile is persisted, validated against the recipe, and sets the derived workload.
+        let profiled_recipe = format!(
+            "{}\n[profile.fast.serve]\ntask = \"embed\"\n",
+            sample_recipe("prof-model")
+        );
+        let profiled = |profile: &str| AddInstanceRequest {
+            id: Some("dddd1111eeee".to_string()),
+            model_name: "prof-model".to_string(),
+            recipe_source: None,
+            recipe_toml: profiled_recipe.clone(),
+            workload: None,
+            profile: Some(profile.to_string()),
+            budget_bytes: Some(4 * GIB),
+            disk_bytes: None,
+            gated: false,
+            knobs: InstanceKnobs::default(),
+            bind: None,
+            port: None,
+        };
+        let err = client_add_instance(&sock, &profiled("missing"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no profile `missing`"), "{err}");
+        assert!(client_get_instances(&sock).await.unwrap().is_empty());
+        client_add_instance(&sock, &profiled("fast")).await.unwrap();
+        let cfg = load_local_config(&paths).unwrap().unwrap();
+        assert_eq!(cfg.instances[0].profile.as_deref(), Some("fast"));
+        assert_eq!(cfg.instances[0].workload, "embed");
+        assert_eq!(cfg.instances[0].budget_bytes, 4 * GIB);
+        client_delete_instance(&sock, "prof-model").await.unwrap();
+
         // Add two instances and test POST /stop-all.
         client_add_instance(
             &sock,
@@ -874,6 +933,7 @@ mod tests {
                 recipe_source: None,
                 recipe_toml: sample_recipe("model-a"),
                 workload: None,
+                profile: None,
                 budget_bytes: None,
                 disk_bytes: None,
                 gated: false,
@@ -892,6 +952,7 @@ mod tests {
                 recipe_source: None,
                 recipe_toml: sample_recipe("model-b"),
                 workload: None,
+                profile: None,
                 budget_bytes: None,
                 disk_bytes: None,
                 gated: false,
@@ -916,6 +977,7 @@ mod tests {
                 recipe_source: None,
                 recipe_toml: sample_recipe("blocked"),
                 workload: None,
+                profile: None,
                 budget_bytes: None,
                 disk_bytes: None,
                 gated: false,
