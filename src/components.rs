@@ -8,7 +8,6 @@ use anyhow::{Context, anyhow};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use nix::fcntl::{Flock, FlockArg};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -247,7 +246,7 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-fn acquire_component_lock_sync(paths: &Paths, name: &str) -> Result<Flock<File>, ComponentError> {
+fn acquire_component_lock_sync(paths: &Paths, name: &str) -> Result<File, ComponentError> {
     let lock_path = paths.component_lock_file(name);
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent)
@@ -261,15 +260,17 @@ fn acquire_component_lock_sync(paths: &Paths, name: &str) -> Result<Flock<File>,
         .open(&lock_path)
         .with_context(|| format!("failed to open component lock {}", lock_path.display()))
         .map_err(ComponentError::Other)?;
-    Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| {
+    // The lock is released when the returned file is dropped.
+    file.lock().map_err(|err| {
         ComponentError::Other(anyhow!(
-            "failed to lock component lock {}: {errno}",
+            "failed to lock component lock {}: {err}",
             lock_path.display()
         ))
-    })
+    })?;
+    Ok(file)
 }
 
-async fn acquire_component_lock(paths: &Paths, name: &str) -> Result<Flock<File>, ComponentError> {
+async fn acquire_component_lock(paths: &Paths, name: &str) -> Result<File, ComponentError> {
     let paths_clone = paths.clone();
     let name_owned = name.to_string();
     tokio::task::spawn_blocking(move || acquire_component_lock_sync(&paths_clone, &name_owned))
