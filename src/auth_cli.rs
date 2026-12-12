@@ -1502,6 +1502,7 @@ fn match_portal_instances(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1533,8 +1534,11 @@ mod tests {
         };
         save_credentials_to(&path, &creds).unwrap();
 
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "credentials.json must be mode 0600");
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "credentials.json must be mode 0600");
+        }
 
         let loaded = load_credentials_from(&path).unwrap().unwrap();
         assert_eq!(loaded, creds);
