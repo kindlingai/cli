@@ -568,10 +568,8 @@ impl LoaderManager {
             let mut cmd = Command::new(&bin_path);
             cmd.args(&args);
 
-            // Cleared env: PATH and HOME only. NEVER pass HF_TOKEN.
-            cmd.env_clear();
-            cmd.env("PATH", "/usr/bin:/bin");
-            cmd.env("HOME", &store_dir);
+            // Cleared env: base env only. NEVER pass HF_TOKEN.
+            crate::machine::apply_base_env(cmd.as_std_mut(), &store_dir);
 
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))

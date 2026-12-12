@@ -42,9 +42,14 @@ pub async fn utilization(backend: &str) -> Option<u8> {
 
 async fn run_probe_command(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .env_clear()
-        .stdin(Stdio::null())
+    cmd.args(args).env_clear();
+    #[cfg(windows)]
+    for var in crate::machine::WINDOWS_ENV_PASS_THROUGH {
+        if let Some(val) = std::env::var_os(var) {
+            cmd.env(var, val);
+        }
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
