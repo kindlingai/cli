@@ -79,6 +79,11 @@ pub fn detect_install_origin_with(
     paths: &Paths,
     env_origin: Option<&str>,
 ) -> InstallOrigin {
+    // LOCAL SERVICE owns runtime state, not the executables on the machine PATH.
+    if cfg!(windows) && paths.install_mode() == crate::paths::InstallMode::System {
+        return InstallOrigin::External;
+    }
+
     if let Some(raw) = env_origin
         && let Some(parsed) = InstallOrigin::parse_str(raw)
     {
@@ -190,6 +195,23 @@ mod tests {
         );
         assert_eq!(env_origin, InstallOrigin::Npm);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_service_cannot_opt_into_replacing_the_machine_cli() {
+        let (root, user) = temp_paths("service");
+        let exe = user.versions_dir().join("1.0.0").join("kindling.exe");
+        let service = Paths::with_root(root.clone(), InstallMode::System);
+        assert_eq!(
+            detect_install_origin_with(Some(&exe), &service, Some("self_managed")),
+            InstallOrigin::External
+        );
+        assert_eq!(
+            detect_install_origin_with(Some(&exe), &user, None),
+            InstallOrigin::SelfManaged
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
