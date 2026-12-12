@@ -2417,6 +2417,15 @@ mod tests {
         repoint_component_current(&paths, COMPONENT_TESSERAX, "1.0.0").unwrap();
         let resolve = || crate::resolve_tesserax_bin_from(&paths, None, None, None, None);
         assert_eq!(resolve(), None);
+        let older = paths.component_version_dir(COMPONENT_TESSERAX, "0.9.0");
+        fs::create_dir_all(&older).unwrap();
+        fs::write(older.join(bin), b"older").unwrap();
+        let fallback = resolve().unwrap();
+        assert_eq!(fallback, older.join(bin));
+        assert_eq!(
+            crate::resolve_installed_tesserax_version(&paths, Some(&fallback)),
+            "0.9.0"
+        );
         fs::write(dir.join("nvrtc.dll"), b"runtime").unwrap();
         assert_eq!(
             resolve(),

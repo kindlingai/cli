@@ -43,18 +43,12 @@ pub fn tesserax_version() -> &'static str {
     include_str!("../TESSERAX_VERSION").trim()
 }
 
-/// Resolves the installed `tesserax` component version from `<state>/components/tesserax/current`
-/// (or a resolved component version directory under `<state>/components/tesserax/<ver>/`),
-/// falling back to the compiled-in `TESSERAX_VERSION`.
+/// Prefer the selected version directory: `current` may be missing a runtime DLL.
+/// Otherwise use the current component version or the compiled-in `TESSERAX_VERSION`.
 pub fn resolve_installed_tesserax_version(
     paths: &paths::Paths,
     tesserax_bin: Option<&Path>,
 ) -> String {
-    if let Some(ver) =
-        components::read_component_current_version(paths, components::COMPONENT_TESSERAX)
-    {
-        return ver;
-    }
     if let Some(bin) = tesserax_bin
         && let Some(parent) = bin.parent()
         && parent.parent()
@@ -69,7 +63,8 @@ pub fn resolve_installed_tesserax_version(
     {
         return ver.to_string();
     }
-    tesserax_version().to_string()
+    components::read_component_current_version(paths, components::COMPONENT_TESSERAX)
+        .unwrap_or_else(|| tesserax_version().to_string())
 }
 
 pub fn portal_url() -> String {
@@ -331,7 +326,7 @@ mod tests {
         assert_eq!(resolve_installed_tesserax_version(&paths, None), "0.7.1");
         assert_eq!(
             resolve_installed_tesserax_version(&paths, Some(&v_bin)),
-            "0.7.1"
+            "0.7.0"
         );
 
         let _ = fs::remove_dir_all(&base);
