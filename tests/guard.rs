@@ -184,6 +184,7 @@ fn make_instance(
             slots: Some(2),
             served_model_name: Some(name.to_string()),
             kv_cache_tokens: None,
+            default_reasoning_effort: None,
         },
         cluster: None,
     }
@@ -1490,6 +1491,7 @@ exec '{}' \"$@\"\n",
         slots: None,
         served_model_name: None,
         kv_cache_tokens: None,
+        default_reasoning_effort: None,
     };
 
     sup.apply_desired(DesiredState {

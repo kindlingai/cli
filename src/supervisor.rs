@@ -18,7 +18,8 @@ use crate::proto::{
     LoaderState, LoaderStatus, MentatClusterSpec, MentatStatus, RouterSpec,
 };
 use crate::recipe::{
-    ValidatedRecipe, effective_model_name, is_valid_instance_id, validate_knobs, validate_recipe,
+    ValidatedRecipe, effective_model_name, is_valid_instance_id, validate_knobs,
+    validate_profile_choice, validate_recipe,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -728,16 +729,18 @@ impl Supervisor {
                 }
             };
 
-            if let Err(err) = validate_knobs(&inst.knobs) {
+            if let Err(err) = validate_knobs(&inst.knobs)
+                .and_then(|()| validate_profile_choice(inst.profile.as_deref(), &validated))
+            {
                 eprintln!(
-                    "kindling: rejected knobs for instance {}: {}",
+                    "kindling: rejected knobs or profile for instance {}: {}",
                     inst.instance_id, err
                 );
                 append_instance_refusal_log(
                     &self.paths,
                     &inst.instance_id,
                     InstanceReason::InvalidRecipe,
-                    &format!("rejected knobs: {err}"),
+                    &format!("rejected knobs or profile: {err}"),
                 );
                 let model_name = effective_model_name(&inst, &validated);
                 self.record_halted(

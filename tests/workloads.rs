@@ -145,6 +145,7 @@ fn make_instance(id: &str, workload: &str, model_name: &str) -> DesiredInstance 
             slots: Some(2),
             served_model_name: Some(model_name.to_string()),
             kv_cache_tokens: None,
+            default_reasoning_effort: None,
         },
         cluster: None,
     }

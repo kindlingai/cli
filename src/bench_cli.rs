@@ -9,7 +9,7 @@ use crate::machine::{
 };
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{InstanceKnobs, MachineInventory};
-use crate::recipe::validate_knobs;
+use crate::recipe::parse_knobs;
 use crate::recipes_cli::resolve_recipe_target;
 use crate::supervisor::terminate_child;
 use crate::update::{current_platform, release_keyring};
@@ -72,6 +72,9 @@ pub struct BenchCliArgs {
     /// Override served model name (recipe mode).
     #[arg(long)]
     pub name: Option<String>,
+    /// Override the default reasoning effort (recipe mode).
+    #[arg(long)]
+    pub default_reasoning_effort: Option<String>,
     /// Override recipes repository (`owner/repo`, local path, or HTTP URL).
     #[arg(long)]
     pub repo: Option<String>,
@@ -299,12 +302,13 @@ fn validate_args(args: &BenchCliArgs) -> Result<ValidatedTarget> {
             || args.slots.is_some()
             || args.kv_cache_tokens.is_some()
             || args.name.is_some()
+            || args.default_reasoning_effort.is_some()
             || args.repo.is_some()
             || args.git_ref.is_some()
             || args.tesserax.is_some()
         {
             bail!(
-                "recipe options (--profile, --knobs, --max-model-len, --slots, --kv-cache-tokens, --name, --repo, --ref, --tesserax) cannot be used with --url"
+                "recipe options (--profile, --knobs, --max-model-len, --slots, --kv-cache-tokens, --name, --default-reasoning-effort, --repo, --ref, --tesserax) cannot be used with --url"
             );
         }
         return Ok(ValidatedTarget::Endpoint {
@@ -326,81 +330,18 @@ fn validate_args(args: &BenchCliArgs) -> Result<ValidatedTarget> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("recipe <target> must not be empty"))?
         .to_string();
-    let knobs = parse_bench_knobs(
+    let knobs = parse_knobs(
         &args.knobs,
-        args.max_model_len,
-        args.slots,
-        args.kv_cache_tokens,
-        args.name.as_deref(),
+        InstanceKnobs {
+            max_model_len: args.max_model_len,
+            slots: args.slots,
+            kv_cache_tokens: args.kv_cache_tokens,
+            served_model_name: args.name.clone(),
+            default_reasoning_effort: args.default_reasoning_effort.clone(),
+        },
     )?;
 
     Ok(ValidatedTarget::Recipe { target, knobs })
-}
-
-pub fn parse_bench_knobs(
-    pairs: &[String],
-    max_model_len: Option<u64>,
-    slots: Option<u64>,
-    kv_cache_tokens: Option<u64>,
-    served_model_name: Option<&str>,
-) -> Result<InstanceKnobs> {
-    let mut out = InstanceKnobs::default();
-    for raw in pairs {
-        let entry = raw.trim();
-        if entry.is_empty() {
-            continue;
-        }
-        let Some((k, v)) = entry.split_once('=') else {
-            bail!("invalid --knobs entry `{entry}` (expected `key=value`)");
-        };
-        let key = k.trim().replace('-', "_");
-        let val = v.trim();
-        match key.as_str() {
-            "max_model_len" => {
-                out.max_model_len = Some(
-                    val.parse::<u64>()
-                        .with_context(|| format!("invalid integer for max_model_len: `{val}`"))?,
-                );
-            }
-            "slots" => {
-                out.slots = Some(
-                    val.parse::<u64>()
-                        .with_context(|| format!("invalid integer for slots: `{val}`"))?,
-                );
-            }
-            "kv_cache_tokens" => {
-                out.kv_cache_tokens =
-                    Some(val.parse::<u64>().with_context(|| {
-                        format!("invalid integer for kv_cache_tokens: `{val}`")
-                    })?);
-            }
-            "served_model_name" | "name" => {
-                if val.is_empty() {
-                    bail!("empty value for served_model_name");
-                }
-                out.served_model_name = Some(val.to_string());
-            }
-            other => {
-                bail!(
-                    "unknown knob `{other}` (supported: max_model_len, slots, kv_cache_tokens, served_model_name)"
-                );
-            }
-        }
-    }
-    if max_model_len.is_some() {
-        out.max_model_len = max_model_len;
-    }
-    if slots.is_some() {
-        out.slots = slots;
-    }
-    if kv_cache_tokens.is_some() {
-        out.kv_cache_tokens = kv_cache_tokens;
-    }
-    if let Some(name) = served_model_name {
-        out.served_model_name = Some(name.to_string());
-    }
-    validate_knobs(&out).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(out)
 }
 
 fn is_offline_mode() -> bool {

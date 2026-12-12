@@ -71,6 +71,37 @@ impl RecipeEntry {
             .as_str()
     }
 
+    /// GPU architecture the recipe was tuned for (`tessera.arch`, e.g. `sm_120`, or a trailing-`*` glob).
+    pub fn arch(&self) -> Option<&str> {
+        self.kindling
+            .as_ref()?
+            .get("tessera")?
+            .get("arch")?
+            .as_str()
+    }
+
+    /// Whether automatic selectors may pick this recipe (`tessera.auto_select`, default true).
+    pub fn auto_select(&self) -> bool {
+        self.kindling
+            .as_ref()
+            .and_then(|k| k.get("tessera")?.get("auto_select")?.as_bool())
+            .unwrap_or(true)
+    }
+
+    /// Whether this recipe may run on a device of `device_arch`. A recipe that declares no
+    /// `tessera.arch` is arch-agnostic; one that does only matches its own architecture, so a
+    /// Blackwell-only `sm_120` recipe never lands on an `sm_86` or `sm_89` card.
+    pub fn matches_arch(&self, device_arch: &str) -> bool {
+        let Some(want) = self.arch() else {
+            return true;
+        };
+        let (want, have) = (want.to_ascii_lowercase(), device_arch.to_ascii_lowercase());
+        match want.strip_suffix('*') {
+            Some(prefix) => have.starts_with(prefix),
+            None => want == have,
+        }
+    }
+
     pub fn title(&self) -> Option<&str> {
         self.kindling.as_ref()?.get("title")?.as_str()
     }
@@ -371,6 +402,9 @@ pub struct ListFilters {
     pub hardware: Option<String>,
     pub backend: Option<String>,
     pub model: Option<String>,
+    /// Device architecture to auto-select for: keeps recipes that run on it and drops
+    /// `tessera.auto_select = false` recipes.
+    pub arch: Option<String>,
     pub include_retired: bool,
 }
 
@@ -384,6 +418,11 @@ pub fn filter_recipes<'a>(index: &'a RecipeIndex, filters: &ListFilters) -> Vec<
         .backend
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let arch_q = filters
+        .arch
+        .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty());
     let model_q = filters
         .model
@@ -419,6 +458,12 @@ pub fn filter_recipes<'a>(index: &'a RecipeIndex, filters: &ListFilters) -> Vec<
             };
             r.backend()
                 .is_some_and(|b| b.to_ascii_lowercase().contains(q))
+        })
+        .filter(|r| {
+            let Some(arch) = arch_q else {
+                return true;
+            };
+            r.auto_select() && r.matches_arch(arch)
         })
         .filter(|r| {
             let Some(ref q) = model_q else {
@@ -1203,7 +1248,20 @@ mod tests {
       "kindling": {
         "title": "Demo Model",
         "variant": "EXLR8",
-        "tessera": { "backend": "cuda" }
+        "tessera": { "backend": "cuda", "arch": "sm_120" }
+      }
+    },
+    {
+      "id": "demo-rtx-5090-lowram",
+      "path": "demo/rtx-5090/1x/lowram",
+      "model": "demo",
+      "hardware": "rtx-5090",
+      "hardware_name": "RTX 5090",
+      "count": 1,
+      "status": "stable",
+      "kindling": {
+        "title": "Demo Model (low RAM)",
+        "tessera": { "backend": "cuda", "arch": "sm_120", "auto_select": false }
       }
     },
     {
@@ -1244,11 +1302,11 @@ slots = 2
         let (url, server_handle) = start_mock_recipes_server().await;
 
         let index = fetch_index(&paths, Some(&url), Some("main")).await.unwrap();
-        assert_eq!(index.recipes.len(), 2);
+        assert_eq!(index.recipes.len(), 3);
 
         // Default filter excludes retired.
         let filtered = filter_recipes(&index, &ListFilters::default());
-        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0].id, "demo-rtx-5090");
 
         // Filter by hardware alias and backend.
@@ -1258,10 +1316,35 @@ slots = 2
                 hardware: Some("geforce".to_string()),
                 backend: Some("cuda".to_string()),
                 model: Some("demo".to_string()),
+                arch: None,
                 include_retired: false,
             },
         );
-        assert_eq!(by_hw.len(), 1);
+        assert_eq!(by_hw.len(), 2);
+
+        // Arch-aware selection keeps Blackwell-only recipes off older cards and honors
+        // `auto_select = false` for explicit-only variants.
+        let arch_ids = |arch: &str| -> Vec<String> {
+            filter_recipes(
+                &index,
+                &ListFilters {
+                    arch: Some(arch.to_string()),
+                    ..Default::default()
+                },
+            )
+            .into_iter()
+            .map(|r| r.id.clone())
+            .collect()
+        };
+        assert_eq!(arch_ids("sm_120"), ["demo-rtx-5090"]);
+        assert!(arch_ids("sm_89").is_empty());
+        assert!(arch_ids("sm_86").is_empty());
+        let wildcard = RecipeEntry {
+            kindling: Some(serde_json::json!({"tessera": {"arch": "sm_12*"}})),
+            ..filtered[0].clone()
+        };
+        assert!(wildcard.matches_arch("SM_121") && !wildcard.matches_arch("sm_89"));
+        assert!(wildcard.auto_select());
 
         let wrong_backend = filter_recipes(
             &index,

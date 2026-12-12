@@ -193,6 +193,7 @@ slots = 2
             slots: Some(2),
             served_model_name: Some(name.to_string()),
             kv_cache_tokens: None,
+            default_reasoning_effort: None,
         },
         cluster: None,
     }

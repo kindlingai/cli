@@ -220,6 +220,7 @@ fn make_instance(
             slots: Some(2),
             served_model_name: Some(name.to_string()),
             kv_cache_tokens: None,
+            default_reasoning_effort: None,
         },
         cluster,
     }
@@ -800,6 +801,37 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
     let _ = fs::remove_dir_all(&dir0);
     let _ = fs::remove_dir_all(&dir1);
     let _ = fs::remove_dir_all(&dir_miss);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn portal_desired_profile_must_exist_in_recipe() {
+    let dir = temp_state_dir("portal-profile");
+    let paths = Paths::with_root(dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        fake_tesserax_bin(),
+        "0.6.11".to_string(),
+        true,
+        128 * GIB,
+        Arc::new(PlentyDisk),
+        MetricsStore::new(),
+    );
+    let mut inst = make_instance("prof00000001", "profile-model", 1, None);
+    inst.profile = Some("missing".to_string());
+    inst.knobs.default_reasoning_effort = Some("high".to_string());
+    sup.apply_desired(DesiredState {
+        instances: vec![inst],
+        ..Default::default()
+    })
+    .await;
+    let st = sup.statuses().await;
+    assert_eq!(st.len(), 1);
+    assert_eq!(st[0].state, InstanceState::Failed);
+    assert_eq!(st[0].reason, Some(InstanceReason::InvalidRecipe));
+    assert!(!paths.instance_recipe_file("prof00000001").exists());
+    sup.stop_all().await;
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

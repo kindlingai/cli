@@ -1006,6 +1006,7 @@ pub async fn portal_serve_instance(
     user_token: &str,
     machine_id: &str,
     model_query: &str,
+    profile: Option<&str>,
     knobs: &InstanceKnobs,
 ) -> Result<PortalCreatedInstance> {
     let base = portal_base.trim_end_matches('/');
@@ -1035,6 +1036,9 @@ pub async fn portal_serve_instance(
 
     let mut body = serde_json::Map::new();
     body.insert("catalog_id".to_string(), Value::String(catalog_id.clone()));
+    if let Some(p) = profile {
+        body.insert("profile".to_string(), Value::String(p.to_string()));
+    }
     let mut knobs_map = serde_json::Map::new();
     if let Some(v) = knobs.max_model_len {
         knobs_map.insert("max_model_len".to_string(), Value::from(v));
@@ -1047,6 +1051,12 @@ pub async fn portal_serve_instance(
     }
     if let Some(ref v) = knobs.served_model_name {
         knobs_map.insert("served_model_name".to_string(), Value::String(v.clone()));
+    }
+    if let Some(ref v) = knobs.default_reasoning_effort {
+        knobs_map.insert(
+            "default_reasoning_effort".to_string(),
+            Value::String(v.clone()),
+        );
     }
     if !knobs_map.is_empty() {
         body.insert("knobs".to_string(), Value::Object(knobs_map));

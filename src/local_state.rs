@@ -551,6 +551,7 @@ mod tests {
                 slots: Some(4),
                 served_model_name: None,
                 kv_cache_tokens: None,
+                default_reasoning_effort: None,
             },
         });
         assert_eq!(inst1.id, "aaaa1111bbbb");

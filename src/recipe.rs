@@ -129,6 +129,8 @@ pub struct ValidatedRecipe {
     /// Unique `(owner/name, 40-hex revision)` pairs referenced by `[weights].{hf,extra}`
     /// and any `[profile.<name>.weights].{hf,extra}`.
     pub pinned_repos: Vec<(String, String)>,
+    /// Names of the `[profile.<name>]` tables the recipe defines.
+    pub profiles: Vec<String>,
 }
 
 /// Checks `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$`
@@ -713,12 +715,45 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         )));
     }
 
+    let profiles = table
+        .get("profile")
+        .and_then(|v| v.as_table())
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default();
+
     Ok(ValidatedRecipe {
         name,
         served_model_name,
         repos: repos.into_iter().collect(),
         pinned_repos: pinned_repos.into_iter().collect(),
+        profiles,
     })
+}
+
+/// Checks a requested `[profile.<name>]` against the recipe: a valid name that the recipe defines.
+pub fn validate_profile_choice(
+    profile: Option<&str>,
+    validated: &ValidatedRecipe,
+) -> Result<(), RecipeError> {
+    let Some(name) = profile else {
+        return Ok(());
+    };
+    if !is_valid_model_name(name) {
+        return Err(RecipeError::new(
+            "`profile` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`",
+        ));
+    }
+    if validated.profiles.iter().any(|p| p == name) {
+        return Ok(());
+    }
+    Err(RecipeError::new(if validated.profiles.is_empty() {
+        format!("recipe defines no profiles, cannot use profile `{name}`")
+    } else {
+        format!(
+            "recipe has no profile `{name}` (defined: {})",
+            validated.profiles.join(", ")
+        )
+    }))
 }
 
 /// Rejects strings that could reach the host filesystem. `allow_paths` (used for `[config]`
@@ -787,14 +822,76 @@ pub fn validate_knobs(knobs: &InstanceKnobs) -> Result<(), RecipeError> {
             "`kv_cache_tokens` must be a positive integer",
         ));
     }
-    if let Some(ref name) = knobs.served_model_name
+    if let Some(name) = &knobs.served_model_name
         && !is_valid_model_name(name)
     {
         return Err(RecipeError::new(
             "`served_model_name` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`",
         ));
     }
+    // The engine checks the level against the model's chat template; this only keeps the
+    // value a single safe argv token.
+    if let Some(effort) = &knobs.default_reasoning_effort
+        && (effort.len() > 32 || !is_hf_segment(effort))
+    {
+        return Err(RecipeError::new(
+            "`default_reasoning_effort` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`",
+        ));
+    }
     Ok(())
+}
+
+/// Parses `--knobs key=value` pairs, then lets the explicit per-knob `flags` win, and validates.
+pub fn parse_knobs(pairs: &[String], flags: InstanceKnobs) -> Result<InstanceKnobs, RecipeError> {
+    let mut out = InstanceKnobs::default();
+    for raw in pairs {
+        let entry = raw.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = entry.split_once('=') else {
+            return Err(RecipeError::new(format!(
+                "invalid --knobs entry `{entry}` (expected `key=value`)"
+            )));
+        };
+        let key = k.trim().replace('-', "_");
+        let val = v.trim();
+        let int = || {
+            val.parse::<u64>()
+                .map_err(|_| RecipeError::new(format!("invalid integer for {key}: `{val}`")))
+        };
+        match key.as_str() {
+            "max_model_len" => out.max_model_len = Some(int()?),
+            "slots" => out.slots = Some(int()?),
+            "kv_cache_tokens" => out.kv_cache_tokens = Some(int()?),
+            "served_model_name" | "name" | "default_reasoning_effort" => {
+                if val.is_empty() {
+                    return Err(RecipeError::new(format!("empty value for {key}")));
+                }
+                let slot = if key == "default_reasoning_effort" {
+                    &mut out.default_reasoning_effort
+                } else {
+                    &mut out.served_model_name
+                };
+                *slot = Some(val.to_string());
+            }
+            other => {
+                return Err(RecipeError::new(format!(
+                    "unknown knob `{other}` (supported: max_model_len, slots, kv_cache_tokens, \
+                     served_model_name, default_reasoning_effort)"
+                )));
+            }
+        }
+    }
+    out.max_model_len = flags.max_model_len.or(out.max_model_len);
+    out.slots = flags.slots.or(out.slots);
+    out.kv_cache_tokens = flags.kv_cache_tokens.or(out.kv_cache_tokens);
+    out.served_model_name = flags.served_model_name.or(out.served_model_name);
+    out.default_reasoning_effort = flags
+        .default_reasoning_effort
+        .or(out.default_reasoning_effort);
+    validate_knobs(&out)?;
+    Ok(out)
 }
 
 pub fn effective_model_name(instance: &DesiredInstance, validated: &ValidatedRecipe) -> String {

@@ -815,7 +815,16 @@ fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
     let out = Command::new(kindling_bin())
         .arg("serve")
         .arg(&recipe_file)
-        .args(["-d", "--profile", "fast", "--budget-gb", "8", "--port"])
+        .args([
+            "-d",
+            "--profile",
+            "fast",
+            "--budget-gb",
+            "8",
+            "--default-reasoning-effort",
+            "high",
+            "--port",
+        ])
         .arg(pick_free_port().to_string())
         .arg("--state-dir")
         .arg(&state_dir)
@@ -832,6 +841,10 @@ fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
 
     let local = fs::read_to_string(state_dir.join("local.toml")).unwrap();
     assert!(local.contains("profile = \"fast\""), "{local}");
+    assert!(
+        local.contains("default_reasoning_effort = \"high\""),
+        "{local}"
+    );
     assert!(local.contains("workload = \"embed\""), "{local}");
     assert!(
         local.contains(&format!("budget_bytes = {}", 8u64 << 30)),
@@ -846,6 +859,11 @@ fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
             fs::read_to_string(&log)
         );
     }
+    assert!(
+        wait_for_log_line(&log, "--default-reasoning-effort high"),
+        "tesserax never received the reasoning effort: {:?}",
+        fs::read_to_string(&log)
+    );
 
     let _ = Command::new(kindling_bin())
         .args(["daemon", "stop", "--state-dir"])
@@ -914,7 +932,7 @@ fn foreground_serve_checks_fit_before_tesserax_serve() {
 }
 
 #[test]
-fn portal_linked_detached_serve_rejects_profile_and_budget() {
+fn portal_linked_detached_serve_rejects_flags_portal_cannot_honor() {
     let base = temp_dir("portal-reject");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -922,7 +940,11 @@ fn portal_linked_detached_serve_rejects_profile_and_budget() {
     let recipe_file = base.join("prof.toml");
     fs::write(&recipe_file, profiled_recipe("prof-beta")).unwrap();
 
-    for flags in [["--profile", "fast"], ["--budget-gb", "4"]] {
+    for flags in [
+        ["--budget-gb", "4"],
+        ["--repo", "owner/recipes"],
+        ["--ref", "main"],
+    ] {
         let out = Command::new(kindling_bin())
             .arg("serve")
             .arg(&recipe_file)

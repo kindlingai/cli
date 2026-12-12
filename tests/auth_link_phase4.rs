@@ -606,6 +606,7 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
             slots: Some(2),
             served_model_name: Some("alpha-local".to_string()),
             kv_cache_tokens: None,
+            default_reasoning_effort: None,
         },
     });
     save_local_config(&paths, &cfg).unwrap();
@@ -843,6 +844,10 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
             "-d",
             "--max-model-len",
             "8192",
+            "--profile",
+            "small",
+            "--default-reasoning-effort",
+            "high",
             "--state-dir",
         ])
         .arg(&state_dir)
@@ -870,6 +875,9 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
         assert_eq!(created[0].0, "Bearer kdu_test_user_token_1234");
         assert_eq!(created[0].1["catalog_id"], "qwen3-8b-rtx5090-exlr8");
         assert_eq!(created[0].1["knobs"]["max_model_len"], 8192);
+        assert_eq!(created[0].1["knobs"]["default_reasoning_effort"], "high");
+        assert_eq!(created[0].1["profile"], "small");
+        assert!(created[0].1["knobs"].get("profile").is_none());
     }
 
     // 3. `kindling stop qwen3-8b` resolves instance via Portal and sends PATCH {desired: "stopped"}.

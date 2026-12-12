@@ -27,6 +27,8 @@ pub struct AdoptLocalInstance {
     pub recipe_source: Option<String>,
     pub recipe_toml: String,
     pub workload: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub budget_bytes: u64,
     pub disk_bytes: u64,
     pub gated: bool,
@@ -42,6 +44,7 @@ impl From<&LocalInstance> for AdoptLocalInstance {
             recipe_source: inst.recipe_source.clone(),
             recipe_toml: inst.recipe_toml.clone(),
             workload: inst.workload.clone(),
+            profile: inst.profile.clone(),
             budget_bytes: inst.budget_bytes,
             disk_bytes: inst.disk_bytes,
             gated: inst.gated,

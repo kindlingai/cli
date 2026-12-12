@@ -69,7 +69,7 @@ use kindling::proto::{
     DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, LocalStatus, UpdateSpec,
 };
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
-use kindling::recipe::{is_valid_model_name, validate_knobs};
+use kindling::recipe::{is_valid_model_name, parse_knobs};
 use kindling::recipes_cli::{
     ListFilters, check_recipe_path, fetch_entry_recipe_toml, fetch_index, fetch_recipe_folder,
     filter_recipes, find_recipe, resolve_recipe_target, run_recipe_size,
@@ -139,6 +139,9 @@ enum Commands {
         /// Override served model name.
         #[arg(long)]
         name: Option<String>,
+        /// Default reasoning effort for requests that do not set one (e.g. `low`, `high`).
+        #[arg(long)]
+        default_reasoning_effort: Option<String>,
         /// Override recipes repository (e.g. `owner/repo`, local path, or HTTP URL).
         #[arg(long)]
         repo: Option<String>,
@@ -183,6 +186,9 @@ enum Commands {
         /// Override served model name.
         #[arg(long)]
         name: Option<String>,
+        /// Default reasoning effort for requests that do not set one (e.g. `low`, `high`).
+        #[arg(long)]
+        default_reasoning_effort: Option<String>,
         /// Memory budget in GiB for this instance (0 = auto). Not available with `-d` on a
         /// Portal-linked machine, where Portal sizes the instance.
         #[arg(long)]
@@ -788,6 +794,10 @@ enum RecipeCommands {
         /// Filter by compute backend (cuda, metal, rocm, intel).
         #[arg(long)]
         backend: Option<String>,
+        /// Show only recipes automatic selection may pick on this GPU architecture (e.g. `sm_120`):
+        /// drops recipes tuned for another architecture and explicit-only variants.
+        #[arg(long)]
+        arch: Option<String>,
         /// Filter by model ID or title (substring match).
         #[arg(long)]
         model: Option<String>,
@@ -1111,6 +1121,7 @@ async fn main() -> Result<()> {
             slots,
             kv_cache_tokens,
             name,
+            default_reasoning_effort,
             repo,
             git_ref,
             state_dir,
@@ -1130,10 +1141,13 @@ async fn main() -> Result<()> {
             } else if let Some(model_arg) = model {
                 let parsed_knobs = parse_knobs(
                     &knobs,
-                    max_model_len,
-                    slots,
-                    kv_cache_tokens,
-                    name.as_deref(),
+                    InstanceKnobs {
+                        max_model_len,
+                        slots,
+                        kv_cache_tokens,
+                        served_model_name: name,
+                        default_reasoning_effort,
+                    },
                 )?;
                 cmd_run_model(
                     model_arg,
@@ -1171,6 +1185,7 @@ async fn main() -> Result<()> {
             slots,
             kv_cache_tokens,
             name,
+            default_reasoning_effort,
             budget_gb,
             repo,
             git_ref,
@@ -1179,10 +1194,13 @@ async fn main() -> Result<()> {
         } => {
             let parsed_knobs = parse_knobs(
                 &knobs,
-                max_model_len,
-                slots,
-                kv_cache_tokens,
-                name.as_deref(),
+                InstanceKnobs {
+                    max_model_len,
+                    slots,
+                    kv_cache_tokens,
+                    served_model_name: name,
+                    default_reasoning_effort,
+                },
             )?;
             cmd_serve(
                 model,
@@ -1420,72 +1438,6 @@ async fn cmd_campfire(action: CampfireCommands) -> Result<()> {
             .await
         }
     }
-}
-
-fn parse_knobs(
-    pairs: &[String],
-    max_model_len: Option<u64>,
-    slots: Option<u64>,
-    kv_cache_tokens: Option<u64>,
-    served_model_name: Option<&str>,
-) -> Result<InstanceKnobs> {
-    let mut out = InstanceKnobs::default();
-    for raw in pairs {
-        let entry = raw.trim();
-        if entry.is_empty() {
-            continue;
-        }
-        let Some((k, v)) = entry.split_once('=') else {
-            bail!("invalid --knobs entry `{entry}` (expected `key=value`)");
-        };
-        let key = k.trim().replace('-', "_");
-        let val = v.trim();
-        match key.as_str() {
-            "max_model_len" => {
-                out.max_model_len = Some(
-                    val.parse::<u64>()
-                        .with_context(|| format!("invalid integer for max_model_len: `{val}`"))?,
-                );
-            }
-            "slots" => {
-                out.slots = Some(
-                    val.parse::<u64>()
-                        .with_context(|| format!("invalid integer for slots: `{val}`"))?,
-                );
-            }
-            "kv_cache_tokens" => {
-                out.kv_cache_tokens =
-                    Some(val.parse::<u64>().with_context(|| {
-                        format!("invalid integer for kv_cache_tokens: `{val}`")
-                    })?);
-            }
-            "served_model_name" | "name" => {
-                if val.is_empty() {
-                    bail!("empty value for served_model_name");
-                }
-                out.served_model_name = Some(val.to_string());
-            }
-            other => {
-                bail!(
-                    "unknown knob `{other}` (supported: max_model_len, slots, kv_cache_tokens, served_model_name)"
-                );
-            }
-        }
-    }
-    if max_model_len.is_some() {
-        out.max_model_len = max_model_len;
-    }
-    if slots.is_some() {
-        out.slots = slots;
-    }
-    if kv_cache_tokens.is_some() {
-        out.kv_cache_tokens = kv_cache_tokens;
-    }
-    if let Some(name) = served_model_name {
-        out.served_model_name = Some(name.to_string());
-    }
-    validate_knobs(&out).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(out)
 }
 
 async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<PathBuf> {
@@ -2203,16 +2155,17 @@ async fn cmd_serve(
     }
 
     if detach && is_linked(&paths) {
-        // Portal picks the recipe revision and sizes the instance, so these cannot be honored.
+        // Portal sizes the instance and picks the recipe revision, so these cannot be honored.
         for (set, flag) in [
-            (profile.is_some(), "--profile"),
             (budget_gb.is_some(), "--budget-gb"),
+            (repo.is_some(), "--repo"),
+            (git_ref.is_some(), "--ref"),
         ] {
             if set {
                 bail!(
                     "`{flag}` is not supported with `kindling serve -d` on a Portal-linked machine: \
-                     Portal selects the recipe revision and memory budget. Pick a catalog variant in \
-                     Portal, drop `{flag}`, or run `kindling serve` without `-d` for an unmanaged local session."
+                     Portal selects the recipe revision and memory budget. Drop `{flag}`, or run \
+                     `kindling serve` without `-d` for an unmanaged local session."
                 );
             }
         }
@@ -2239,6 +2192,7 @@ async fn cmd_serve(
             &creds.token,
             &machine_id,
             &model,
+            profile.as_deref(),
             &knobs,
         )
         .await?;
@@ -2656,6 +2610,7 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
         RecipeCommands::List {
             hardware,
             backend,
+            arch,
             model,
             all,
             json: json_out,
@@ -2671,6 +2626,7 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
                     hardware,
                     backend,
                     model,
+                    arch,
                     include_retired: all,
                 },
             );
@@ -5056,29 +5012,5 @@ mod tests {
                 action: RecipeCommands::Bench(_)
             }
         ));
-    }
-
-    #[test]
-    fn parse_knobs_supports_pairs_and_overrides() {
-        let knobs = parse_knobs(
-            &[
-                "max_model_len=8192".to_string(),
-                "slots=2".to_string(),
-                "kv_cache_tokens=65536".to_string(),
-                "served_model_name=my-model".to_string(),
-            ],
-            None,
-            Some(4),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(knobs.max_model_len, Some(8192));
-        assert_eq!(knobs.slots, Some(4));
-        assert_eq!(knobs.kv_cache_tokens, Some(65536));
-        assert_eq!(knobs.served_model_name.as_deref(), Some("my-model"));
-
-        assert!(parse_knobs(&["unknown=1".to_string()], None, None, None, None).is_err());
-        assert!(parse_knobs(&["badpair".to_string()], None, None, None, None).is_err());
     }
 }

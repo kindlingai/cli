@@ -461,6 +461,9 @@ pub struct InstanceKnobs {
     pub slots: Option<u64>,
     pub served_model_name: Option<String>,
     pub kv_cache_tokens: Option<u64>,
+    /// Default `reasoning_effort` for requests that do not set one (`tesserax --default-reasoning-effort`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -441,6 +441,7 @@ mod tests {
                 slots: None,
                 served_model_name: served_name.map(str::to_string),
                 kv_cache_tokens: None,
+                default_reasoning_effort: None,
             },
             cluster: None,
         }

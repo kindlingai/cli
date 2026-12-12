@@ -105,7 +105,7 @@ impl std::fmt::Display for AdmissionFailure {
 
 impl std::error::Error for AdmissionFailure {}
 
-/// Appends the four daemon-managed knob flags to a `tesserax` `size` or `serve` command.
+/// Appends the daemon-managed knob flags to a `tesserax` `size` or `serve` command.
 pub fn append_knob_flags(cmd: &mut Command, knobs: &InstanceKnobs) {
     cmd.args(knob_args(knobs));
 }
@@ -131,6 +131,9 @@ pub fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
     }
     if let Some(kv) = knobs.kv_cache_tokens {
         args.extend(["--kv-cache-tokens".into(), kv.to_string()]);
+    }
+    if let Some(effort) = &knobs.default_reasoning_effort {
+        args.extend(["--default-reasoning-effort".into(), effort.clone()]);
     }
     args
 }
@@ -1244,6 +1247,7 @@ mod tests {
             slots: None,
             served_model_name: None,
             kv_cache_tokens: None,
+            default_reasoning_effort: None,
         };
         // budget=14 GiB < need=18 GiB, total=24 GiB, headroom=2 GiB, free=22 GiB -> 18+2=20 <= 22 & 24 -> fits!
         let res = evaluate_size_admission(&knobs, 14 * GIB, 0, 2 * GIB, 24 * GIB, &size, &probe);
@@ -1337,5 +1341,19 @@ mod tests {
                 .unwrap_err();
         assert_eq!(err2.reason, InstanceReason::BudgetExceeded);
         assert_eq!(err2.need_bytes, Some(18 * GIB));
+    }
+
+    #[test]
+    fn knob_args_forward_default_reasoning_effort() {
+        let knobs = InstanceKnobs {
+            slots: Some(2),
+            default_reasoning_effort: Some("high".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            knob_args(&knobs),
+            ["--slots", "2", "--default-reasoning-effort", "high"]
+        );
+        assert!(knob_args(&InstanceKnobs::default()).is_empty());
     }
 }
