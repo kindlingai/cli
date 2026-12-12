@@ -157,15 +157,19 @@ impl Launch {
     }
 
     pub(super) async fn publish_if_ready(&self, pid: u32) -> Result<bool> {
-        let Some((_owner, created)) = process(pid) else {
-            return Ok(false);
-        };
         let Ok(Ok(stream)) = tokio::time::timeout(
             Duration::from_secs(1),
             tokio::net::TcpStream::connect(LOADER_LOCAL_ADDR),
         )
         .await
         else {
+            return Ok(false);
+        };
+        self.publish_over(pid, stream).await
+    }
+
+    async fn publish_over(&self, pid: u32, stream: tokio::net::TcpStream) -> Result<bool> {
+        let Some((_owner, created)) = process(pid) else {
             return Ok(false);
         };
         if !owns_connection(pid, stream.local_addr()?.port(), stream.peer_addr()?.port())
@@ -252,6 +256,50 @@ mod tests {
         let pid = std::process::id();
         assert!(owns_connection(pid, peer.port(), server.port()));
         assert!(!owns_connection(pid + 1, peer.port(), server.port()));
+    }
+
+    #[tokio::test]
+    async fn only_authenticated_readiness_publishes_a_session_until_shutdown() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = std::env::temp_dir().join(format!("kindling-loader-{}", rand::random::<u64>()));
+        let paths = Paths::with_root(root.clone(), InstallMode::User);
+        fs::create_dir_all(paths.loader_dir()).unwrap();
+        let launch = Launch {
+            _lock: lock(&paths).unwrap(),
+            path: paths.loader_local_token_file(),
+            token: "secret".into(),
+            detached: false,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for code in [401, 200] {
+            let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
+            let (published, ()) = tokio::join!(
+                launch.publish_over(std::process::id(), client),
+                async {
+                    let expected = b"GET /catalog HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer secret\r\nConnection: close\r\n\r\n";
+                    let mut request = [0; 128];
+                    server
+                        .read_exact(&mut request[..expected.len()])
+                        .await
+                        .unwrap();
+                    assert_eq!(&request[..expected.len()], expected);
+                    assert!(!launch.path.exists());
+                    server
+                        .write_all(format!("HTTP/1.0 {code} status\r\n\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    server.shutdown().await.unwrap();
+                }
+            );
+            assert_eq!(published.unwrap(), code == 200);
+            assert_eq!(launch.path.exists(), code == 200);
+        }
+        drop(launch);
+        assert!(!paths.loader_local_token_file().exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
