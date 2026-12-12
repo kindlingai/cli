@@ -44,7 +44,7 @@ use kindling::local_state::{
 };
 use kindling::logs;
 use kindling::machine::{
-    apply_tesserax_env, detect_backend_native, fallback_native_probe, probe_machine,
+    apply_base_env, apply_tesserax_env, detect_backend_native, fallback_native_probe, probe_machine,
 };
 use kindling::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -4249,9 +4249,7 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
             let mut cmd = std::process::Command::new(&bin_path);
             osproc::detach(&mut cmd);
             cmd.args(&args);
-            cmd.env_clear();
-            cmd.env("PATH", "/usr/bin:/bin");
-            cmd.env("HOME", &mentat_dir);
+            apply_base_env(&mut cmd, &mentat_dir);
             cmd.env("MENTAT_SECRET_FILE", paths.mentat_secret_file());
             if !cfg.universe.trim().is_empty() {
                 cmd.env("MENTAT_UNIVERSE", cfg.universe.trim());
@@ -4414,9 +4412,7 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
 
                 let mut cmd = std::process::Command::new(&serve_bin);
                 osproc::detach(&mut cmd);
-                cmd.env_clear();
-                cmd.env("PATH", "/usr/bin:/bin");
-                cmd.env("HOME", &mentat_dir);
+                apply_base_env(&mut cmd, &mentat_dir);
                 cmd.env("MENTAT_SECRET_FILE", paths.mentat_secret_file());
                 cmd.env("MENTAT_DAEMONS", format!("{}:{}", ep.bind, ep.http_port));
                 cmd.env("SERVE_PORT", router_port.to_string());
@@ -4601,9 +4597,7 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             let mut cmd = std::process::Command::new(&bin_path);
             osproc::detach(&mut cmd);
             cmd.args(&args);
-            cmd.env_clear();
-            cmd.env("PATH", "/usr/bin:/bin");
-            cmd.env("HOME", &loader_dir);
+            apply_base_env(&mut cmd, &loader_dir);
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
                 .stderr(Stdio::from(stderr_file));
