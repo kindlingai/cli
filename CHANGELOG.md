@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.6](https://github.com/kindlingai/cli/compare/v0.3.5...v0.3.6) (2026-12-12)
+
+
+### Bug Fixes
+
+* keep Windows system linking and CLI updates administrator-safe ([#56](https://github.com/kindlingai/cli/issues/56)) ([1b4a924](https://github.com/kindlingai/cli/commit/1b4a92453266cf0dd34396ca1481e2dc91083b4d))
+* **windows:** pin Tesserax 0.7.2, model-loader 0.2.2 and Mentat 0.29.0 ([#55](https://github.com/kindlingai/cli/issues/55)) ([14f313a](https://github.com/kindlingai/cli/commit/14f313a05338bb5a5c813f34b565ab58d804e0ce))
+
 ## [0.3.5](https://github.com/kindlingai/cli/compare/v0.3.4...v0.3.5) (2026-12-12)
 
 
