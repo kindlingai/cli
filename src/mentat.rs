@@ -22,7 +22,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 
-pub const DEFAULT_MENTAT_VERSION: &str = "0.28.0";
+pub const DEFAULT_MENTAT_VERSION: &str = "0.29.0";
 pub const DEFAULT_MENTAT_PORT: u16 = 6379;
 pub const DEFAULT_MENTAT_HTTP_PORT: u16 = 6380;
 pub const DEFAULT_MENTAT_ROUTER_PORT: u16 = 6381;
@@ -265,7 +265,7 @@ pub fn remove_mentat_secret(paths: &Paths) {
     let _ = fs::remove_file(paths.mentat_head_json_file());
 }
 
-/// Builds the exact `mentatd daemon` argv matching `kindlingai/mentat` v0.28.0.
+/// Builds the arguments for `mentatd daemon`.
 /// Never places the mesh secret on argv (passed strictly via `MENTAT_SECRET_FILE`).
 pub fn build_mentatd_daemon_args(
     bind: Ipv4Addr,

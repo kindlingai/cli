@@ -586,8 +586,10 @@ enum MeshCommands {
         /// Comma-separated peer control addresses (`ip:port`).
         #[arg(long, value_delimiter = ',')]
         peers: Vec<String>,
-        /// Mentat component version (defaults to the signed stable channel version, fallback 0.28.0).
-        #[arg(long)]
+        #[arg(
+            long,
+            help = format!("Mentat component version (signed stable channel, fallback {DEFAULT_MENTAT_VERSION}).")
+        )]
         version: Option<String>,
         /// Overwrite existing mesh.toml and regenerate secret.
         #[arg(long)]
@@ -701,8 +703,10 @@ enum LoaderCommands {
         /// Explicit local mentatd HTTP base URL for `--discovery mentat`.
         #[arg(long)]
         mentat_url: Option<String>,
-        /// model-loader component version (defaults to the signed stable channel version, fallback 0.2.1).
-        #[arg(long)]
+        #[arg(
+            long,
+            help = format!("model-loader component version (signed stable channel, fallback {DEFAULT_LOADER_VERSION}).")
+        )]
         version: Option<String>,
         /// Explicit path to the model-loader binary.
         #[arg(long)]

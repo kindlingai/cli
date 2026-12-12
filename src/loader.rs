@@ -28,7 +28,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 
-pub const DEFAULT_LOADER_VERSION: &str = "0.2.1";
+pub const DEFAULT_LOADER_VERSION: &str = "0.2.2";
 pub const DEFAULT_LOADER_PORT: u16 = 7762;
 pub const LOADER_BIN_ENV: &str = "KINDLING_LOADER_BIN";
 
