@@ -6,7 +6,7 @@ use crate::guard::{
     parse_fetch_progress_line, process_remove_weights, scan_weights_dir, should_use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
-use crate::machine::apply_tesserax_env;
+use crate::machine::instance_command;
 use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{Mutex, RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -1345,7 +1345,20 @@ impl Supervisor {
                 return;
             };
 
-            let mut cmd = Command::new(&self.tesserax_bin);
+            let loader_store = self.loader_store_for_instance(&inst).await;
+            let Some(mut cmd) = prepare_until_stop(
+                &mut stop_rx,
+                instance_command(
+                    &self.tesserax_bin,
+                    &self.paths,
+                    effective_budget,
+                    loader_store.as_deref(),
+                ),
+            )
+            .await
+            else {
+                return;
+            };
             cmd.arg("--recipe")
                 .arg(&instance_dir)
                 .arg("serve")
@@ -1359,13 +1372,6 @@ impl Supervisor {
                 .arg(&internal_key);
             append_knob_flags(&mut cmd, &inst.knobs);
 
-            let loader_store = self.loader_store_for_instance(&inst).await;
-            apply_tesserax_env(
-                &mut cmd,
-                &self.paths,
-                Some(effective_budget),
-                loader_store.as_deref(),
-            );
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
                 .stderr(Stdio::from(stderr_file));
@@ -1539,7 +1545,7 @@ impl Supervisor {
             should_use_mentat_cluster(&cluster, mentat_addr.as_deref(), &self.tesserax_version)
                 .is_some();
 
-        if !use_mentat {
+        let scheduled_launch = if !use_mentat {
             // Armed: weights are cached, waiting for portal to coordinate launch_at.
             self.update_instance(&id, |m| {
                 m.state = InstanceState::Armed;
@@ -1571,31 +1577,6 @@ impl Supervisor {
 
             let now_ms = self.server_now_ms();
             let launch_ms = launch_at.saturating_mul(1000);
-            if now_ms > launch_ms.saturating_add(5_000) {
-                append_instance_refusal_log(
-                    &self.paths,
-                    &id,
-                    InstanceReason::MissedLaunch,
-                    &format!("missed cluster launch_at={launch_at} (server_now_ms={now_ms})"),
-                );
-                self.record_halted(
-                    &id,
-                    inst.start_seq,
-                    InstanceState::Failed,
-                    InstanceReason::MissedLaunch,
-                    need_bytes,
-                )
-                .await;
-                self.update_instance(&id, |m| {
-                    m.state = InstanceState::Failed;
-                    m.reason = Some(InstanceReason::MissedLaunch);
-                    m.progress = None;
-                    m.stop_tx = None;
-                })
-                .await;
-                return;
-            }
-
             if launch_ms > now_ms {
                 let wait_dur = Duration::from_millis(launch_ms - now_ms);
                 tokio::select! {
@@ -1607,7 +1588,10 @@ impl Supervisor {
                     }
                 }
             }
-        }
+            Some(launch_at)
+        } else {
+            None
+        };
 
         if stop_rx.borrow().is_some() {
             return;
@@ -1649,7 +1633,50 @@ impl Supervisor {
             None
         };
 
-        let mut cmd = Command::new(&self.tesserax_bin);
+        let loader_store = self.loader_store_for_instance(&inst).await;
+        let effective_budget =
+            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
+        let Some(mut cmd) = prepare_until_stop(
+            &mut stop_rx,
+            instance_command(
+                &self.tesserax_bin,
+                &self.paths,
+                effective_budget,
+                loader_store.as_deref(),
+            ),
+        )
+        .await
+        else {
+            return;
+        };
+        // The capability probe can outlast the cluster launch window.
+        if let Some(launch_at) = scheduled_launch {
+            let now_ms = self.server_now_ms();
+            if now_ms > launch_at.saturating_mul(1000).saturating_add(5_000) {
+                append_instance_refusal_log(
+                    &self.paths,
+                    &id,
+                    InstanceReason::MissedLaunch,
+                    &format!("missed cluster launch_at={launch_at} (server_now_ms={now_ms})"),
+                );
+                self.record_halted(
+                    &id,
+                    inst.start_seq,
+                    InstanceState::Failed,
+                    InstanceReason::MissedLaunch,
+                    need_bytes,
+                )
+                .await;
+                self.update_instance(&id, |m| {
+                    m.state = InstanceState::Failed;
+                    m.reason = Some(InstanceReason::MissedLaunch);
+                    m.progress = None;
+                    m.stop_tx = None;
+                })
+                .await;
+                return;
+            }
+        }
         cmd.arg("--recipe").arg(&instance_dir).arg("serve");
         if let Some(ref key) = internal_key {
             cmd.arg("--host")
@@ -1667,15 +1694,6 @@ impl Supervisor {
             &cluster,
             mentat_addr.as_deref(),
             &self.tesserax_version,
-        );
-        let loader_store = self.loader_store_for_instance(&inst).await;
-        let effective_budget =
-            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
-        apply_tesserax_env(
-            &mut cmd,
-            &self.paths,
-            Some(effective_budget),
-            loader_store.as_deref(),
         );
         cmd.stdin(Stdio::null())
             .stdout(Stdio::from(stdout_file))
@@ -1866,9 +1884,15 @@ impl Supervisor {
 
         let initial_repo_bytes = self.repo_bytes(&validated.repos);
 
-        let mut cmd = Command::new(&self.tesserax_bin);
+        let Some(mut cmd) = prepare_until_stop(
+            stop_rx,
+            instance_command(&self.tesserax_bin, &self.paths, budget_bytes, loader_store),
+        )
+        .await
+        else {
+            return FetchOutcome::Stopped;
+        };
         cmd.arg("--recipe").arg(instance_dir).arg("fetch");
-        apply_tesserax_env(&mut cmd, &self.paths, Some(budget_bytes), loader_store);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -2162,6 +2186,38 @@ pub fn version_satisfies(bundled: &str, min_required: &str) -> bool {
         return false;
     };
     cur >= req
+}
+
+async fn prepare_until_stop<T>(
+    stop_rx: &mut watch::Receiver<Option<Duration>>,
+    prepare: impl Future<Output = T>,
+) -> Option<T> {
+    let prepared = tokio::select! {
+        biased;
+        _ = stop_rx.wait_for(Option::is_some) => return None,
+        prepared = prepare => prepared,
+    };
+    stop_rx.borrow().is_none().then_some(prepared)
+}
+
+#[tokio::test]
+async fn stop_cancels_pending_preparation_and_prevents_another_launch() {
+    let (tx, mut rx) = watch::channel(None);
+    let pending = prepare_until_stop(&mut rx, async {
+        tx.send(Some(Duration::ZERO)).unwrap();
+        std::future::pending::<()>().await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), pending)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        prepare_until_stop(&mut rx, async { panic!("started after stop") })
+            .await
+            .is_none()
+    );
 }
 
 fn stop_grace(rx: &watch::Receiver<Option<Duration>>) -> Option<Duration> {

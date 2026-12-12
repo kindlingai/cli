@@ -279,6 +279,79 @@ pub fn apply_tesserax_env(
     }
 }
 
+#[cfg(any(windows, test))]
+async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    #[derive(Deserialize)]
+    struct Surface {
+        env: Vec<String>,
+    }
+
+    // Resolve the current junction once so the probe and launch target the same build.
+    let bin = bin
+        .canonicalize()
+        .context("cannot resolve tesserax; pass its full path")?;
+    let mut probe = Command::new(&bin);
+    apply_base_env(probe.as_std_mut(), home);
+    probe
+        .arg("--cli-json")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(10), probe.output())
+        .await
+        .context("--cli-json timed out")??;
+    anyhow::ensure!(
+        output.status.success(),
+        "--cli-json exited with {}",
+        output.status
+    );
+    let surface: Surface =
+        serde_json::from_slice(&output.stdout).context("invalid --cli-json output")?;
+    anyhow::ensure!(
+        surface
+            .env
+            .iter()
+            .any(|name| name == "MODEL_LOADER_LOCAL_OWNER"),
+        "--cli-json does not advertise MODEL_LOADER_LOCAL_OWNER"
+    );
+    Ok(bin)
+}
+
+pub(crate) async fn instance_command(
+    bin: &Path,
+    paths: &Paths,
+    budget_bytes: u64,
+    loader_store: Option<&Path>,
+) -> Command {
+    #[cfg(windows)]
+    if let Some(store) = loader_store
+        && let Some((_stream, session)) = crate::loader::windows::connect(store)
+    {
+        match require_loader_owner(bin, paths.root()).await {
+            Ok(verified_bin) => {
+                let mut cmd = Command::new(verified_bin);
+                apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), Some(store));
+                cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
+                cmd.env("MODEL_LOADER_LOCAL_OWNER", session.owner_id());
+                cmd.env("MODEL_LOADER_LOCAL_TOKEN", session.token);
+                return cmd;
+            }
+            Err(err) => eprintln!(
+                "kindling: model-loader disabled for {}: {err:#}; upgrade tesserax to a build supporting MODEL_LOADER_LOCAL_OWNER",
+                bin.display()
+            ),
+        }
+    }
+    #[cfg(windows)]
+    let loader_store = None;
+    let mut cmd = Command::new(bin);
+    apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), loader_store);
+    cmd
+}
+
 pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<MachineProbe> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("machine");
@@ -384,6 +457,39 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn loader_probe_requires_successful_owner_advertisement() {
+        let root = temp_root("loader-probe");
+        let bin = root.join("tesserax");
+        let current = root.join("current");
+        std::os::unix::fs::symlink(&bin, &current).unwrap();
+        for (json, status, supported) in [
+            (r#"{"env":["MODEL_LOADER_LOCAL_TOKEN"]}"#, 0, false),
+            (r#"{"env":["MODEL_LOADER_LOCAL_OWNER"]}"#, 1, false),
+            (
+                r#"{"env":["MODEL_LOADER_LOCAL_TOKEN","MODEL_LOADER_LOCAL_OWNER"]}"#,
+                0,
+                true,
+            ),
+        ] {
+            fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = --cli-json ] || exit 2\necho '{json}'\nexit {status}\n"
+                ),
+            )
+            .unwrap();
+            crate::paths::set_mode(&bin, 0o700).unwrap();
+            let resolved = require_loader_owner(&current, &root).await;
+            assert_eq!(resolved.is_ok(), supported);
+            if supported {
+                assert_eq!(resolved.unwrap(), bin.canonicalize().unwrap());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
