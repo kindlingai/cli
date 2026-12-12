@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub const WEIGHTS_DIR_ENV: &str = "KINDLING_WEIGHTS_DIR";
@@ -193,7 +192,7 @@ impl Paths {
     }
 
     pub fn tesserax_bin(&self) -> PathBuf {
-        self.current_dir().join("tesserax")
+        self.current_dir().join(TESSERAX_BIN)
     }
 
     pub fn versions_dir(&self) -> PathBuf {
@@ -468,11 +467,10 @@ pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
     let part_path = path.with_file_name(format!(".{file_name}.{}.part", std::process::id()));
 
     let mode = if secret { 0o600 } else { 0o644 };
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(mode)
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    create_mode(&mut opts, mode);
+    let mut file = opts
         .open(&part_path)
         .with_context(|| format!("failed to open {}", part_path.display()))?;
     file.write_all(data)

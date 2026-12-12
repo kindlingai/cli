@@ -3,7 +3,7 @@
 use crate::components::{self, COMPONENT_TESSERAX, is_supported_component_backend};
 use crate::install_origin::{InstallOrigin, detect_install_origin};
 use crate::machine::detect_backend_native;
-use crate::paths::Paths;
+use crate::paths::{KINDLING_BIN, Paths, TESSERAX_BIN, create_mode, swap_dir_link};
 use crate::proto::UpdateSpec;
 use crate::proxy::IdleTracker;
 use crate::supervisor::Supervisor;
@@ -23,7 +23,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Cursor;
-use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -353,18 +352,13 @@ fn unpack_tarball_into(tarball_bytes: &[u8], stage_dir: &Path) -> Result<()> {
         }
         let rel_path = entry.path().context("invalid entry path in archive")?;
         let name = extract_safe_top_level_name(&rel_path)?;
-        match name {
-            "kindling" => saw_kindling = true,
-            "tesserax" => {}
-            other => bail!("unexpected file `{other}` in release archive"),
-        }
+        saw_kindling |= name == KINDLING_BIN;
 
         let out_path = stage_dir.join(name);
-        let mut out_file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o755)
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        create_mode(&mut opts, 0o755);
+        let mut out_file = opts
             .open(&out_path)
             .with_context(|| format!("failed to create {}", out_path.display()))?;
         std::io::copy(&mut entry, &mut out_file)
@@ -397,8 +391,8 @@ fn extract_safe_top_level_name(path: &Path) -> Result<&'static str> {
         bail!("release archive entries must be top-level files");
     }
     match comps[0] {
-        "kindling" => Ok("kindling"),
-        "tesserax" => Ok("tesserax"),
+        n if n == KINDLING_BIN => Ok(KINDLING_BIN),
+        n if n == TESSERAX_BIN => Ok(TESSERAX_BIN),
         other => bail!("unexpected file `{other}` in release archive"),
     }
 }
@@ -413,21 +407,12 @@ pub fn repoint_current_and_prune(paths: &Paths, new_version: &str) -> Result<()>
     let current_link = paths.current_dir();
     let previous_version = read_current_version(&current_link);
 
-    let tmp_link = paths
-        .root()
-        .join(format!(".current.{}.tmp", std::process::id()));
-    let _ = fs::remove_file(&tmp_link);
-    symlink(format!("versions/{new_version}"), &tmp_link)
-        .with_context(|| format!("failed to create temp symlink {}", tmp_link.display()))?;
-    if let Err(err) = fs::rename(&tmp_link, &current_link) {
-        let _ = fs::remove_file(&tmp_link);
-        return Err(err).with_context(|| {
-            format!(
-                "failed to atomically swap {} -> versions/{new_version}",
-                current_link.display()
-            )
-        });
-    }
+    swap_dir_link(&current_link, &Path::new("versions").join(new_version)).with_context(|| {
+        format!(
+            "failed to atomically swap {} -> versions/{new_version}",
+            current_link.display()
+        )
+    })?;
 
     // Keep new_version and previous_version; prune all older directories under versions/.
     if let Ok(entries) = fs::read_dir(paths.versions_dir()) {

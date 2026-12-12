@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::convert::Infallible;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::net::{UnixListener, UnixStream};
@@ -184,7 +183,7 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
         InstallMode::System => 0o660,
         InstallMode::User => 0o600,
     };
-    if let Err(err) = fs::set_permissions(&sock_path, fs::Permissions::from_mode(mode)) {
+    if let Err(err) = crate::paths::set_mode(&sock_path, mode) {
         eprintln!(
             "kindling: failed to set permissions {:o} on {}: {err}",
             mode,
@@ -819,8 +818,12 @@ mod tests {
         assert!(is_socket_reachable(&sock).await);
 
         // User mode socket must be 0600.
-        let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         // GET /status
         let status = client_get_status(&sock).await.unwrap();
@@ -979,8 +982,12 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o660);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o660);
+        }
 
         let _ = shutdown_tx.send(true);
         let _ = server.await;
