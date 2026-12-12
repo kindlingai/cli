@@ -55,4 +55,12 @@ fn windows_plan_escapes_quotes_in_state_dir() {
     )
     .unwrap();
     assert!(plan.post_remove_commands[0].args[2].contains("$d='it''s\\current';"));
+    let plan = build_plan(
+        &windows_env(),
+        InstallMode::User,
+        Some(PathBuf::from("O\u{2019}Brien")),
+        false,
+    )
+    .unwrap();
+    assert!(plan.post_remove_commands[0].args[2].contains("$d='O\u{2019}\u{2019}Brien\\current';"));
 }

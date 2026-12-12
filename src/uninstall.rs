@@ -254,7 +254,18 @@ pub fn build_plan(
                 Some(dir) => dir,
                 None => crate::paths::default_state_dir(mode)?,
             };
-            let current = format!("{}\\current", state_dir.display()).replace('\'', "''");
+            // PowerShell closes a '...' string at ASCII and curly single quotes alike.
+            let current = format!("{}\\current", state_dir.display())
+                .chars()
+                .flat_map(|c| {
+                    let n = if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) {
+                        2
+                    } else {
+                        1
+                    };
+                    std::iter::repeat_n(c, n)
+                })
+                .collect::<String>();
             let script = format!(
                 "$s='{scope}'; $d='{current}'; [Environment]::SetEnvironmentVariable('Path', (([Environment]::GetEnvironmentVariable('Path',$s) -split ';') -ne $d) -join ';', $s)"
             );
@@ -396,7 +407,12 @@ fn move_running_exe_aside(state_dir: &Path) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    if exe.starts_with(state_dir) {
+    // NTFS paths are case-insensitive.
+    let inside = exe
+        .to_string_lossy()
+        .to_lowercase()
+        .starts_with(&state_dir.to_string_lossy().to_lowercase());
+    if inside {
         let aside =
             std::env::temp_dir().join(format!("kindling-uninstall-{}.exe", std::process::id()));
         let _ = fs::rename(&exe, aside);
