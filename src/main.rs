@@ -1597,6 +1597,10 @@ async fn cmd_daemon(action: DaemonCommands) -> Result<()> {
     }
 }
 
+/// Written by `daemon stop`; the supervisor exits instead of restarting when it finds it.
+#[cfg(windows)]
+const SUPERVISOR_STOP_FILE: &str = "supervisor.stop";
+
 /// Task Scheduler does not restart a task that exits 0, and a self-update exits 0 on purpose,
 /// so the task runs this loop instead of the daemon itself.
 #[cfg(windows)]
@@ -1606,6 +1610,8 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
     // A crashed supervisor must not leave tesserax.exe holding VRAM.
     osproc::kill_children_on_exit();
 
+    let stop_file = paths.root().join(SUPERVISOR_STOP_FILE);
+    let _ = fs::remove_file(&stop_file);
     let mut delay = Duration::from_secs(2);
     // shortcut: the supervisor keeps running its original exe until logoff/reboot, so one old versions/<v> dir cannot be pruned; re-exec the supervisor if that matters
     loop {
@@ -1628,6 +1634,9 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
         match cmd.spawn().and_then(|mut child| child.wait()) {
             Ok(status) => eprintln!("kindling daemon exited ({status}); restarting"),
             Err(err) => eprintln!("kindling daemon could not run ({err}); retrying"),
+        }
+        if fs::remove_file(&stop_file).is_ok() {
+            return Ok(());
         }
         delay = osproc::next_restart_delay(delay, started.elapsed());
         std::thread::sleep(delay);
@@ -1885,6 +1894,10 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     let sock = paths.control_sock_file();
 
+    // Tell a Windows supervisor this exit is a stop, not a self-update to restart after.
+    #[cfg(windows)]
+    let _ = fs::write(paths.root().join(SUPERVISOR_STOP_FILE), b"");
+
     if is_socket_reachable(&sock).await {
         client_shutdown(&sock).await?;
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1898,7 +1911,8 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
     let pid_path = paths.daemon_pid_file();
     if let Ok(raw) = fs::read_to_string(&pid_path)
         && let Ok(pid) = raw.trim().parse::<u32>()
-        && pid > 0
+        // Reject pids that wrap negative in `as i32`: `kill(-n)` would signal a process group.
+        && i32::try_from(pid).is_ok_and(|p| p > 0)
         && osproc::terminate_pid(pid)
     {
         if cfg!(windows) {
@@ -1909,6 +1923,9 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
         return Ok(());
     }
 
+    // Nothing was stopped, so a leftover marker would end the supervisor at its next restart.
+    #[cfg(windows)]
+    let _ = fs::remove_file(paths.root().join(SUPERVISOR_STOP_FILE));
     println!("Kindling daemon is not running.");
     Ok(())
 }
