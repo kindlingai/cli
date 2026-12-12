@@ -252,9 +252,12 @@ pub fn apply_tesserax_env(
         cmd.env("TESSERA_MEMORY", bytes.to_string());
     }
     if let Some(store) = loader_store {
+        #[cfg(unix)]
         cmd.env("MODEL_LOADER_STORE", store);
         #[cfg(windows)]
         if let Some((_stream, token)) = crate::loader::windows::connect(store) {
+            // shortcut: tesserax must verify the owner itself to cover later reconnects.
+            cmd.env("MODEL_LOADER_STORE", store);
             cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
             cmd.env("MODEL_LOADER_LOCAL_TOKEN", token);
         }
