@@ -2421,6 +2421,7 @@ pub async fn run_campfire_hw(paths: &Paths, args: HwRunnerArgs) -> Result<()> {
     let watch_mode = args.watch && !args.once;
     let poll_sleep = Duration::from_secs(args.poll_secs.max(1));
 
+    #[cfg(unix)]
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("failed to install SIGTERM handler")?;
 
@@ -2441,7 +2442,13 @@ pub async fn run_campfire_hw(paths: &Paths, args: HwRunnerArgs) -> Result<()> {
                 eprintln!("kindling campfire hw: shutting down");
                 break;
             }
-            _ = sigterm.recv() => {
+            // Windows has no SIGTERM; Ctrl-C above is its only stop signal.
+            _ = async {
+                #[cfg(unix)]
+                sigterm.recv().await;
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => {
                 eprintln!("kindling campfire hw: shutting down");
                 break;
             }
