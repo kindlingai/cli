@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use kindling::PROTOCOL_VERSION;
 use kindling::components::ComponentError;
 use kindling::donate::ComponentResolver;

@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::Full;
