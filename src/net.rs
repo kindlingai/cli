@@ -1,5 +1,6 @@
 use crate::proto::{LinkReport, LocalNetworkSpec, NetInterface, NetInventory, RouterSpec};
 use hmac::{Hmac, Mac};
+#[cfg(unix)]
 use nix::net::if_::InterfaceFlags;
 use rand::RngCore;
 use sha2::Sha256;
@@ -32,6 +33,26 @@ pub fn interfaces() -> Vec<Interface> {
     let default_ip = detect_default_route_ipv4();
     let rdma_map = detect_rdma_devices();
 
+    let by_name = host_addrs();
+
+    by_name
+        .into_iter()
+        .map(|(name, addrs)| {
+            let default_route =
+                default_ip.is_some_and(|dip| addrs.iter().any(|(ip, _)| *ip == dip));
+            let rdma = rdma_map.get(&name).cloned().unwrap_or_default();
+            Interface {
+                name,
+                addrs,
+                default_route,
+                rdma,
+            }
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn host_addrs() -> BTreeMap<String, Vec<(Ipv4Addr, u8)>> {
     let mut by_name: BTreeMap<String, Vec<(Ipv4Addr, u8)>> = BTreeMap::new();
     if let Ok(iter) = nix::ifaddrs::getifaddrs() {
         for ifa in iter {
@@ -59,21 +80,32 @@ pub fn interfaces() -> Vec<Interface> {
             }
         }
     }
-
     by_name
-        .into_iter()
-        .map(|(name, addrs)| {
-            let default_route =
-                default_ip.is_some_and(|dip| addrs.iter().any(|(ip, _)| *ip == dip));
-            let rdma = rdma_map.get(&name).cloned().unwrap_or_default();
-            Interface {
-                name,
-                addrs,
-                default_route,
-                rdma,
-            }
-        })
-        .collect()
+}
+
+#[cfg(windows)]
+fn host_addrs() -> BTreeMap<String, Vec<(Ipv4Addr, u8)>> {
+    let mut by_name: BTreeMap<String, Vec<(Ipv4Addr, u8)>> = BTreeMap::new();
+    for (name, data) in sysinfo::Networks::new_with_refreshed_list().iter() {
+        let addrs: Vec<(Ipv4Addr, u8)> = data
+            .ip_networks()
+            .iter()
+            .filter_map(|n| match n.addr {
+                std::net::IpAddr::V4(ip) if is_inventory_ipv4(ip) => Some((ip, n.prefix)),
+                _ => None,
+            })
+            .collect();
+        if !addrs.is_empty() {
+            by_name.insert(name.clone(), addrs);
+        }
+    }
+    by_name
+}
+
+/// Inventory skips loopback and link-local (169.254.0.0/16) addresses.
+#[cfg(any(windows, test))]
+fn is_inventory_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_link_local()
 }
 
 /// Converts current host interface inventory and memlock status into the sync wire shape.
@@ -544,6 +576,13 @@ impl LinkProbeManager {
 mod tests {
     use super::*;
     use crate::proto::RouterRoute;
+
+    #[test]
+    fn inventory_skips_loopback_and_link_local() {
+        assert!(!is_inventory_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(!is_inventory_ipv4(Ipv4Addr::new(169, 254, 3, 4)));
+        assert!(is_inventory_ipv4(Ipv4Addr::new(192, 168, 1, 5)));
+    }
 
     #[test]
     fn parse_memlock_limits_output() {
