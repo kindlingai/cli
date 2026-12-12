@@ -1591,6 +1591,32 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
     }
 }
 
+async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> String {
+    if bin.parent().and_then(Path::parent)
+        == Some(paths.component_dir(COMPONENT_TESSERAX).as_path())
+    {
+        return resolve_installed_tesserax_version(paths, Some(bin));
+    }
+
+    // External and legacy binaries may predate flags supported by the download pin.
+    let mut cmd = TokioCommand::new(bin);
+    apply_base_env(cmd.as_std_mut(), paths.root());
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await
+        && output.status.success()
+        && let Ok(text) = std::str::from_utf8(&output.stdout)
+        && let Some(rest) = text.strip_prefix("tesserax ")
+        && let Some(version) = rest.split_whitespace().next()
+        && semver::Version::parse(version).is_ok()
+    {
+        return version.to_owned();
+    }
+    "unknown".to_owned()
+}
+
 async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Result<()> {
     #[cfg(windows)]
     osproc::kill_children_on_exit();
@@ -1605,19 +1631,23 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
     );
 
     let resolved_tesserax = resolve_tesserax_bin_with_override(&paths, tesserax.as_deref());
-    let (tesserax_bin, probe) = match resolved_tesserax {
+    let (tesserax_bin, probe, tesserax_ver) = match resolved_tesserax {
         Some(bin) => {
             let probe = probe_machine(&bin, &paths).await?;
-            (bin, probe)
+            let version = runtime_tesserax_version(&paths, &bin).await;
+            (bin, probe, version)
         }
         None => {
             eprintln!(
                 "kindling: tesserax binary not found; starting in standalone mode without inference runtime (run `kindling components install tesserax`)"
             );
-            (paths.tesserax_bin(), fallback_native_probe())
+            (
+                paths.tesserax_bin(),
+                fallback_native_probe(),
+                resolve_installed_tesserax_version(&paths, None),
+            )
         }
     };
-    let tesserax_ver = resolve_installed_tesserax_version(&paths, Some(&tesserax_bin));
 
     if !probe.supported {
         eprintln!(
@@ -4670,6 +4700,32 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_tesserax_gates_cluster_flags_on_the_selected_binary() {
+        let root = std::env::temp_dir().join(format!("kindling-version-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let paths = Paths::with_root(root.clone(), kindling::paths::InstallMode::User);
+        let bin = root.join("tesserax");
+        for (version, status, mentat) in [
+            ("0.6.11", 0, false),
+            ("0.7.2", 0, true),
+            ("0.7.2", 1, false),
+        ] {
+            fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = --version ] || exit 2\necho 'tesserax {version} commit=abc'\nexit {status}\n"
+                ),
+            )
+            .unwrap();
+            kindling::paths::set_mode(&bin, 0o700).unwrap();
+            let detected = runtime_tesserax_version(&paths, &bin).await;
+            assert_eq!(kindling::guard::tesserax_supports_mentat(&detected), mentat);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn run_dispatch_preserves_daemon_compat_vs_model_arg() {

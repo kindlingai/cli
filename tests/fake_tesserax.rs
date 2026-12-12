@@ -58,6 +58,7 @@ fn main() {
     };
 
     match subcmd {
+        "--version" => println!("tesserax {} commit=test", kindling::tesserax_version()),
         "machine" => cmd_machine(),
         "size" => cmd_size(recipe_dir.as_deref()),
         "fetch" => cmd_fetch(),
