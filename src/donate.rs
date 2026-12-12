@@ -1,5 +1,8 @@
 use crate::PROTOCOL_VERSION;
-use crate::components::{COMPONENT_EXLR8ENC, ComponentError, ensure as ensure_component};
+use crate::campfire_loader::CampfireLoader;
+use crate::components::{
+    COMPONENT_EXLR8ENC, COMPONENT_MODEL_LOADER, ComponentError, ensure as ensure_component,
+};
 use crate::gpu::{GpuProbe, SystemGpuProbe};
 use crate::guard::{
     DONATE_OOM_SCORE_ADJ, MemoryReader, SysinfoMemoryReader, apply_linux_isolation,
@@ -183,6 +186,7 @@ struct DonateKeyResponse {
 
 struct RunningEncoder {
     child: Child,
+    loader: CampfireLoader,
     cgroup_dir: Option<PathBuf>,
     version: String,
     cache_gb: u64,
@@ -530,18 +534,13 @@ impl DonateManager {
                 guard.active_s_in_hour = 0;
             }
 
-            // Check if running encoder exited unexpectedly.
-            let exited = guard
+            if guard
                 .running
                 .as_mut()
-                .and_then(|r| r.child.try_wait().ok().flatten())
-                .is_some();
-            if exited {
-                if let Some(r) = guard.running.take() {
-                    cleanup_linux_cgroup(r.cgroup_dir.as_deref());
-                }
+                .is_some_and(|r| !matches!(r.child.try_wait(), Ok(None)) || r.loader.exited())
+            {
                 self.ensure_busy_file();
-                self.release_claims().await;
+                self.stop_encoder_locked(&mut guard).await;
                 guard.last_active_tick_s = None;
                 guard.listen_passed = false;
                 guard.encoding_since_listen_s = 0;
@@ -771,18 +770,43 @@ impl DonateManager {
                 }
             };
 
-            let bin_path = match self
-                .components
-                .ensure_component(
-                    &self.portal_url,
-                    &self.paths,
-                    COMPONENT_EXLR8ENC,
-                    &spec.encoder_version,
-                    &self.probe.inventory.backend,
+            let prepare = async {
+                let backend = &self.probe.inventory.backend;
+                let encoder = self
+                    .components
+                    .ensure_component(
+                        &self.portal_url,
+                        &self.paths,
+                        COMPONENT_EXLR8ENC,
+                        &spec.encoder_version,
+                        backend,
+                    )
+                    .await?;
+                let bin = self
+                    .components
+                    .ensure_component(
+                        &self.portal_url,
+                        &self.paths,
+                        COMPONENT_MODEL_LOADER,
+                        "stable",
+                        backend,
+                    )
+                    .await?;
+                let loader = CampfireLoader::start(
+                    &self.client,
+                    &self.campfire_url,
+                    None,
+                    &bin,
+                    &self.donate_dir(),
+                    spec.cache_gb,
+                    None,
                 )
                 .await
-            {
-                Ok(p) => p,
+                .map_err(ComponentError::Other)?;
+                Ok((encoder, loader))
+            };
+            let (bin_path, loader) = match prepare.await {
+                Ok(pair) => pair,
                 Err(ComponentError::Unsupported(msg)) => {
                     eprintln!("kindling: donate encoder unsupported: {msg}");
                     let mut guard = self.inner.lock().await;
@@ -806,11 +830,19 @@ impl DonateManager {
             let mut guard = self.inner.lock().await;
             if guard.desired.as_ref() != Some(&spec)
                 || self.proxy_busy_signal.load(Ordering::SeqCst)
+                || *shutdown.borrow()
             {
-                self.ensure_busy_file();
+                let mut loader = loader;
+                loader.stop().await;
+                if guard.desired.is_none() {
+                    self.cleanup_donation_files();
+                } else {
+                    self.ensure_busy_file();
+                }
                 return;
             }
-            if let Err(err) = self.spawn_encoder_locked(&mut guard, &bin_path, &key, &spec) {
+            if let Err(err) = self.spawn_encoder_locked(&mut guard, &bin_path, &key, &spec, loader)
+            {
                 eprintln!("kindling: failed to spawn donate encoder: {err}");
                 self.ensure_busy_file();
                 guard.restart_not_before_s =
@@ -990,38 +1022,23 @@ impl DonateManager {
         bin_path: &Path,
         key: &str,
         spec: &DesiredDonate,
+        loader: CampfireLoader,
     ) -> anyhow::Result<()> {
         let donate_dir = self.donate_dir();
-        let hf_dir = self.hf_dir();
-        let work_dir = self.work_dir();
-        fs::create_dir_all(&hf_dir)?;
-        fs::create_dir_all(&work_dir)?;
 
         let (stdout_file, stderr_file) = open_truncated_log(&self.log_file())?;
         self.remove_busy_file();
 
-        let pause_spec = format!("file:{}", self.busy_file().display());
         let mut cmd = Command::new(bin_path);
-        cmd.arg("site")
-            .arg("--url")
-            .arg(&self.campfire_url)
-            .arg("--watch")
-            .arg("--hf-cache")
-            .arg(&hf_dir)
-            .arg("--cache-gb")
-            .arg(spec.cache_gb.to_string())
-            .arg("--work")
-            .arg(&work_dir)
-            .arg("--batch")
-            .arg("auto")
-            .arg("--pause-on")
-            .arg(&pause_spec)
-            .arg("--pause-poll")
-            .arg("0.5")
-            .arg("--pause-idle")
-            .arg("5");
-
-        cmd.env_clear();
+        cmd.env_clear().kill_on_drop(true);
+        cmd.args(["site", "--url", &self.campfire_url, "--watch"]);
+        loader.configure(
+            &mut cmd,
+            &donate_dir,
+            &self.paths.root().join("campfire/shared-hess"),
+            &self.busy_file(),
+            5,
+        )?;
         cmd.env("PATH", "/usr/bin:/bin");
         cmd.env("HOME", &donate_dir);
         cmd.env("EXLR8ENC_KEY", key);
@@ -1052,6 +1069,7 @@ impl DonateManager {
 
         guard.running = Some(RunningEncoder {
             child,
+            loader,
             cgroup_dir,
             version: spec.encoder_version.clone(),
             cache_gb: spec.cache_gb,
@@ -1063,6 +1081,7 @@ impl DonateManager {
     async fn stop_encoder_locked(&self, guard: &mut DonateInner) {
         if let Some(mut running) = guard.running.take() {
             terminate_child_with_grace(&mut running.child, self.timings.stop_grace).await;
+            running.loader.stop().await;
             cleanup_linux_cgroup(running.cgroup_dir.as_deref());
             self.release_claims().await;
         }
@@ -1093,6 +1112,7 @@ impl DonateManager {
         let _ = fs::remove_file(self.key_file());
         let _ = fs::remove_file(self.busy_file());
         let _ = fs::remove_dir_all(self.hf_dir());
+        let _ = fs::remove_dir_all(self.donate_dir().join("loader"));
         let _ = fs::remove_dir_all(self.work_dir());
     }
 

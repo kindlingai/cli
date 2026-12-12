@@ -1,8 +1,6 @@
 use crate::PROTOCOL_VERSION;
-use crate::components::{
-    COMPONENT_EXLR8ENC, build_http_client, ensure as ensure_component,
-    latest_installed_component_bin, resolve_channel_version,
-};
+use crate::campfire_loader::CampfireLoader;
+use crate::components::{COMPONENT_EXLR8ENC, COMPONENT_MODEL_LOADER, ensure as ensure_component};
 use crate::control::{client_reload, is_socket_reachable};
 use crate::donate::campfire_url as default_campfire_url;
 use crate::local_state::{
@@ -13,7 +11,6 @@ use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::pause::{ErrorPolicy, PauseConfig, PauseGate, format_hours_window, parse_hours_window};
 use crate::proto::{DonateHours, PersistedDesired};
 use crate::supervisor::terminate_child_with_grace;
-use crate::update::release_keyring;
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -272,19 +269,47 @@ pub async fn release_encode_claims(client: &Client, campfire_url: &str, key: &st
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, clap::Args)]
 pub struct EncodeArgs {
+    /// Continue watching for jobs after the current slots finish.
+    #[arg(long)]
     pub watch: bool,
+    /// Target one Campfire job ID.
+    #[arg(long)]
     pub job: Option<String>,
+    /// Disk budget for cached weights in GiB.
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u64).range(1..))]
     pub cache_gb: u64,
+    /// Directory for shared layer Hessians (defaults to <state>/campfire/shared-hess).
+    #[arg(long)]
+    pub shared_hess_cache: Option<PathBuf>,
+    /// Cooperative pause rule (repeatable: file:<path>, proc:<name>, gpu:<pct>, hours:<HH:MM-HH:MM>, http:<url>, games).
+    #[arg(long)]
     pub pause_on: Vec<String>,
+    /// Continuous idle dwell seconds before resuming after busy.
+    #[arg(long = "pause-idle", default_value_t = 60)]
     pub pause_idle_secs: u64,
+    /// Limit encoder VRAM budget in MiB.
+    #[arg(long)]
     pub vram_mb: Option<u64>,
+    /// Override Campfire base URL.
+    #[arg(long)]
     pub url: Option<String>,
+    /// Path to a Campfire API key file.
+    #[arg(long)]
     pub key_file: Option<PathBuf>,
+    /// Override GPU backend (auto, cuda, rocm, intel, metal).
+    #[arg(long)]
     pub backend: Option<String>,
+    /// Pin the encoder instead of checking the signed stable channel.
+    #[arg(long)]
     pub encoder_version: Option<String>,
+    /// Explicit path to an exlr8enc binary.
+    #[arg(long = "exlr8enc", conflicts_with = "encoder_version")]
     pub exlr8enc_bin: Option<PathBuf>,
+    /// Override the state directory path.
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
 }
 
 pub async fn resolve_or_ensure_exlr8enc(
@@ -300,7 +325,8 @@ pub async fn resolve_or_ensure_exlr8enc(
         }
         return Ok(p.to_path_buf());
     }
-    if let Ok(env_bin) = std::env::var(EXLR8ENC_BIN_ENV)
+    if explicit_version.is_none()
+        && let Ok(env_bin) = std::env::var(EXLR8ENC_BIN_ENV)
         && !env_bin.trim().is_empty()
     {
         let p = PathBuf::from(env_bin.trim());
@@ -313,80 +339,15 @@ pub async fn resolve_or_ensure_exlr8enc(
         return Ok(p);
     }
 
-    if explicit_version.is_none() {
-        let current_bin = paths
-            .component_current_link(COMPONENT_EXLR8ENC)
-            .join("exlr8enc");
-        if current_bin.is_file() {
-            return Ok(current_bin);
-        }
-        if let Some(cached) = latest_installed_component_bin(paths, COMPONENT_EXLR8ENC) {
-            return Ok(cached);
-        }
-    }
-
-    let version = match explicit_version {
-        Some(v) => v.to_string(),
-        None => {
-            let client = build_http_client(portal_url)
-                .map_err(|e| anyhow::anyhow!("failed to build component HTTP client: {e}"))?;
-            resolve_channel_version(
-                &client,
-                portal_url,
-                COMPONENT_EXLR8ENC,
-                "stable",
-                release_keyring(),
-            )
-            .await
-            .context(
-                "failed to resolve latest exlr8enc version (pass --encoder-version or install via `kindling components install exlr8enc`)",
-            )?
-        }
-    };
-
-    ensure_component(portal_url, paths, COMPONENT_EXLR8ENC, &version, backend)
-        .await
-        .map_err(|err| anyhow::anyhow!("failed to ensure exlr8enc component: {err}"))
-}
-
-pub fn build_encode_command_args(
-    campfire_url: &str,
-    args: &EncodeArgs,
-    hf_dir: &Path,
-    work_dir: &Path,
-    busy_file: &Path,
-) -> Vec<String> {
-    let mut cmd_args = vec![
-        "site".to_string(),
-        "--url".to_string(),
-        campfire_url.trim_end_matches('/').to_string(),
-    ];
-    if args.watch {
-        cmd_args.push("--watch".to_string());
-    }
-    if let Some(ref job) = args.job
-        && !job.trim().is_empty()
-    {
-        cmd_args.push("--job".to_string());
-        cmd_args.push(job.trim().to_string());
-    }
-    cmd_args.extend([
-        "--hf-cache".to_string(),
-        hf_dir.display().to_string(),
-        "--cache-gb".to_string(),
-        args.cache_gb.max(1).to_string(),
-        "--work".to_string(),
-        work_dir.display().to_string(),
-        "--batch".to_string(),
-        "auto".to_string(),
-        "--pause-on".to_string(),
-        format!("file:{}", busy_file.display()),
-        "--pause-poll".to_string(),
-        "0.5".to_string(),
-        "--pause-idle".to_string(),
-        args.pause_idle_secs.to_string(),
-    ]);
-    cmd_args
+    ensure_component(
+        portal_url,
+        paths,
+        COMPONENT_EXLR8ENC,
+        explicit_version.unwrap_or("stable"),
+        backend,
+    )
+    .await
+    .context("failed to ensure exlr8enc component")
 }
 
 fn touch_busy_file(path: &Path) {
@@ -451,12 +412,67 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
     .await?;
 
     let campfire_dir = paths.root().join("campfire");
-    let hf_dir = campfire_dir.join("hf");
-    let work_dir = campfire_dir.join("work");
     let busy_file = campfire_dir.join("encode.busy");
     let pid_file = campfire_dir.join("encode.pid");
-    fs::create_dir_all(&hf_dir)?;
-    fs::create_dir_all(&work_dir)?;
+    fs::create_dir_all(&campfire_dir)?;
+    let lock = fs::File::create(campfire_dir.join("encode.lock"))?;
+    lock.try_lock()
+        .context("cannot lock Campfire state; another encoder may be running")?;
+
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .context("failed to install SIGTERM handler")?;
+    let shutdown = async {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = sigterm.recv() => {},
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    tokio::pin!(shutdown);
+    let job = args.job.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut loader = match std::env::var("HF_ENDPOINT") {
+        Ok(endpoint) if !endpoint.trim().is_empty() => {
+            CampfireLoader::external(endpoint.trim(), args.cache_gb)
+        }
+        _ => {
+            let bin = ensure_component(
+                portal_url,
+                paths,
+                COMPONENT_MODEL_LOADER,
+                "stable",
+                &backend,
+            )
+            .await
+            .context("failed to ensure Campfire model-loader")?;
+            tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                result = CampfireLoader::start(
+                    &client, &url, job, &bin, &campfire_dir, args.cache_gb, Some(paths),
+                ) => result?,
+            }
+        }
+    };
+    let hess_dir = args
+        .shared_hess_cache
+        .unwrap_or_else(|| campfire_dir.join("shared-hess"));
+    let mut cmd = Command::new(&bin_path);
+    cmd.arg("site").arg("--url").arg(&url);
+    if args.watch {
+        cmd.arg("--watch");
+    }
+    if let Some(job) = job {
+        cmd.arg("--job").arg(job);
+    }
+    loader.configure(
+        &mut cmd,
+        &campfire_dir,
+        &hess_dir,
+        &busy_file,
+        args.pause_idle_secs,
+    )?;
 
     let initial_eval = gate.evaluate().await;
     if initial_eval.holding_pause {
@@ -469,9 +485,9 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
         clear_busy_file(&busy_file);
     }
 
-    let cmd_args = build_encode_command_args(&url, &args, &hf_dir, &work_dir, &busy_file);
-    let mut cmd = Command::new(&bin_path);
-    cmd.args(&cmd_args)
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd.kill_on_drop(true)
         .env("EXLR8ENC_KEY", &resolved_key.key)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -488,21 +504,25 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
         let _ = write_atomic(&pid_file, format!("{pid}\n").as_bytes(), false);
     }
 
-    #[cfg(unix)]
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("failed to install SIGTERM handler")?;
     let mut poll = tokio::time::interval(Duration::from_secs(2));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut interrupted = false;
-    let mut exit_code: Option<i32> = None;
+    let mut failure = None;
     let mut last_paused = initial_eval.holding_pause;
 
     loop {
         tokio::select! {
             status = child.wait() => {
                 let st = status.context("failed waiting for exlr8enc")?;
-                exit_code = st.code();
+                if !st.success() {
+                    failure = Some(format!("exlr8enc exited with {st}"));
+                }
+                break;
+            }
+            status = loader.wait() => {
+                failure = Some(format!("Campfire model-loader stopped: {}", status?));
+                interrupted = true;
                 break;
             }
             _ = poll.tick() => {
@@ -519,17 +539,7 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
                     }
                 }
             }
-            _ = tokio::signal::ctrl_c() => {
-                interrupted = true;
-                break;
-            }
-            // Windows has no SIGTERM; Ctrl-C above is its only stop signal.
-            _ = async {
-                #[cfg(unix)]
-                sigterm.recv().await;
-                #[cfg(not(unix))]
-                std::future::pending::<()>().await;
-            } => {
+            _ = &mut shutdown => {
                 interrupted = true;
                 break;
             }
@@ -545,16 +555,12 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
         }
     }
 
+    loader.stop().await;
     clear_busy_file(&busy_file);
     let _ = fs::remove_file(&pid_file);
 
-    if interrupted {
-        return Ok(());
-    }
-    if let Some(code) = exit_code
-        && code != 0
-    {
-        bail!("exlr8enc exited with status {code}");
+    if let Some(message) = failure {
+        bail!("{message}");
     }
     Ok(())
 }

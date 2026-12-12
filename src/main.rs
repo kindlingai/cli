@@ -398,54 +398,20 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Contribute quantization or hardware-test runs to Kindling Campfire.
+    /// Watch for Campfire encoding jobs, or manage contributions with a subcommand.
+    #[command(args_conflicts_with_subcommands = true)]
     Campfire {
         #[command(subcommand)]
-        action: CampfireCommands,
+        action: Option<CampfireCommands>,
+        #[command(flatten)]
+        encode: Box<EncodeArgs>,
     },
 }
 
 #[derive(Subcommand)]
 enum CampfireCommands {
-    /// Run `exlr8enc site` with cooperative pause-gate supervision.
-    Encode {
-        /// Watch continuously for new Campfire quantization jobs.
-        #[arg(long)]
-        watch: bool,
-        /// Target a specific Campfire job ID.
-        #[arg(long)]
-        job: Option<String>,
-        /// Maximum Hugging Face cache size in GiB.
-        #[arg(long, default_value_t = 20)]
-        cache_gb: u64,
-        /// Cooperative pause rule (repeatable: file:<path>, proc:<name>, gpu:<pct>, hours:<HH:MM-HH:MM>, http:<url>, games).
-        #[arg(long = "pause-on")]
-        pause_on: Vec<String>,
-        /// Continuous idle dwell seconds before resuming after busy.
-        #[arg(long = "pause-idle", default_value_t = 60)]
-        pause_idle: u64,
-        /// Limit encoder VRAM budget in MiB (`EXLR8ENC_VRAM_MB`).
-        #[arg(long)]
-        vram_mb: Option<u64>,
-        /// Override Campfire base URL.
-        #[arg(long)]
-        url: Option<String>,
-        /// Path to a Campfire API key file.
-        #[arg(long)]
-        key_file: Option<PathBuf>,
-        /// Override GPU backend (auto, cuda, rocm, intel, metal).
-        #[arg(long)]
-        backend: Option<String>,
-        /// Explicit exlr8enc component version to ensure.
-        #[arg(long)]
-        encoder_version: Option<String>,
-        /// Explicit path to an exlr8enc binary.
-        #[arg(long)]
-        exlr8enc: Option<PathBuf>,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-    },
+    /// Encode available slots and exit, or keep running with --watch.
+    Encode(Box<EncodeArgs>),
     /// Configure or inspect idle-time background Campfire quantization donation.
     Donate {
         #[command(subcommand)]
@@ -1298,7 +1264,10 @@ async fn main() -> Result<()> {
             println!("kindling {DAEMON_VERSION} (tesserax {tesserax_ver}, origin: {origin})");
             Ok(())
         }
-        Commands::Campfire { action } => cmd_campfire(action).await,
+        Commands::Campfire { action, mut encode } => {
+            encode.watch = true;
+            cmd_campfire(action.unwrap_or(CampfireCommands::Encode(encode))).await
+        }
     }
 }
 
@@ -1308,40 +1277,9 @@ async fn cmd_campfire(action: CampfireCommands) -> Result<()> {
         bail!("`kindling campfire` encode, donate and hw are not supported on Windows yet");
     }
     match action {
-        CampfireCommands::Encode {
-            watch,
-            job,
-            cache_gb,
-            pause_on,
-            pause_idle,
-            vram_mb,
-            url,
-            key_file,
-            backend,
-            encoder_version,
-            exlr8enc,
-            state_dir,
-        } => {
-            let paths = Paths::resolve_cli_state_dir(state_dir)?;
-            let portal_base = portal_url();
-            run_campfire_encode(
-                &paths,
-                &portal_base,
-                EncodeArgs {
-                    watch,
-                    job,
-                    cache_gb,
-                    pause_on,
-                    pause_idle_secs: pause_idle,
-                    vram_mb,
-                    url,
-                    key_file,
-                    backend,
-                    encoder_version,
-                    exlr8enc_bin: exlr8enc,
-                },
-            )
-            .await
+        CampfireCommands::Encode(mut args) => {
+            let paths = Paths::resolve_cli_state_dir(args.state_dir.take())?;
+            run_campfire_encode(&paths, &portal_url(), *args).await
         }
         CampfireCommands::Donate { action } => match action {
             CampfireDonateCommands::On {

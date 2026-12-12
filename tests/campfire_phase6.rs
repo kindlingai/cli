@@ -315,6 +315,113 @@ async fn pause_gate_http_rule_detects_active_load_and_200_responses() {
 }
 
 #[test]
+fn campfire_watch_and_one_shot_keep_claims_direct_and_mirror_token_free() {
+    let dir = temp_dir("campfire-mirror");
+    let encoder = dir.join("encoder");
+    fs::write(
+        &encoder,
+        r#"#!/bin/sh
+printf '%s\n' "$HF_ENDPOINT" "${HF_TOKEN-unset}" "$HF_HOME" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&encoder, fs::Permissions::from_mode(0o755)).unwrap();
+    for (command, watch) in [
+        (vec!["campfire"], true),
+        (vec!["campfire", "encode"], false),
+    ] {
+        let out = Command::new(kindling_bin())
+            .args(command)
+            .args([
+                "--backend",
+                "cuda",
+                "--url",
+                "https://campfire.example/",
+                "--job",
+                "demo",
+                "--cache-gb",
+                "7",
+                "--shared-hess-cache",
+            ])
+            .arg(dir.join("shared"))
+            .arg("--state-dir")
+            .arg(&dir)
+            .arg("--exlr8enc")
+            .arg(&encoder)
+            .env("CAMPFIRE_KEY", "test")
+            .env("HF_ENDPOINT", "http://root:7762/hf/")
+            .env("HF_TOKEN", "must-not-reach-mirror")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let args = stdout.lines().collect::<Vec<_>>();
+        assert_eq!(
+            &args[..6],
+            [
+                "http://root:7762/hf",
+                "unset",
+                "/dev/null",
+                "site",
+                "--url",
+                "https://campfire.example"
+            ]
+        );
+        assert_eq!(args.contains(&"--watch"), watch);
+        assert!(args.windows(2).any(|p| p == ["--job", "demo"]));
+        assert!(args.windows(2).any(|p| p == ["--cache-gb", "7"]));
+        assert!(
+            args.windows(2)
+                .any(|p| p == ["--shared-hess-cache", dir.join("shared").to_str().unwrap()])
+        );
+        assert!(!dir.join("campfire/loader").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn campfire_cached_encoder_cannot_bypass_invalid_stable_signature() {
+    let root = temp_dir("campfire-channel");
+    let cached = root.join("components/exlr8enc/old");
+    fs::create_dir_all(&cached).unwrap();
+    let bin = cached.join("exlr8enc");
+    fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let (addr, server) = spawn_mock_http(|_, path, _, _| match path.as_str() {
+        "/dl/components/exlr8enc/stable.json" => {
+            (StatusCode::OK, json!({"name":"exlr8enc","version":"new"}))
+        }
+        "/dl/components/exlr8enc/stable.json.sig" => (StatusCode::OK, json!("invalid")),
+        _ => (StatusCode::NOT_FOUND, Value::Null),
+    })
+    .await;
+    let mut cmd = tokio::process::Command::new(kindling_bin());
+    cmd.args(["campfire", "--backend", "cuda", "--state-dir"])
+        .arg(&root)
+        .env_remove("KINDLING_EXLR8ENC_BIN")
+        .env("KINDLING_PORTAL_URL", format!("http://{addr}"))
+        .env("CAMPFIRE_KEY", "test")
+        .env("HF_ENDPOINT", "http://root:7762/hf");
+    let out = cmd.output().await.unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid component"));
+    assert!(
+        cmd.args(["--encoder-version", "old"])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    server.abort();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn campfire_hw_probe_json_runs_offline_without_auth() {
     let dir = temp_dir("hw-probe");
     let busy_file = dir.join("pause.flag");

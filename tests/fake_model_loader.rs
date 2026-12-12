@@ -73,6 +73,28 @@ mod unix {
         });
         let _ = fs::write(store_dir.join("started.json"), meta.to_string());
 
+        if local_listen.is_empty() {
+            let arg = |flag: &str| &args[args.iter().position(|s| s == flag).unwrap() + 1];
+            assert_eq!(arg("--mode"), "root");
+            assert_eq!(
+                fs::read_to_string(arg("--selection")).unwrap().trim(),
+                "wanted = []"
+            );
+            let listener = std::net::TcpListener::bind(&listen_addr).unwrap();
+            let status = json!({"node_id": arg("--node-id"), "roles": ["root"]}).to_string();
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(buf[..n].starts_with(b"GET /status "));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{status}",
+                    status.len()
+                )
+                .unwrap();
+            }
+            return;
+        }
         let sock_rel = local_listen
             .strip_prefix("unix:")
             .unwrap_or("model-loader.sock");
