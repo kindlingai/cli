@@ -10,6 +10,7 @@ use crate::machine::apply_tesserax_env;
 use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
+use crate::osproc::{kill_pid, terminate_pid};
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, DonateStatus,
@@ -21,8 +22,6 @@ use crate::recipe::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
 use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -2141,13 +2140,13 @@ pub async fn terminate_child(child: &mut Child) {
 
 pub async fn terminate_child_with_grace(child: &mut Child, grace: Duration) {
     if let Some(pid) = child.id() {
-        let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
+        terminate_pid(pid);
     }
     match tokio::time::timeout(grace, child.wait()).await {
         Ok(_) => {}
         Err(_) => {
             if let Some(pid) = child.id() {
-                let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
+                kill_pid(pid);
             }
             let _ = child.wait().await;
         }

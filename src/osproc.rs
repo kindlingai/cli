@@ -6,7 +6,8 @@ use std::time::Duration;
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok()
+        i32::try_from(pid)
+            .is_ok_and(|p| nix::sys::signal::kill(nix::unistd::Pid::from_raw(p), None).is_ok())
     }
     #[cfg(windows)]
     {
@@ -56,7 +57,9 @@ pub fn kill_pid(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn signal(pid: u32, sig: nix::sys::signal::Signal) -> bool {
-    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), sig).is_ok()
+    // A pid above i32::MAX would wrap negative and signal a process group.
+    i32::try_from(pid)
+        .is_ok_and(|p| nix::sys::signal::kill(nix::unistd::Pid::from_raw(p), sig).is_ok())
 }
 
 /// Prepares `cmd` for a child that outlives this process: no console window on Windows.
