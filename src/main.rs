@@ -1900,10 +1900,17 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
 
     // Tell a Windows supervisor this exit is a stop, not a self-update to restart after.
     #[cfg(windows)]
-    let _ = fs::write(paths.root().join(SUPERVISOR_STOP_FILE), b"");
+    let stop_marker = paths.root().join(SUPERVISOR_STOP_FILE);
+    #[cfg(windows)]
+    let _ = fs::write(&stop_marker, b"");
 
     if is_socket_reachable(&sock).await {
-        client_shutdown(&sock).await?;
+        let shutdown = client_shutdown(&sock).await;
+        #[cfg(windows)]
+        if shutdown.is_err() {
+            let _ = fs::remove_file(&stop_marker);
+        }
+        shutdown?;
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && is_socket_reachable(&sock).await {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1929,7 +1936,7 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
 
     // Nothing was stopped, so a leftover marker would end the supervisor at its next restart.
     #[cfg(windows)]
-    let _ = fs::remove_file(paths.root().join(SUPERVISOR_STOP_FILE));
+    let _ = fs::remove_file(&stop_marker);
     println!("Kindling daemon is not running.");
     Ok(())
 }
