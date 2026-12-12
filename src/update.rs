@@ -154,6 +154,7 @@ pub fn current_platform() -> Result<&'static str> {
         ("linux", "x86_64") => Ok("linux-x64"),
         ("linux", "aarch64") => Ok("linux-arm64"),
         ("macos", "aarch64") => Ok("darwin-arm64"),
+        ("windows", "x86_64") => Ok("windows-x64"),
         (os, arch) => bail!("unsupported platform for self-update: {os}-{arch}"),
     }
 }
