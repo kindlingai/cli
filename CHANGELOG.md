@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/kindlingai/cli/compare/v0.4.0...v0.4.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **cli:** preserve recipe settings and check memory before serving ([#63](https://github.com/kindlingai/cli/issues/63)) ([0895c7e](https://github.com/kindlingai/cli/commit/0895c7ebb29db03e28ef2e4cadcd7232e1035a0d))
+
 ## [0.4.0](https://github.com/kindlingai/cli/compare/v0.3.6...v0.4.0) (2026-12-12)
 
 
