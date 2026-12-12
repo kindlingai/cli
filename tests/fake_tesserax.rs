@@ -174,6 +174,7 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
     let mut rank: Option<usize> = None;
     let mut peers: Vec<String> = Vec::new();
     let mut _verbs: Vec<String> = Vec::new();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
 
     let mut i = 0;
     while i < args.len() {
@@ -265,6 +266,11 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
             }
         };
 
+        if my_rank != 0
+            && let Some(dir) = &home
+        {
+            fs::write(dir.join("follower.pid"), std::process::id().to_string()).unwrap();
+        }
         if my_rank == 0 {
             let (loss_tx, loss_rx) = mpsc::channel::<()>(1);
             let mut peer_streams: Vec<TcpStream> = Vec::new();
@@ -359,9 +365,10 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
         .or_else(|| recipe_dir.and_then(read_recipe_model_name))
         .unwrap_or_else(|| "fake-model".to_string());
 
-    let realtime = std::env::var("FAKE_REALTIME")
-        .ok()
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+    let realtime = home.is_some_and(|dir| dir.join("fake-realtime").exists())
+        || std::env::var("FAKE_REALTIME")
+            .ok()
+            .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
 
     let listener = TcpListener::bind(format!("{host}:{port}"))
         .await

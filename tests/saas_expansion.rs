@@ -132,23 +132,6 @@ fn fake_tesserax_bin() -> PathBuf {
         .clone()
 }
 
-fn fake_tesserax_wrapper(dir: &Path, extra_env: &[(&str, &str)]) -> PathBuf {
-    let real = fake_tesserax_bin();
-    let wrapper = dir.join("fake_tesserax_wrap.sh");
-    let mut script = String::from("#!/bin/sh\n");
-    for (k, v) in extra_env {
-        script.push_str(&format!("export {k}='{v}'\n"));
-    }
-    script.push_str(&format!("exec '{}' \"$@\"\n", real.display()));
-    fs::write(&wrapper, script).expect("write wrapper");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    wrapper
-}
-
 fn sha256_hex(s: &str) -> String {
     let digest = Sha256::digest(s.as_bytes());
     let mut out = String::with_capacity(64);
@@ -398,24 +381,8 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
     fs::write(paths0.token_file(), "tok-rank0\n").unwrap();
     fs::write(paths1.token_file(), "tok-rank1\n").unwrap();
 
-    // Wrapper that records child PID on rank 1 so the test can kill the follower process directly.
     let follower_pid_file = dir1.join("follower.pid");
     let real_fake = fake_tesserax_bin();
-    let follower_wrapper = dir1.join("fake_follower_wrap.sh");
-    fs::write(
-        &follower_wrapper,
-        format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = serve ]; then\n    echo $$ > '{}'\n  fi\ndone\nexec '{}' \"$@\"\n",
-            follower_pid_file.display(),
-            real_fake.display()
-        ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&follower_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    }
 
     let proxy_port0 = pick_free_port();
     let proxy_port1 = pick_free_port();
@@ -563,7 +530,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
     );
     let sup1 = Supervisor::with_disk_reader(
         paths1.clone(),
-        follower_wrapper,
+        real_fake.clone(),
         "0.6.11".to_string(),
         true,
         128 * GIB,
@@ -680,19 +647,13 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
     );
 
     // 3. Kill follower process -> both ranks fail with rank_exit and NO local restart.
-    let follower_pid: i32 = fs::read_to_string(&follower_pid_file)
+    let follower_pid: u32 = fs::read_to_string(&follower_pid_file)
         .unwrap()
         .trim()
         .parse()
         .unwrap();
     let _ = fs::remove_file(&follower_pid_file);
-    #[cfg(unix)]
-    {
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(follower_pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
-    }
+    assert!(kindling::osproc::kill_pid(follower_pid));
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -1087,9 +1048,8 @@ async fn ws_instant_control_wakes_sync_within_one_second_and_tears_down_on_revok
 
 #[tokio::test]
 async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
-    let state_dir = temp_state_dir("realtime");
-    let wrapper = fake_tesserax_wrapper(&state_dir, &[("FAKE_REALTIME", "1")]);
-    let (ctx_dir, ctx) = make_test_ctx("realtime-ctx", wrapper);
+    let (ctx_dir, ctx) = make_test_ctx("realtime-ctx", fake_tesserax_bin());
+    fs::write(ctx_dir.join("fake-realtime"), b"").unwrap();
     let proxy_port = pick_free_port();
 
     let api_secret = "kd_realtime_secret_0000000000001";
@@ -1236,7 +1196,6 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
     let _ = stop_tx.send(true);
     let _ = proxy_task.await;
     ctx.supervisor.stop_all().await;
-    let _ = fs::remove_dir_all(&state_dir);
     let _ = fs::remove_dir_all(&ctx_dir);
 }
 
