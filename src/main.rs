@@ -32,9 +32,11 @@ use kindling::link::{
     ActiveLink, AdoptLocalInstance, archive_local_config_adopted, clear_local_config_instances,
     link_machine_with_user_token, run_device_link_flow, unlink_machine,
 };
+#[cfg(unix)]
+use kindling::loader::query_loader_catalog_sync;
 use kindling::loader::{
     DEFAULT_LOADER_PORT, DEFAULT_LOADER_VERSION, LoaderCatalog, LoaderManager,
-    StandaloneLoaderConfig, build_loader_serve_args, query_loader_catalog_sync, query_loader_peers,
+    StandaloneLoaderConfig, build_loader_serve_args, query_loader_peers,
     query_standalone_loader_status, render_catalog_toml, resolve_loader_bin,
     save_standalone_loader_config, validate_loader_network,
 };
@@ -4541,6 +4543,8 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
 
             let loader_dir = paths.loader_dir();
             fs::create_dir_all(&loader_dir)?;
+            #[cfg(windows)]
+            let launch = kindling::loader::windows::Launch::begin(&paths)?;
             let catalog_path = loader_dir.join("catalog.toml");
             if !catalog_path.exists() {
                 let empty = render_catalog_toml(&LoaderCatalog::default())?;
@@ -4564,6 +4568,7 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             };
 
             let pid_file = paths.loader_pid_file();
+            #[cfg(unix)]
             if read_live_pid(&pid_file).is_some() {
                 stop_pid_file(&pid_file, Duration::from_secs(10)).await;
             }
@@ -4599,10 +4604,7 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             cmd.args(&args);
             apply_base_env(&mut cmd, &loader_dir);
             #[cfg(windows)]
-            cmd.env(
-                "MODEL_LOADER_LOCAL_TOKEN",
-                kindling::loader::write_local_token(&paths)?,
-            );
+            launch.configure(&mut cmd);
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
                 .stderr(Stdio::from(stderr_file));
@@ -4611,10 +4613,18 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                 .spawn()
                 .with_context(|| format!("failed to spawn {}", bin_path.display()))?;
             let pid = child.id();
+            #[cfg(windows)]
+            let ready = {
+                launch.detach(child, &pid_file).await?;
+                true
+            };
+            #[cfg(unix)]
             write_atomic(&pid_file, format!("{pid}\n").as_bytes(), false)?;
-
+            #[cfg(unix)]
             let deadline = Instant::now() + Duration::from_secs(5);
+            #[cfg(unix)]
             let mut ready = false;
+            #[cfg(unix)]
             while Instant::now() < deadline {
                 if query_loader_catalog_sync(&loader_dir).is_some() {
                     ready = true;
@@ -4645,7 +4655,11 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
         }
         LoaderCommands::Down { state_dir } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
+            #[cfg(windows)]
+            let stopped = kindling::loader::windows::stop(&paths).await?;
+            #[cfg(unix)]
             let stopped = stop_pid_file(&paths.loader_pid_file(), Duration::from_secs(10)).await;
+            #[cfg(unix)]
             let _ = fs::remove_file(paths.loader_dir().join("model-loader.sock"));
             if stopped {
                 println!("Stopped model-loader.");
