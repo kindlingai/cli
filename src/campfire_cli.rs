@@ -790,8 +790,7 @@ fn read_live_pid(path: &Path) -> Option<u32> {
     if pid == 0 {
         return None;
     }
-    let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok();
-    if alive { Some(pid) } else { None }
+    crate::osproc::pid_alive(pid).then_some(pid)
 }
 
 pub async fn collect_campfire_status(

@@ -1302,8 +1302,13 @@ fn forward_signal_to_child(child: &Child, sig: ShutdownSignal) {
     }
 }
 
+// Windows has no SIGINT/SIGTERM for console-less children: any signal is a stop.
 #[cfg(not(unix))]
-fn forward_signal_to_child(_child: &Child, _sig: ShutdownSignal) {}
+fn forward_signal_to_child(child: &Child, _sig: ShutdownSignal) {
+    if let Some(pid) = child.id() {
+        let _ = crate::osproc::terminate_pid(pid);
+    }
+}
 
 #[cfg(test)]
 mod tests {
