@@ -1,5 +1,6 @@
 use crate::DAEMON_VERSION;
 use crate::install_origin::detect_install_origin;
+use crate::ipc;
 use crate::link::ActiveLink;
 use crate::local_state::{
     LocalInstance, generate_instance_id, is_linked, load_or_default_local_config, save_local_config,
@@ -27,7 +28,6 @@ use std::convert::Infallible;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, Notify, watch};
 
 const MAX_CONTROL_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -150,7 +150,8 @@ impl ControlContext {
     }
 }
 
-/// Runs the Unix domain socket HTTP/JSON control server at `<state>/control.sock`.
+/// Runs the HTTP/JSON control server on the local control channel for `<state>/control.sock`
+/// (a Unix socket, or a named pipe derived from that path on Windows).
 pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiver<bool>) {
     let sock_path = ctx.paths.control_sock_file();
     if let Some(parent) = sock_path.parent()
@@ -163,12 +164,11 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
         return;
     }
 
-    // Remove a stale socket file before binding.
-    if sock_path.exists() {
-        let _ = fs::remove_file(&sock_path);
-    }
-
-    let listener = match UnixListener::bind(&sock_path) {
+    let mode = match ctx.paths.install_mode() {
+        InstallMode::System => 0o660,
+        InstallMode::User => 0o600,
+    };
+    let mut listener = match ipc::Listener::bind(&sock_path, mode) {
         Ok(l) => l,
         Err(err) => {
             eprintln!(
@@ -179,25 +179,13 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
         }
     };
 
-    let mode = match ctx.paths.install_mode() {
-        InstallMode::System => 0o660,
-        InstallMode::User => 0o600,
-    };
-    if let Err(err) = crate::paths::set_mode(&sock_path, mode) {
-        eprintln!(
-            "kindling: failed to set permissions {:o} on {}: {err}",
-            mode,
-            sock_path.display()
-        );
-    }
-
     loop {
         if *shutdown.borrow() {
             break;
         }
         tokio::select! {
             accept_res = listener.accept() => {
-                let Ok((stream, _addr)) = accept_res else {
+                let Ok(stream) = accept_res else {
                     continue;
                 };
                 let ctx_conn = ctx.clone();
@@ -220,6 +208,7 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
         }
     }
 
+    #[cfg(unix)]
     let _ = fs::remove_file(&sock_path);
 }
 
@@ -596,7 +585,7 @@ async fn send_unix_json(
     path: &str,
     body: Option<Bytes>,
 ) -> Result<(StatusCode, Bytes)> {
-    let stream = UnixStream::connect(sock_path).await.with_context(|| {
+    let stream = ipc::connect(sock_path).await.with_context(|| {
         format!(
             "cannot connect to kindling control socket {}; is the daemon running?",
             sock_path.display()
@@ -651,7 +640,7 @@ fn format_control_error(status: StatusCode, body: &[u8]) -> anyhow::Error {
 
 /// Returns true if the control socket accepts a connection right now.
 pub async fn is_socket_reachable(sock_path: &Path) -> bool {
-    UnixStream::connect(sock_path).await.is_ok()
+    ipc::connect(sock_path).await.is_ok()
 }
 
 pub async fn client_get_status(sock_path: &Path) -> Result<ControlStatusResponse> {
@@ -951,6 +940,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn system_mode_socket_is_group_readable() {
         let (dir, paths) = temp_paths("sysperm", InstallMode::System);
