@@ -110,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [darwin-arm64, linux-x64, linux-arm64]
+        platform: [darwin-arm64, linux-x64, linux-arm64, win32-x64]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -142,7 +142,9 @@ jobs:
           rm -rf "$dist_dir"
           mkdir -p "$dist_dir"
 
-          file="kindling-${VERSION}-${PLATFORM}.tar.gz"
+          # npm key is win32-x64, the release asset is windows-x64
+          ASSET=${PLATFORM/win32-x64/windows-x64}
+          file="kindling-${VERSION}-${ASSET}.tar.gz"
           gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --dir "$dist_dir" \
