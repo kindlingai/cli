@@ -297,9 +297,89 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  build-windows:
+    name: Build windows-x64
+    needs: [release]
+    if: needs.release.outputs.should_build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Static CRT: no VC++ redistributable needed on a fresh machine.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      # Keep this job successful for pre-Windows rebuilds: publish needs it.
+      - name: Check the tagged packager for Windows support
+        id: platform
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from scripts.r2_release import PLATFORM_ORDER
+          print("supported=" + str("windows-x64" in PLATFORM_ORDER).lower())
+          PY
+
+      - name: Verify Cargo.toml and ML-DSA-87 pubkey
+        if: steps.platform.outputs.supported != 'false'
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo_ver=$(awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' Cargo.toml)
+          if [ "$cargo_ver" != "$VERSION" ]; then
+            echo "::error::Tag version ($VERSION) does not match Cargo.toml version ($cargo_ver)."
+            exit 1
+          fi
+          pub_size=$(wc -c < release-mldsa87.pub | tr -d '[:space:]')
+          if [ "$pub_size" -eq 0 ] || [ $((pub_size % 2592)) -ne 0 ]; then
+            echo "::error::release-mldsa87.pub must contain one or more 2592-byte ML-DSA-87 public keys (got ${pub_size} bytes)."
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        if: steps.platform.outputs.supported != 'false'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.platform.outputs.supported != 'false'
+        with:
+          key: release-windows-x64
+
+      - name: Build kindling (windows-x64)
+        if: steps.platform.outputs.supported != 'false'
+        run: cargo build --release --locked --bin kindling --target x86_64-pc-windows-msvc
+
+      - name: Package release tarball
+        if: steps.platform.outputs.supported != 'false'
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Never bundles tesserax: the daemon downloads it as a component.
+          python scripts/r2_release.py package \
+            --version "$VERSION" \
+            --platform windows-x64 \
+            --kindling target/x86_64-pc-windows-msvc/release/kindling.exe \
+            --out-dir "$RUNNER_TEMP/dist-windows-x64"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.platform.outputs.supported != 'false'
+        with:
+          name: release-windows-x64
+          path: ${{ runner.temp }}/dist-windows-x64/kindling-*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: [release, build-linux, build-darwin]
+    needs: [release, build-linux, build-darwin, build-windows]
     if: needs.release.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15

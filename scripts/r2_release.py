@@ -248,7 +248,7 @@ def build_manifest(
     bundled_assets: dict[str, dict[str, str]] = {}
     base = base_url.rstrip("/")
     for plat in PLATFORM_ORDER:
-        if not prefer_bundled:
+        if not prefer_bundled or plat == "windows-x64":
             tarball = dist_dir / f"kindling-{version}-{plat}.tar.gz"
             if tarball.is_file():
                 assets[plat] = {
@@ -269,7 +269,7 @@ def build_manifest(
             raise SystemExit(
                 f"Missing required bundled platform tarballs in {dist_dir}: {', '.join(missing_bundled)}"
             )
-        selected_assets = bundled_assets
+        selected_assets = bundled_assets | assets
     else:
         missing = [p for p in REQUIRED_PLATFORMS if p not in assets]
         if missing:

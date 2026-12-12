@@ -35,6 +35,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
+      platforms: ${{ steps.meta.outputs.platforms }}
     steps:
       - name: Resolve release tag and version
         id: meta
@@ -94,7 +95,14 @@ jobs:
             *-*) dist_tag="next" ;;
           esac
 
+          # Retry old tags with the platforms their wrappers actually shipped.
+          platforms=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/${GITHUB_REPOSITORY}/contents/npm/cli/package.json?ref=${tag}" \
+            | jq -c '.optionalDependencies |
+                ["darwin-arm64","linux-x64","linux-arm64"] +
+                (if has("@kindlingai/cli-win32-x64") then ["win32-x64"] else [] end)')
           {
+            echo "platforms=$platforms"
             echo "should_publish=true"
             echo "tag=$tag"
             echo "version=$ver"
@@ -110,7 +118,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [darwin-arm64, linux-x64, linux-arm64]
+        platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -142,7 +150,9 @@ jobs:
           rm -rf "$dist_dir"
           mkdir -p "$dist_dir"
 
-          file="kindling-${VERSION}-${PLATFORM}.tar.gz"
+          # npm key is win32-x64, the release asset is windows-x64
+          ASSET=${PLATFORM/win32-x64/windows-x64}
+          file="kindling-${VERSION}-${ASSET}.tar.gz"
           gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --dir "$dist_dir" \
