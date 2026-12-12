@@ -2331,6 +2331,29 @@ pub async fn run_single_volunteer_cycle(
     Ok(CycleOutcome::Executed(outcome))
 }
 
+/// SIGTERM listener; Windows has no SIGTERM, so there it never fires and Ctrl-C is the stop signal.
+struct SigTerm(#[cfg(unix)] tokio::signal::unix::Signal);
+
+impl SigTerm {
+    fn install() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            let sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .context("failed to install SIGTERM handler")?;
+            Ok(Self(sig))
+        }
+        #[cfg(not(unix))]
+        Ok(Self())
+    }
+
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        self.0.recv().await;
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await;
+    }
+}
+
 pub async fn run_campfire_hw(paths: &Paths, args: HwRunnerArgs) -> Result<()> {
     // Offline probe mode: requires ZERO auth and ZERO network.
     if args.probe {
@@ -2421,9 +2444,7 @@ pub async fn run_campfire_hw(paths: &Paths, args: HwRunnerArgs) -> Result<()> {
     let watch_mode = args.watch && !args.once;
     let poll_sleep = Duration::from_secs(args.poll_secs.max(1));
 
-    #[cfg(unix)]
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("failed to install SIGTERM handler")?;
+    let mut sigterm = SigTerm::install()?;
 
     loop {
         let cycle = tokio::select! {
@@ -2442,13 +2463,7 @@ pub async fn run_campfire_hw(paths: &Paths, args: HwRunnerArgs) -> Result<()> {
                 eprintln!("kindling campfire hw: shutting down");
                 break;
             }
-            // Windows has no SIGTERM; Ctrl-C above is its only stop signal.
-            _ = async {
-                #[cfg(unix)]
-                sigterm.recv().await;
-                #[cfg(not(unix))]
-                std::future::pending::<()>().await;
-            } => {
+            _ = sigterm.recv() => {
                 eprintln!("kindling campfire hw: shutting down");
                 break;
             }
