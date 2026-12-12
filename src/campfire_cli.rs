@@ -488,6 +488,7 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
         let _ = write_atomic(&pid_file, format!("{pid}\n").as_bytes(), false);
     }
 
+    #[cfg(unix)]
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("failed to install SIGTERM handler")?;
     let mut poll = tokio::time::interval(Duration::from_secs(2));
@@ -522,7 +523,13 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
                 interrupted = true;
                 break;
             }
-            _ = sigterm.recv() => {
+            // Windows has no SIGTERM; Ctrl-C above is its only stop signal.
+            _ = async {
+                #[cfg(unix)]
+                sigterm.recv().await;
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => {
                 interrupted = true;
                 break;
             }

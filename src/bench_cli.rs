@@ -35,6 +35,9 @@ pub const REALMARK_BIN_ENV: &str = "KINDLING_REALMARK_BIN";
 pub const BENCH_SCHEMA_V1: &str = "kindling-bench-v1";
 pub const DEFAULT_REALMARK_VERSION: &str = "latest";
 pub const DEFAULT_API_KEY_ENV: &str = "OPENAI_API_KEY";
+#[cfg(windows)]
+pub const DEFAULT_PYTHON_BIN: &str = "python";
+#[cfg(not(windows))]
 pub const DEFAULT_PYTHON_BIN: &str = "python3";
 
 #[derive(Debug, Clone, Args)]

@@ -1303,6 +1303,10 @@ async fn main() -> Result<()> {
 }
 
 async fn cmd_campfire(action: CampfireCommands) -> Result<()> {
+    #[cfg(windows)]
+    if !matches!(action, CampfireCommands::Status { .. }) {
+        bail!("`kindling campfire` encode, donate and hw are not supported on Windows yet");
+    }
     match action {
         CampfireCommands::Encode {
             watch,
