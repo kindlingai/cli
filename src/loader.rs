@@ -4,8 +4,6 @@ use crate::mentat::{
     MentatManager, detect_running_standalone_mentat, fetch_mentat_live_status, read_live_pid,
 };
 use crate::net::{Interface, interfaces, is_ip_in_local_networks};
-#[cfg(windows)]
-use crate::paths::read_trimmed_secret;
 use crate::paths::{Paths, bin_name, is_executable, write_atomic};
 use crate::proto::{DesiredInstance, DesiredModelLoader, LoaderState, LoaderStatus};
 use crate::recipe::validate_recipe;
@@ -24,8 +22,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-#[cfg(windows)]
-use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::process::Command;
@@ -43,7 +39,7 @@ const MAX_CRASHES_IN_WINDOW: usize = 6;
 const SOCKET_NAME: &str = "model-loader.sock";
 const UNIX_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(windows)]
-const LOCAL_TOKEN_NAME: &str = "local-token";
+pub mod windows;
 
 /// Windows has no unix sockets: model-loader serves its local API on loopback TCP
 /// and every request carries `MODEL_LOADER_LOCAL_TOKEN` as a bearer token.
@@ -58,15 +54,6 @@ fn local_listen_arg() -> String {
 #[cfg(windows)]
 fn local_listen_arg() -> String {
     LOADER_LOCAL_ADDR.to_string()
-}
-
-/// Writes a fresh local-API token for the next model-loader spawn and returns it.
-/// The caller must pass it as `MODEL_LOADER_LOCAL_TOKEN`; never log it.
-#[cfg(windows)]
-pub fn write_local_token(paths: &Paths) -> Result<String> {
-    let token = crate::supervisor::generate_internal_key();
-    write_atomic(&paths.loader_local_token_file(), token.as_bytes(), true)?;
-    Ok(token)
 }
 
 fn local_request(method: &str, path: &str, token: Option<&str>) -> String {
@@ -219,11 +206,7 @@ fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option
 
 #[cfg(windows)]
 fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option<(u16, Vec<u8>)> {
-    use std::net::{SocketAddr, TcpStream};
-    // A missing token file means the loader was never started.
-    let token = read_trimmed_secret(&loader_dir.join(LOCAL_TOKEN_NAME))?;
-    let addr: SocketAddr = LOADER_LOCAL_ADDR.parse().ok()?;
-    let mut stream = TcpStream::connect_timeout(&addr, UNIX_SYNC_TIMEOUT).ok()?;
+    let (mut stream, token) = windows::connect(loader_dir)?;
     let _ = stream.set_read_timeout(Some(UNIX_SYNC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(UNIX_SYNC_TIMEOUT));
     stream
@@ -270,29 +253,15 @@ pub fn find_loader_requests_for_model_sync(loader_dir: &Path, model_name: &str) 
         .collect()
 }
 
+#[cfg(unix)]
 async fn check_loader_catalog_ready(loader_dir: &Path) -> bool {
-    let connect_timeout = Duration::from_secs(1);
-    #[cfg(unix)]
-    {
-        let sock = loader_dir.join(SOCKET_NAME);
-        let Ok(Ok(stream)) = tokio::time::timeout(connect_timeout, UnixStream::connect(sock)).await
-        else {
-            return false;
-        };
-        catalog_ready_over(stream, None).await
-    }
-    #[cfg(windows)]
-    {
-        let Some(token) = read_trimmed_secret(&loader_dir.join(LOCAL_TOKEN_NAME)) else {
-            return false;
-        };
-        let Ok(Ok(stream)) =
-            tokio::time::timeout(connect_timeout, TcpStream::connect(LOADER_LOCAL_ADDR)).await
-        else {
-            return false;
-        };
-        catalog_ready_over(stream, Some(&token)).await
-    }
+    let sock = loader_dir.join(SOCKET_NAME);
+    let Ok(Ok(stream)) =
+        tokio::time::timeout(Duration::from_secs(1), UnixStream::connect(sock)).await
+    else {
+        return false;
+    };
+    catalog_ready_over(stream, None).await
 }
 
 async fn catalog_ready_over<S: AsyncRead + AsyncWrite + Unpin>(
@@ -636,6 +605,16 @@ impl LoaderManager {
                 return;
             }
 
+            #[cfg(windows)]
+            let launch = match windows::Launch::begin(&self.paths) {
+                Ok(launch) => launch,
+                Err(err) => {
+                    eprintln!("kindling: refusing model-loader start: {err}");
+                    *self.state.write().await = LoaderState::Error;
+                    return;
+                }
+            };
+
             let Ok((stdout_file, stderr_file)) = open_truncated_log(&log_path) else {
                 *self.state.write().await = LoaderState::Error;
                 return;
@@ -660,18 +639,7 @@ impl LoaderManager {
             // Cleared env: base env only. NEVER pass HF_TOKEN.
             crate::machine::apply_base_env(cmd.as_std_mut(), &store_dir);
             #[cfg(windows)]
-            match write_local_token(&self.paths) {
-                Ok(token) => {
-                    cmd.env("MODEL_LOADER_LOCAL_TOKEN", token);
-                }
-                Err(err) => {
-                    eprintln!("kindling: failed to write model-loader local token: {err}");
-                    if !self.handle_crash(&mut crash_times, &mut stop_rx).await {
-                        return;
-                    }
-                    continue;
-                }
-            }
+            launch.configure(cmd.as_std_mut());
 
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::from(stdout_file))
@@ -699,7 +667,20 @@ impl LoaderManager {
                 if let Ok(Some(_)) = child.try_wait() {
                     break;
                 }
-                if check_loader_catalog_ready(&store_dir).await {
+                #[cfg(unix)]
+                let catalog_ready = check_loader_catalog_ready(&store_dir).await;
+                #[cfg(windows)]
+                let Some(pid) = child.id() else { break };
+                #[cfg(windows)]
+                let catalog_ready = match launch.publish_if_ready(pid).await {
+                    Ok(ready) => ready,
+                    Err(err) => {
+                        eprintln!("kindling: failed to publish model-loader session: {err}");
+                        terminate_child_with_grace(&mut child, LOADER_STOP_GRACE).await;
+                        break;
+                    }
+                };
+                if catalog_ready {
                     ready = true;
                     *self.state.write().await = LoaderState::Running;
                     break;
@@ -729,6 +710,8 @@ impl LoaderManager {
                 }
             }
 
+            #[cfg(windows)]
+            drop(launch);
             self.remove_socket_file();
             if *stop_rx.borrow() {
                 return;
