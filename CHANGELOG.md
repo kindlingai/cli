@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/kindlingai/cli/compare/v0.3.6...v0.4.0) (2026-12-12)
+
+
+### Features
+
+* share proxy routing, metrics, donate gate and engine arguments ([#59](https://github.com/kindlingai/cli/issues/59)) ([680f599](https://github.com/kindlingai/cli/commit/680f5991f8302fc3d30dfef5b8b957b1bdd749ca))
+
+
+### Bug Fixes
+
+* **windows:** allow clean PowerShell profiles to link ([#60](https://github.com/kindlingai/cli/issues/60)) ([5f038f0](https://github.com/kindlingai/cli/commit/5f038f0127789502bfcd2b6f066b84b6a765431b))
+
 ## [0.3.6](https://github.com/kindlingai/cli/compare/v0.3.5...v0.3.6) (2026-12-12)
 
 
