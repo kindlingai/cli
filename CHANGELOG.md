@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/kindlingai/cli/compare/v0.4.1...v0.4.2) (2026-12-12)
+
+
+### Features
+
+* **cli:** send managed recipe profiles and reasoning defaults ([#65](https://github.com/kindlingai/cli/issues/65)) ([ffea864](https://github.com/kindlingai/cli/commit/ffea864fe39d36157d8bcae62228afc9b9f0e198))
+
 ## [0.4.1](https://github.com/kindlingai/cli/compare/v0.4.0...v0.4.1) (2026-12-12)
 
 
