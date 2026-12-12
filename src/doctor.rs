@@ -674,11 +674,12 @@ mod tests {
             },
         );
         let user = system_user_name();
+        let token = Path::new("/var/lib/kindling").join("token");
         assert!(tip.message.contains(&format!("not owned by {user}")));
         assert!(
             tip.remediation
                 .unwrap()
-                .contains(&format!("sudo chown {user}:{user} /var/lib/kindling/token"))
+                .contains(&format!("sudo chown {user}:{user} {}", token.display()))
         );
     }
 }
