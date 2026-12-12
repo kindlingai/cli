@@ -78,5 +78,5 @@ if (installedVersion !== version) {
   fail(`${platformPkg} is ${installedVersion} at ${path.dirname(found)}, but ${metaName} is ${version}`);
 }
 
-const binPath = path.join(path.dirname(found), "bin", process.platform === "win32" ? "kindling.exe" : "kindling");
+const binPath = path.join(path.dirname(found), "bin", platformKey.startsWith("win32") ? "kindling.exe" : "kindling");
 runBinary(binPath);
