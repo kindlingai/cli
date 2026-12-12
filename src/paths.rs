@@ -278,6 +278,21 @@ impl Paths {
     }
 }
 
+#[cfg(windows)]
+pub fn detect_install_mode() -> InstallMode {
+    let in_system_dir = || -> Option<bool> {
+        let exe = fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+        let system = fs::canonicalize(default_state_dir(InstallMode::System).ok()?).ok()?;
+        Some(exe.starts_with(system))
+    };
+    if in_system_dir() == Some(true) {
+        InstallMode::System
+    } else {
+        InstallMode::User
+    }
+}
+
+#[cfg(unix)]
 pub fn detect_install_mode() -> InstallMode {
     let euid = nix::unistd::geteuid();
     if let Ok(Some(user)) = nix::unistd::User::from_uid(euid) {
@@ -316,7 +331,17 @@ pub fn default_state_dir(mode: InstallMode) -> Result<PathBuf> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let var = match mode {
+            InstallMode::System => "ProgramData",
+            InstallMode::User => "LOCALAPPDATA",
+        };
+        let base = std::env::var_os(var)
+            .with_context(|| format!("{var} is not set; pass --state-dir explicitly"))?;
+        Ok(PathBuf::from(base).join("Kindling"))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         match mode {
             InstallMode::System => Ok(PathBuf::from("/var/lib/kindling")),
