@@ -402,13 +402,16 @@ fn try_open_browser(url: &str) -> bool {
     {
         return false;
     }
+    // rundll32 takes the URL as one argument; `cmd /c start` would parse the `&` in it.
+    #[cfg(windows)]
+    let (cmd, args) = ("rundll32", ["url.dll,FileProtocolHandler", url]);
     #[cfg(target_os = "macos")]
-    let cmd = "open";
-    #[cfg(not(target_os = "macos"))]
-    let cmd = "xdg-open";
+    let (cmd, args) = ("open", [url]);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let (cmd, args) = ("xdg-open", [url]);
 
     std::process::Command::new(cmd)
-        .arg(url)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

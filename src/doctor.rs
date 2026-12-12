@@ -260,7 +260,7 @@ pub async fn collect_doctor_report(
 async fn probe_python3_version() -> Option<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(2),
-        tokio::process::Command::new("python3")
+        tokio::process::Command::new(crate::bench_cli::DEFAULT_PYTHON_BIN)
             .arg("--version")
             .output(),
     )
