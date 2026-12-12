@@ -552,19 +552,21 @@ pub async fn ensure_with_config(
     Ok(dest_path)
 }
 
-fn find_cached_component_bin(version_dir: &Path, name: &str) -> Option<PathBuf> {
-    if let Ok(raw) = fs::read_to_string(version_dir.join(INSTALLED_META_FILENAME))
-        && let Ok(meta) = serde_json::from_str::<InstalledComponentMeta>(&raw)
-        && is_safe_bin_name(&meta.bin)
-    {
-        let all_present = meta
-            .files
-            .keys()
-            .all(|f| is_safe_bin_name(f) && version_dir.join(f).is_file());
-        let primary = version_dir.join(&meta.bin);
-        if all_present && primary.is_file() {
-            return Some(primary);
+pub(crate) fn find_cached_component_bin(version_dir: &Path, name: &str) -> Option<PathBuf> {
+    match fs::read(version_dir.join(INSTALLED_META_FILENAME)) {
+        Ok(raw) => {
+            let meta: InstalledComponentMeta = serde_json::from_slice(&raw).ok()?;
+            let primary = version_dir.join(&meta.bin);
+            let complete = is_safe_bin_name(&meta.bin)
+                && primary.is_file()
+                && meta
+                    .files
+                    .keys()
+                    .all(|f| is_safe_bin_name(f) && version_dir.join(f).is_file());
+            return complete.then_some(primary);
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
 
     let default_cached = version_dir.join(bin_name(name));
@@ -2398,6 +2400,29 @@ mod tests {
         let _ = src_paths;
         let _ = fs::remove_dir_all(&src_root);
         let _ = fs::remove_dir_all(&dst_root);
+    }
+
+    #[test]
+    fn missing_runtime_dll_invalidates_the_managed_binary() {
+        let (root, paths) = temp_paths("missing-dll");
+        let dir = paths.component_version_dir(COMPONENT_TESSERAX, "1.0.0");
+        fs::create_dir_all(&dir).unwrap();
+        let bin = crate::paths::TESSERAX_BIN;
+        fs::write(dir.join(bin), b"binary").unwrap();
+        let meta = serde_json::json!({
+            "asset_key": "windows-x64", "format": "tar.gz", "bin": bin,
+            "files": { (bin): "hash", "nvrtc.dll": "hash" }
+        });
+        fs::write(dir.join(INSTALLED_META_FILENAME), meta.to_string()).unwrap();
+        repoint_component_current(&paths, COMPONENT_TESSERAX, "1.0.0").unwrap();
+        let resolve = || crate::resolve_tesserax_bin_from(&paths, None, None, None, None);
+        assert_eq!(resolve(), None);
+        fs::write(dir.join("nvrtc.dll"), b"runtime").unwrap();
+        assert_eq!(
+            resolve(),
+            Some(paths.component_current_link(COMPONENT_TESSERAX).join(bin))
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

@@ -139,11 +139,11 @@ pub fn resolve_tesserax_bin_from(
     }
 
     // 2. Managed component: <state>/components/tesserax/current/tesserax or latest installed version.
-    let component_current = paths
-        .component_current_link(components::COMPONENT_TESSERAX)
-        .join(paths::TESSERAX_BIN);
-    if component_current.is_file() {
-        return Some(component_current);
+    let current = paths.component_current_link(components::COMPONENT_TESSERAX);
+    if let Some(bin) =
+        components::find_cached_component_bin(&current, components::COMPONENT_TESSERAX)
+    {
+        return Some(bin);
     }
     if let Some(latest) =
         components::latest_installed_component_bin(paths, components::COMPONENT_TESSERAX)
