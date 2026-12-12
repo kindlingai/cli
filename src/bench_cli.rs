@@ -653,6 +653,7 @@ fn pick_ephemeral_port(host: &str) -> Result<u16> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShutdownSignal {
     Interrupt,
+    #[cfg(unix)]
     Terminate,
 }
 
@@ -660,6 +661,7 @@ impl ShutdownSignal {
     fn exit_code(self) -> i32 {
         match self {
             Self::Interrupt => 130,
+            #[cfg(unix)]
             Self::Terminate => 143,
         }
     }
@@ -667,6 +669,7 @@ impl ShutdownSignal {
     fn description(self) -> &'static str {
         match self {
             Self::Interrupt => "interrupted by SIGINT",
+            #[cfg(unix)]
             Self::Terminate => "terminated by SIGTERM",
         }
     }
