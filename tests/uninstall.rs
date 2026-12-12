@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use anyhow::Result;
 use kindling::paths::InstallMode;
 use kindling::uninstall::{

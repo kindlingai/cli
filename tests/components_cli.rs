@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use kindling::components::repoint_component_current;
 use kindling::install_origin::{HOMEBREW_UPGRADE_CMD, NPM_UPGRADE_CMD};
 use kindling::paths::{InstallMode, Paths};
