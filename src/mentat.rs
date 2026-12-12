@@ -2,12 +2,11 @@ use crate::components::{COMPONENT_MENTAT, ComponentError, latest_installed_compo
 use crate::donate::{ComponentResolver, DefaultComponentResolver};
 use crate::loader::IfaceProvider;
 use crate::net::{Interface, interfaces, is_ip_in_local_networks};
-use crate::paths::{Paths, read_trimmed_secret, write_atomic};
+use crate::osproc::{kill_pid, pid_alive, terminate_pid};
+use crate::paths::{Paths, bin_name, is_executable, read_trimmed_secret, write_atomic};
 use crate::proto::{DesiredMentat, MentatStatus};
 use crate::supervisor::{open_truncated_log, terminate_child_with_grace};
 use anyhow::{Context, Result, bail};
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
 use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,6 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -895,7 +893,7 @@ pub fn resolve_mentat_bin(paths: &Paths, explicit: Option<&Path>) -> Option<Path
     }
     let current = paths
         .component_current_link(COMPONENT_MENTAT)
-        .join("mentatd");
+        .join(bin_name("mentatd"));
     if current.is_file() {
         return Some(current);
     }
@@ -904,7 +902,7 @@ pub fn resolve_mentat_bin(paths: &Paths, explicit: Option<&Path>) -> Option<Path
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("mentatd");
+            let candidate = dir.join(bin_name("mentatd"));
             if is_executable(&candidate) {
                 return Some(candidate);
             }
@@ -915,14 +913,14 @@ pub fn resolve_mentat_bin(paths: &Paths, explicit: Option<&Path>) -> Option<Path
 
 pub fn resolve_mentat_serve_bin(mentatd_bin: &Path) -> Option<PathBuf> {
     if let Some(parent) = mentatd_bin.parent() {
-        let sibling = parent.join("mentatd-serve");
+        let sibling = parent.join(bin_name("mentatd-serve"));
         if sibling.is_file() {
             return Some(sibling);
         }
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("mentatd-serve");
+            let candidate = dir.join(bin_name("mentatd-serve"));
             if is_executable(&candidate) {
                 return Some(candidate);
             }
@@ -931,24 +929,13 @@ pub fn resolve_mentat_serve_bin(mentatd_bin: &Path) -> Option<PathBuf> {
     None
 }
 
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
-}
-
 pub fn read_live_pid(pid_file: &Path) -> Option<u32> {
     let raw = fs::read_to_string(pid_file).ok()?;
     let pid: u32 = raw.trim().parse().ok()?;
     if pid == 0 {
         return None;
     }
-    if kill(Pid::from_raw(pid as i32), None).is_ok() {
-        Some(pid)
-    } else {
-        None
-    }
+    if pid_alive(pid) { Some(pid) } else { None }
 }
 
 pub async fn stop_pid_file(pid_file: &Path, grace: Duration) -> bool {
@@ -956,17 +943,16 @@ pub async fn stop_pid_file(pid_file: &Path, grace: Duration) -> bool {
         let _ = fs::remove_file(pid_file);
         return false;
     };
-    let nix_pid = Pid::from_raw(pid as i32);
-    let _ = kill(nix_pid, Signal::SIGTERM);
+    terminate_pid(pid);
     let deadline = Instant::now() + grace;
     while Instant::now() < deadline {
-        if kill(nix_pid, None).is_err() {
+        if !pid_alive(pid) {
             let _ = fs::remove_file(pid_file);
             return true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let _ = kill(nix_pid, Signal::SIGKILL);
+    kill_pid(pid);
     let _ = fs::remove_file(pid_file);
     true
 }
