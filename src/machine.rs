@@ -183,6 +183,42 @@ pub const GPU_ENV_PASS_THROUGH: &[&str] = &[
     "SYCL_CACHE_PERSISTENT",
 ];
 
+/// Variables a Windows child needs to start (loader, temp dir, shell lookups); everything else is dropped.
+pub const WINDOWS_ENV_PASS_THROUGH: &[&str] = &[
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "TEMP",
+    "TMP",
+    "ComSpec",
+    "PATHEXT",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "COMPUTERNAME",
+    "ProgramData",
+];
+
+/// Clears the child's environment and sets the minimum every managed child gets:
+/// `HOME`, a system-only `PATH`, and on Windows the pass-through list plus `USERPROFILE`.
+pub fn apply_base_env(cmd: &mut std::process::Command, home: &Path) {
+    cmd.env_clear();
+    cmd.env("HOME", home);
+    #[cfg(unix)]
+    cmd.env("PATH", "/usr/bin:/bin");
+    #[cfg(windows)]
+    {
+        for var in WINDOWS_ENV_PASS_THROUGH {
+            if let Some(val) = std::env::var_os(var) {
+                cmd.env(var, val);
+            }
+        }
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let root = root.to_string_lossy();
+        cmd.env("PATH", format!(r"{root}\System32;{root}"));
+        cmd.env("USERPROFILE", home);
+    }
+}
+
 pub fn apply_gpu_env_passthrough(cmd: &mut Command) {
     for var in GPU_ENV_PASS_THROUGH {
         if let Ok(val) = std::env::var(var)
@@ -199,9 +235,7 @@ pub fn apply_tesserax_env(
     budget_bytes: Option<u64>,
     loader_store: Option<&Path>,
 ) {
-    cmd.env_clear();
-    cmd.env("PATH", "/usr/bin:/bin");
-    cmd.env("HOME", paths.root());
+    apply_base_env(cmd.as_std_mut(), paths.root());
     cmd.env("HF_HOME", paths.hf_dir());
     cmd.env("TESSERA_RECIPES", paths.recipes_dir());
     if let Some(bytes) = budget_bytes {
@@ -395,6 +429,26 @@ mod tests {
             backend,
             "metal" | "cuda" | "rocm" | "intel" | "host"
         ));
+    }
+
+    #[test]
+    fn base_env_sets_home_and_system_path_only() {
+        let home = Path::new("kindling-home");
+        let mut cmd = std::process::Command::new("x");
+        apply_base_env(&mut cmd, home);
+        let envs: std::collections::BTreeMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v?.to_owned())))
+            .collect();
+        assert_eq!(envs["HOME"], home.as_os_str());
+        #[cfg(unix)]
+        assert_eq!(envs["PATH"], "/usr/bin:/bin");
+        #[cfg(windows)]
+        {
+            assert_eq!(envs["USERPROFILE"], home.as_os_str());
+            assert!(envs["PATH"].to_string_lossy().contains("System32"));
+        }
+        assert!(!envs.contains_key("HF_TOKEN"));
     }
 
     #[test]

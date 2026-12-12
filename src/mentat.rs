@@ -611,9 +611,7 @@ impl MentatManager {
 
             // Cleared environment: PATH, HOME, MENTAT_SECRET_FILE (and optional MENTAT_UNIVERSE).
             // Never pass the mesh secret on argv or in MENTAT_SECRET.
-            cmd.env_clear();
-            cmd.env("PATH", "/usr/bin:/bin");
-            cmd.env("HOME", &mentat_dir);
+            crate::machine::apply_base_env(cmd.as_std_mut(), &mentat_dir);
             cmd.env("MENTAT_SECRET_FILE", &secret_path);
             if let Some(ref universe) = spec.universe {
                 let u = universe.trim();
