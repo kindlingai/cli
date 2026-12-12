@@ -107,18 +107,51 @@ impl std::error::Error for AdmissionFailure {}
 
 /// Appends the four daemon-managed knob flags to a `tesserax` `size` or `serve` command.
 pub fn append_knob_flags(cmd: &mut Command, knobs: &InstanceKnobs) {
+    cmd.args(knob_args(knobs));
+}
+
+pub fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
+    let mut args = Vec::new();
     if let Some(max_len) = knobs.max_model_len {
-        cmd.arg("--max-model-len").arg(max_len.to_string());
+        args.extend(["--max-model-len".into(), max_len.to_string()]);
     }
     if let Some(slots) = knobs.slots {
-        cmd.arg("--slots").arg(slots.to_string());
+        args.extend(["--slots".into(), slots.to_string()]);
     }
-    if let Some(ref name) = knobs.served_model_name {
-        cmd.arg("--served-model-name").arg(name);
+    if let Some(name) = &knobs.served_model_name {
+        args.extend(["--served-model-name".into(), name.clone()]);
     }
     if let Some(kv) = knobs.kv_cache_tokens {
-        cmd.arg("--kv-cache-tokens").arg(kv.to_string());
+        args.extend(["--kv-cache-tokens".into(), kv.to_string()]);
     }
+    args
+}
+
+pub fn mentat_cluster_args(
+    addr: &str,
+    group: &str,
+    ranks: u32,
+    head: &str,
+    shape: &str,
+    peer_port: u16,
+) -> Vec<String> {
+    let mut args = vec![
+        "--mentat".into(),
+        addr.into(),
+        "--group".into(),
+        group.into(),
+        "--ranks".into(),
+        ranks.to_string(),
+    ];
+    for (flag, value) in [("--head", head.trim()), ("--mentat-shape", shape.trim())] {
+        if !value.is_empty() {
+            args.extend([flag.into(), value.into()]);
+        }
+    }
+    if peer_port > 0 {
+        args.extend(["--peer-port".into(), peer_port.to_string()]);
+    }
+    args
 }
 
 /// Minimum `tesserax` version that supports native `--mentat` cluster convergence.
@@ -166,26 +199,14 @@ pub fn append_cluster_flags(
     if let Some((mentat, addr)) =
         should_use_mentat_cluster(cluster, mentat_control_addr, tesserax_version)
     {
-        cmd.arg("--mentat").arg(addr);
-        cmd.arg("--group").arg(&mentat.group);
-        cmd.arg("--ranks").arg(mentat.ranks.to_string());
-        if let Some(ref head) = mentat.head {
-            let trimmed = head.trim();
-            if !trimmed.is_empty() {
-                cmd.arg("--head").arg(trimmed);
-            }
-        }
-        if let Some(ref shape) = mentat.shape {
-            let trimmed = shape.trim();
-            if !trimmed.is_empty() {
-                cmd.arg("--mentat-shape").arg(trimmed);
-            }
-        }
-        if let Some(peer_port) = mentat.peer_port
-            && peer_port > 0
-        {
-            cmd.arg("--peer-port").arg(peer_port.to_string());
-        }
+        cmd.args(mentat_cluster_args(
+            addr,
+            &mentat.group,
+            mentat.ranks,
+            mentat.head.as_deref().unwrap_or_default(),
+            mentat.shape.as_deref().unwrap_or_default(),
+            mentat.peer_port.unwrap_or_default(),
+        ));
         return;
     }
 

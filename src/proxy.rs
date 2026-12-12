@@ -4,9 +4,12 @@ use crate::link::ActiveLink;
 use crate::machine::MachineProbe;
 use crate::metrics::{MetricsStore, is_generation_route, now_epoch_ms};
 use crate::paths::{Paths, write_atomic};
-use crate::proto::{DesiredSettings, HealthResponse, LocalStatus, RouterRoute};
-use crate::supervisor::{DecodedApiKey, RunningEndpoint, Supervisor};
+use crate::proto::{
+    DesiredSettings, HealthInstance, HealthResponse, LocalStatus, RouterRoute, RouterSpec,
+};
+use crate::supervisor::{DecodedApiKey, Supervisor};
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use futures_util::stream;
 use http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -22,8 +25,10 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
+use rand::seq::IndexedRandom;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -129,6 +134,7 @@ impl IdleTracker {
         }
         InFlightGuard {
             tracker: Arc::clone(self),
+            upstream: None,
         }
     }
 
@@ -158,6 +164,18 @@ impl IdleTracker {
 
 pub struct InFlightGuard {
     tracker: Arc<IdleTracker>,
+    upstream: Option<Arc<AtomicUsize>>,
+}
+
+impl InFlightGuard {
+    /// Also counts this request against one upstream while the guard lives.
+    fn count_upstream(mut self, counter: Option<Arc<AtomicUsize>>) -> Self {
+        if let Some(c) = &counter {
+            c.fetch_add(1, Ordering::SeqCst);
+        }
+        self.upstream = counter;
+        self
+    }
 }
 
 impl Drop for InFlightGuard {
@@ -166,17 +184,118 @@ impl Drop for InFlightGuard {
             *guard = Instant::now();
         }
         self.tracker.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if let Some(c) = &self.upstream {
+            c.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
+/// One backend replica the proxy may forward to.
 #[derive(Clone)]
-pub struct ProxyContext {
+pub struct Upstream {
+    pub instance_id: String,
+    pub model_name: String,
+    pub workload: String,
+    /// `host:port` the proxy connects to.
+    pub authority: String,
+    pub bearer: String,
+    pub model_card: Option<Value>,
+    /// Requests currently forwarded to this upstream; shared across clones and across calls.
+    pub in_flight: Arc<AtomicUsize>,
+    /// Record requests to this upstream in the `MetricsStore`.
+    pub meter: bool,
+}
+
+/// Everything the proxy reads about the backends it fronts: the daemon's supervisor
+/// ([`SupervisorRouteTable`]) or a cluster gateway's watch of model pods.
+pub trait RouteTable: Send + Sync {
+    fn settings(&self) -> BoxFuture<'_, DesiredSettings>;
+    fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings>;
+    fn decoded_api_keys(&self) -> BoxFuture<'_, Vec<DecodedApiKey>>;
+    /// Running upstreams only.
+    fn endpoints(&self) -> BoxFuture<'_, Vec<Upstream>>;
+    fn router(&self) -> BoxFuture<'_, Option<RouterSpec>>;
+    fn health_instances(&self) -> BoxFuture<'_, Vec<HealthInstance>>;
+    fn set_proxy_error(&self, err: Option<String>) -> BoxFuture<'_, ()>;
+}
+
+/// [`RouteTable`] over the daemon's local child processes.
+pub struct SupervisorRouteTable {
+    supervisor: Arc<Supervisor>,
+    in_flight: Mutex<HashMap<String, Arc<AtomicUsize>>>,
+}
+
+impl SupervisorRouteTable {
+    pub fn new(supervisor: Arc<Supervisor>) -> Self {
+        Self {
+            supervisor,
+            in_flight: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl RouteTable for SupervisorRouteTable {
+    fn settings(&self) -> BoxFuture<'_, DesiredSettings> {
+        Box::pin(self.supervisor.settings())
+    }
+
+    fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings> {
+        self.supervisor.subscribe_settings()
+    }
+
+    fn decoded_api_keys(&self) -> BoxFuture<'_, Vec<DecodedApiKey>> {
+        Box::pin(self.supervisor.decoded_api_keys())
+    }
+
+    fn endpoints(&self) -> BoxFuture<'_, Vec<Upstream>> {
+        Box::pin(async move {
+            let running = self.supervisor.running_endpoints().await;
+            let mut counters = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            counters.retain(|id, _| running.iter().any(|ep| &ep.instance_id == id));
+            running
+                .into_iter()
+                .map(|ep| Upstream {
+                    in_flight: Arc::clone(counters.entry(ep.instance_id.clone()).or_default()),
+                    authority: format!("127.0.0.1:{}", ep.port),
+                    instance_id: ep.instance_id,
+                    model_name: ep.model_name,
+                    workload: ep.workload,
+                    bearer: ep.api_key,
+                    model_card: ep.model_card,
+                    meter: true,
+                })
+                .collect()
+        })
+    }
+
+    fn router(&self) -> BoxFuture<'_, Option<RouterSpec>> {
+        Box::pin(self.supervisor.router())
+    }
+
+    fn health_instances(&self) -> BoxFuture<'_, Vec<HealthInstance>> {
+        Box::pin(self.supervisor.health_instances())
+    }
+
+    fn set_proxy_error(&self, err: Option<String>) -> BoxFuture<'_, ()> {
+        Box::pin(self.supervisor.set_proxy_error(err))
+    }
+}
+
+/// What `/kindling/status` reports; only present when the proxy runs inside the daemon.
+#[derive(Clone)]
+pub struct StatusProvider {
     pub paths: Paths,
     pub probe: MachineProbe,
     pub tesserax_version: String,
     pub supervisor: Arc<Supervisor>,
-    pub metrics: Arc<MetricsStore>,
     pub active_link: ActiveLink,
+}
+
+#[derive(Clone)]
+pub struct ProxyContext {
+    pub route: Arc<dyn RouteTable>,
+    pub status: Option<StatusProvider>,
+    pub metrics: Arc<MetricsStore>,
     pub idle: Arc<IdleTracker>,
     pub donate: Option<Arc<DonateManager>>,
     pub client: Client<HttpConnector, ProxyBody>,
@@ -184,6 +303,7 @@ pub struct ProxyContext {
 }
 
 impl ProxyContext {
+    /// Daemon proxy: routes to the supervisor's children and serves `/kindling/status`.
     pub fn new(
         paths: Paths,
         probe: MachineProbe,
@@ -191,6 +311,24 @@ impl ProxyContext {
         supervisor: Arc<Supervisor>,
         metrics: Arc<MetricsStore>,
         active_link: ActiveLink,
+        idle: Arc<IdleTracker>,
+    ) -> Self {
+        let route = Arc::new(SupervisorRouteTable::new(Arc::clone(&supervisor)));
+        let status = StatusProvider {
+            paths,
+            probe,
+            tesserax_version,
+            supervisor,
+            active_link,
+        };
+        Self::with_route_table(route, Some(status), metrics, idle)
+    }
+
+    /// Proxy over any [`RouteTable`]; without a `status` provider `/kindling/status` is 404.
+    pub fn with_route_table(
+        route: Arc<dyn RouteTable>,
+        status: Option<StatusProvider>,
+        metrics: Arc<MetricsStore>,
         idle: Arc<IdleTracker>,
     ) -> Self {
         let mut connector = HttpConnector::new();
@@ -203,12 +341,9 @@ impl ProxyContext {
         let remote_client = Client::builder(TokioExecutor::new()).build(remote_connector);
 
         Self {
-            paths,
-            probe,
-            tesserax_version,
-            supervisor,
+            route,
+            status,
             metrics,
-            active_link,
             idle,
             donate: None,
             client,
@@ -223,7 +358,7 @@ impl ProxyContext {
 }
 
 pub async fn run_proxy(ctx: ProxyContext, mut shutdown: watch::Receiver<bool>) {
-    let mut settings_rx = ctx.supervisor.subscribe_settings();
+    let mut settings_rx = ctx.route.subscribe_settings();
     let mut active: Option<(TcpListener, String, u16)> = None;
 
     loop {
@@ -253,7 +388,7 @@ pub async fn run_proxy(ctx: ProxyContext, mut shutdown: watch::Receiver<bool>) {
                         active = Some((listener, desired.bind.clone(), desired.port));
                     }
                     Err(_) => {
-                        ctx.supervisor
+                        ctx.route
                             .set_proxy_error(Some("port_in_use".to_string()))
                             .await;
                         if let Some((_, old_bind, old_port)) = old
@@ -274,7 +409,7 @@ pub async fn run_proxy(ctx: ProxyContext, mut shutdown: watch::Receiver<bool>) {
                         active = Some((listener, desired.bind.clone(), desired.port));
                     }
                     Err(_) => {
-                        ctx.supervisor
+                        ctx.route
                             .set_proxy_error(Some("port_in_use".to_string()))
                             .await;
                     }
@@ -341,10 +476,12 @@ pub async fn run_proxy(ctx: ProxyContext, mut shutdown: watch::Receiver<bool>) {
 }
 
 async fn record_bound_listener(ctx: &ProxyContext, listener: &TcpListener) {
-    ctx.supervisor.set_proxy_error(None).await;
-    if let Ok(local) = listener.local_addr() {
+    ctx.route.set_proxy_error(None).await;
+    if let Some(status) = &ctx.status
+        && let Ok(local) = listener.local_addr()
+    {
         let _ = write_atomic(
-            &ctx.paths.port_file(),
+            &status.paths.port_file(),
             format!("{}\n", local.port()).as_bytes(),
             false,
         );
@@ -388,7 +525,10 @@ pub fn match_workload_route(method: &Method, path: &str) -> Option<(&'static str
 struct Target {
     authority: String,
     bearer: String,
+    /// `None` for a remote LAN router.
     instance_id: Option<String>,
+    in_flight: Option<Arc<AtomicUsize>>,
+    meter: bool,
 }
 
 pub async fn handle_request(
@@ -402,17 +542,21 @@ pub async fn handle_request(
     // 1. Local control endpoint (loopback peers only in both loopback and LAN modes;
     //    non-loopback peers receive 404 Not Found). Never gets CORS headers.
     if path == "/kindling/status" {
-        if !peer_addr.ip().is_loopback() || method != Method::GET {
+        let Some(provider) = ctx
+            .status
+            .as_ref()
+            .filter(|_| peer_addr.ip().is_loopback() && method == Method::GET)
+        else {
             return empty_response(StatusCode::NOT_FOUND);
-        }
-        let linked = ctx.paths.token_file().exists();
+        };
+        let linked = provider.paths.token_file().exists();
         let machine_id = if linked {
-            crate::paths::read_trimmed_secret(&ctx.paths.machine_id_file())
+            crate::paths::read_trimmed_secret(&provider.paths.machine_id_file())
         } else {
             None
         };
-        let link = ctx.active_link.read().await.clone();
-        let hardware_status = if ctx.probe.supported {
+        let link = provider.active_link.read().await.clone();
+        let hardware_status = if provider.probe.supported {
             None
         } else {
             Some("unsupported_hardware".to_string())
@@ -421,17 +565,17 @@ pub async fn handle_request(
             linked,
             machine_id,
             link,
-            machine: ctx.probe.inventory.clone(),
+            machine: provider.probe.inventory.clone(),
             hardware_status,
-            instances: ctx.supervisor.statuses().await,
-            settings: ctx.supervisor.settings().await,
+            instances: provider.supervisor.statuses().await,
+            settings: ctx.route.settings().await,
             daemon_version: DAEMON_VERSION.to_string(),
-            tesserax_version: ctx.tesserax_version.clone(),
+            tesserax_version: provider.tesserax_version.clone(),
         };
         return json_response(StatusCode::OK, &status);
     }
 
-    let settings = ctx.supervisor.settings().await;
+    let settings = ctx.route.settings().await;
     let cors_origin = if settings.playground {
         let expected = portal_origin();
         req.headers()
@@ -469,13 +613,13 @@ async fn handle_non_status_request(
     if path == "/health" && method == Method::GET {
         let resp = HealthResponse {
             status: "ok".to_string(),
-            instances: ctx.supervisor.health_instances().await,
+            instances: ctx.route.health_instances().await,
         };
         return json_response(StatusCode::OK, &resp);
     }
 
     // 3. API key enforcement (LAN mode) and attribution (both LAN and loopback modes).
-    let keys = ctx.supervisor.decoded_api_keys().await;
+    let keys = ctx.route.decoded_api_keys().await;
     let key_id = authenticate_key(req.headers(), &keys);
     if !is_loopback_bind(&settings.bind) && key_id.is_none() {
         return empty_response(StatusCode::UNAUTHORIZED);
@@ -485,9 +629,17 @@ async fn handle_non_status_request(
 
     // 4. Model discovery built from running instances (plus remote routes for non-forwarded requests).
     if path == "/v1/models" && method == Method::GET {
-        let endpoints = ctx.supervisor.running_endpoints().await;
-        let mut data: Vec<Value> = endpoints.into_iter().map(endpoint_card).collect();
-        if !is_forwarded && let Some(router) = ctx.supervisor.router().await {
+        // Replicas of one model are listed once.
+        let mut seen = std::collections::HashSet::new();
+        let mut data: Vec<Value> = ctx
+            .route
+            .endpoints()
+            .await
+            .into_iter()
+            .filter(|ep| seen.insert(ep.model_name.clone()))
+            .map(endpoint_card)
+            .collect();
+        if !is_forwarded && let Some(router) = ctx.route.router().await {
             for route in router.routes {
                 data.push(json!({
                     "id": route.model,
@@ -505,7 +657,7 @@ async fn handle_non_status_request(
         && method == Method::GET
     {
         let decoded = percent_decode(raw_id);
-        let endpoints = ctx.supervisor.running_endpoints().await;
+        let endpoints = ctx.route.endpoints().await;
         if let Some(ep) = endpoints.into_iter().find(|e| e.model_name == decoded) {
             return json_response(StatusCode::OK, &endpoint_card(ep));
         }
@@ -528,9 +680,9 @@ async fn handle_non_status_request(
         return json_response(StatusCode::NOT_FOUND, &json!({"error": "not found"}));
     };
 
-    let local_candidates: Vec<RunningEndpoint> = ctx
-        .supervisor
-        .running_endpoints()
+    let local_candidates: Vec<Upstream> = ctx
+        .route
+        .endpoints()
         .await
         .into_iter()
         .filter(|ep| ep.workload == workload)
@@ -538,7 +690,7 @@ async fn handle_non_status_request(
 
     let (router_key, remote_routes): (Option<String>, Vec<RouterRoute>) = if is_forwarded {
         (None, Vec::new())
-    } else if let Some(router) = ctx.supervisor.router().await {
+    } else if let Some(router) = ctx.route.router().await {
         let matched: Vec<RouterRoute> = router
             .routes
             .into_iter()
@@ -580,12 +732,26 @@ async fn handle_non_status_request(
     forward_to_upstream(ctx, target, route_pattern, key_id, parts, forward_body).await
 }
 
-fn local_target(ep: &RunningEndpoint) -> Target {
+fn local_target(ep: &Upstream) -> Target {
     Target {
-        authority: format!("127.0.0.1:{}", ep.port),
-        bearer: ep.api_key.clone(),
+        authority: ep.authority.clone(),
+        bearer: ep.bearer.clone(),
         instance_id: Some(ep.instance_id.clone()),
+        in_flight: Some(Arc::clone(&ep.in_flight)),
+        meter: ep.meter,
     }
+}
+
+/// Among upstreams serving `model`, the one with the fewest in-flight requests; random among ties.
+fn pick_upstream<'a>(candidates: &'a [Upstream], model: &str) -> Option<&'a Upstream> {
+    let serving = || candidates.iter().filter(|u| u.model_name == model);
+    let least = serving()
+        .map(|u| u.in_flight.load(Ordering::SeqCst))
+        .min()?;
+    let tied: Vec<&Upstream> = serving()
+        .filter(|u| u.in_flight.load(Ordering::SeqCst) == least)
+        .collect();
+    tied.choose(&mut rand::rng()).copied()
 }
 
 async fn handle_realtime_request(
@@ -614,9 +780,9 @@ async fn handle_realtime_request(
     }
 
     // 2. Select realtime-capable local endpoint.
-    let candidates: Vec<RunningEndpoint> = ctx
-        .supervisor
-        .running_endpoints()
+    let candidates: Vec<Upstream> = ctx
+        .route
+        .endpoints()
         .await
         .into_iter()
         .filter(|ep| {
@@ -641,7 +807,7 @@ async fn handle_realtime_request(
         let Some(model) = req.uri().query().and_then(extract_query_model) else {
             return model_not_found_response(&candidates, &[]);
         };
-        match candidates.iter().find(|ep| ep.model_name == model) {
+        match pick_upstream(&candidates, &model) {
             Some(ep) => ep.clone(),
             None => return model_not_found_response(&candidates, &[]),
         }
@@ -653,7 +819,7 @@ async fn handle_realtime_request(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/v1/realtime");
-    let upstream_uri_str = format!("http://127.0.0.1:{}{}", chosen.port, path_and_query);
+    let upstream_uri_str = format!("http://{}{}", chosen.authority, path_and_query);
     let Ok(upstream_uri) = upstream_uri_str.parse::<Uri>() else {
         return json_response(
             StatusCode::BAD_GATEWAY,
@@ -680,10 +846,10 @@ async fn handle_realtime_request(
         {
             headers.insert(SEC_WEBSOCKET_PROTOCOL, hv);
         }
-        if let Ok(host_val) = HeaderValue::from_str(&format!("127.0.0.1:{}", chosen.port)) {
+        if let Ok(host_val) = HeaderValue::from_str(&chosen.authority) {
             headers.insert(HOST, host_val);
         }
-        if let Ok(auth_val) = HeaderValue::from_str(&format!("Bearer {}", chosen.api_key)) {
+        if let Ok(auth_val) = HeaderValue::from_str(&format!("Bearer {}", chosen.bearer)) {
             headers.insert(AUTHORIZATION, auth_val);
         }
     }
@@ -701,24 +867,29 @@ async fn handle_realtime_request(
     if let Some(ref donate) = ctx.donate {
         donate.mark_busy();
     }
-    let in_flight_guard = ctx.idle.begin();
+    let in_flight_guard = ctx
+        .idle
+        .begin()
+        .count_upstream(Some(Arc::clone(&chosen.in_flight)));
 
-    let stream = match TcpStream::connect(("127.0.0.1", chosen.port)).await {
+    let stream = match TcpStream::connect(chosen.authority.as_str()).await {
         Ok(s) => s,
         Err(_) => {
             drop(in_flight_guard);
             let elapsed = start_instant.elapsed().as_millis() as u64;
-            ctx.metrics
-                .end_request(
-                    &chosen.instance_id,
-                    "/v1/realtime",
-                    502,
-                    elapsed,
-                    None,
-                    key_id.as_deref(),
-                    now_epoch_ms(),
-                )
-                .await;
+            if chosen.meter {
+                ctx.metrics
+                    .end_request(
+                        &chosen.instance_id,
+                        "/v1/realtime",
+                        502,
+                        elapsed,
+                        None,
+                        key_id.as_deref(),
+                        now_epoch_ms(),
+                    )
+                    .await;
+            }
             return json_response(
                 StatusCode::BAD_GATEWAY,
                 &json!({"error": "upstream unavailable"}),
@@ -732,17 +903,19 @@ async fn handle_realtime_request(
         Err(_) => {
             drop(in_flight_guard);
             let elapsed = start_instant.elapsed().as_millis() as u64;
-            ctx.metrics
-                .end_request(
-                    &chosen.instance_id,
-                    "/v1/realtime",
-                    502,
-                    elapsed,
-                    None,
-                    key_id.as_deref(),
-                    now_epoch_ms(),
-                )
-                .await;
+            if chosen.meter {
+                ctx.metrics
+                    .end_request(
+                        &chosen.instance_id,
+                        "/v1/realtime",
+                        502,
+                        elapsed,
+                        None,
+                        key_id.as_deref(),
+                        now_epoch_ms(),
+                    )
+                    .await;
+            }
             return json_response(
                 StatusCode::BAD_GATEWAY,
                 &json!({"error": "upstream handshake failed"}),
@@ -759,17 +932,19 @@ async fn handle_realtime_request(
         Err(_) => {
             drop(in_flight_guard);
             let elapsed = start_instant.elapsed().as_millis() as u64;
-            ctx.metrics
-                .end_request(
-                    &chosen.instance_id,
-                    "/v1/realtime",
-                    502,
-                    elapsed,
-                    None,
-                    key_id.as_deref(),
-                    now_epoch_ms(),
-                )
-                .await;
+            if chosen.meter {
+                ctx.metrics
+                    .end_request(
+                        &chosen.instance_id,
+                        "/v1/realtime",
+                        502,
+                        elapsed,
+                        None,
+                        key_id.as_deref(),
+                        now_epoch_ms(),
+                    )
+                    .await;
+            }
             return json_response(
                 StatusCode::BAD_GATEWAY,
                 &json!({"error": "upstream unavailable"}),
@@ -784,6 +959,7 @@ async fn handle_realtime_request(
         let tracked = MetricsTrackingBody {
             inner: resp_body,
             metrics: Arc::clone(&ctx.metrics),
+            meter: chosen.meter,
             instance_id: chosen.instance_id,
             route: "/v1/realtime",
             key_id,
@@ -832,6 +1008,7 @@ async fn handle_realtime_request(
     let upstream_upgrade = hyper::upgrade::on(&mut upstream_resp);
     let metrics = Arc::clone(&ctx.metrics);
     let instance_id = chosen.instance_id;
+    let meter = chosen.meter;
     tokio::spawn(async move {
         let _guard = in_flight_guard;
         if let (Ok(client_upgraded), Ok(upstream_upgraded)) =
@@ -842,17 +1019,19 @@ async fn handle_realtime_request(
             let _ = tokio::io::copy_bidirectional(&mut client_io, &mut upstream_io).await;
         }
         let duration_ms = start_instant.elapsed().as_millis() as u64;
-        metrics
-            .end_request(
-                &instance_id,
-                "/v1/realtime",
-                101,
-                duration_ms,
-                None,
-                key_id.as_deref(),
-                now_epoch_ms(),
-            )
-            .await;
+        if meter {
+            metrics
+                .end_request(
+                    &instance_id,
+                    "/v1/realtime",
+                    101,
+                    duration_ms,
+                    None,
+                    key_id.as_deref(),
+                    now_epoch_ms(),
+                )
+                .await;
+        }
     });
 
     out.body(full_body(Bytes::new())).unwrap_or_else(|_| {
@@ -885,7 +1064,7 @@ fn rewrite_ws_protocols(headers: &HeaderMap) -> Option<String> {
 async fn select_target(
     parts: &http::request::Parts,
     incoming_body: ProxyBody,
-    local_candidates: &[RunningEndpoint],
+    local_candidates: &[Upstream],
     remote_routes: &[RouterRoute],
     router_key: Option<&str>,
 ) -> Result<(Target, ProxyBody), Response<ProxyBody>> {
@@ -924,7 +1103,7 @@ async fn select_target(
 
     // 2. Resolve against local candidates first, then remote LAN routes.
     if let Some(model) = maybe_model {
-        if let Some(ep) = local_candidates.iter().find(|ep| ep.model_name == model) {
+        if let Some(ep) = pick_upstream(local_candidates, &model) {
             return Ok((local_target(ep), replay_body));
         }
         if let Some(key) = router_key
@@ -935,6 +1114,8 @@ async fn select_target(
                     authority: route.addr.clone(),
                     bearer: key.to_string(),
                     instance_id: None,
+                    in_flight: None,
+                    meter: false,
                 },
                 replay_body,
             ));
@@ -942,9 +1123,14 @@ async fn select_target(
         return Err(model_not_found_response(local_candidates, remote_routes));
     }
 
-    // No model specified in request.
-    if local_candidates.len() == 1 {
-        return Ok((local_target(&local_candidates[0]), replay_body));
+    // No model specified in request: unambiguous when every local candidate serves one model.
+    if let Some(first) = local_candidates.first()
+        && let Some(ep) = pick_upstream(local_candidates, &first.model_name)
+        && local_candidates
+            .iter()
+            .all(|c| c.model_name == first.model_name)
+    {
+        return Ok((local_target(ep), replay_body));
     }
     if local_candidates.is_empty()
         && remote_routes.len() == 1
@@ -955,6 +1141,8 @@ async fn select_target(
                 authority: remote_routes[0].addr.clone(),
                 bearer: key.to_string(),
                 instance_id: None,
+                in_flight: None,
+                meter: false,
             },
             replay_body,
         ));
@@ -989,7 +1177,7 @@ async fn extract_multipart_model(content_type: &str, bytes: Bytes) -> Option<Str
 }
 
 fn model_not_found_response(
-    local_candidates: &[RunningEndpoint],
+    local_candidates: &[Upstream],
     remote_routes: &[RouterRoute],
 ) -> Response<ProxyBody> {
     let mut models: Vec<&str> = local_candidates
@@ -1092,29 +1280,32 @@ async fn forward_to_upstream(
     }
 
     let instance_id = target.instance_id.unwrap();
+    let meter = target.meter;
     let start_instant = Instant::now();
     let req_start_epoch_ms = now_epoch_ms();
     if let Some(ref donate) = ctx.donate {
         donate.mark_busy();
     }
-    let in_flight_guard = ctx.idle.begin();
+    let in_flight_guard = ctx.idle.begin().count_upstream(target.in_flight);
 
     let upstream_resp = match ctx.client.request(upstream_req).await {
         Ok(resp) => resp,
         Err(_) => {
             drop(in_flight_guard);
             let elapsed = start_instant.elapsed().as_millis() as u64;
-            ctx.metrics
-                .end_request(
-                    &instance_id,
-                    route_pattern,
-                    502,
-                    elapsed,
-                    None,
-                    key_id.as_deref(),
-                    now_epoch_ms(),
-                )
-                .await;
+            if meter {
+                ctx.metrics
+                    .end_request(
+                        &instance_id,
+                        route_pattern,
+                        502,
+                        elapsed,
+                        None,
+                        key_id.as_deref(),
+                        now_epoch_ms(),
+                    )
+                    .await;
+            }
             return json_response(
                 StatusCode::BAD_GATEWAY,
                 &json!({"error": "upstream unavailable"}),
@@ -1128,7 +1319,7 @@ async fn forward_to_upstream(
     let is_streaming = is_sse_content_type(&resp_parts.headers);
     let is_gen_2xx = is_generation_route(route_pattern) && (200..=299).contains(&status_u16);
 
-    if is_gen_2xx && !is_streaming {
+    if meter && is_gen_2xx && !is_streaming {
         let headers_epoch_ms =
             req_start_epoch_ms.saturating_add(start_instant.elapsed().as_millis() as u64);
         ctx.metrics
@@ -1138,6 +1329,7 @@ async fn forward_to_upstream(
     let tracked = MetricsTrackingBody {
         inner: resp_body,
         metrics: Arc::clone(&ctx.metrics),
+        meter,
         instance_id,
         route: route_pattern,
         key_id,
@@ -1241,6 +1433,7 @@ fn sse_data_has_token(route: &str, payload: &str) -> bool {
 struct MetricsTrackingBody {
     inner: Incoming,
     metrics: Arc<MetricsStore>,
+    meter: bool,
     instance_id: String,
     route: &'static str,
     key_id: Option<String>,
@@ -1288,6 +1481,9 @@ impl MetricsTrackingBody {
         }
         self.finished = true;
         self._in_flight = None;
+        if !self.meter {
+            return;
+        }
         let total_ms = self.started_at.elapsed().as_millis() as u64;
         let now_ms = self.req_start_epoch_ms.saturating_add(total_ms);
         if self.busy_started {
@@ -1336,7 +1532,7 @@ impl Body for MetricsTrackingBody {
                         let first_ms = this.started_at.elapsed().as_millis() as u64;
                         this.first_byte_ms = Some(first_ms);
                         this.sse_pending = Vec::new();
-                        if this.track_streaming_metrics {
+                        if this.meter && this.track_streaming_metrics {
                             let frame_epoch_ms = this.req_start_epoch_ms.saturating_add(first_ms);
                             this.metrics
                                 .begin_busy_sync(&this.instance_id, frame_epoch_ms);
@@ -1372,7 +1568,7 @@ impl Drop for MetricsTrackingBody {
     }
 }
 
-fn endpoint_card(ep: RunningEndpoint) -> Value {
+fn endpoint_card(ep: Upstream) -> Value {
     if let Some(mut card) = ep.model_card {
         if let Some(obj) = card.as_object_mut() {
             obj.insert("id".to_string(), Value::String(ep.model_name));
@@ -1590,10 +1786,42 @@ mod tests {
             authority: format!("127.0.0.1:{port}"),
             bearer: "internal-secret".to_string(),
             instance_id: Some(instance_id.to_string()),
+            in_flight: None,
+            meter: true,
         };
         let resp = forward_to_upstream(ctx.clone(), target, route_pattern, None, parts, body).await;
         let (status, _) = drain_response(resp).await;
         status
+    }
+
+    fn upstream(id: &str, in_flight: usize) -> Upstream {
+        Upstream {
+            instance_id: id.to_string(),
+            model_name: "m".to_string(),
+            workload: "llm".to_string(),
+            authority: format!("{id}:8080"),
+            bearer: String::new(),
+            model_card: None,
+            in_flight: Arc::new(AtomicUsize::new(in_flight)),
+            meter: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn select_target_prefers_least_in_flight_replica() {
+        let candidates = [upstream("busy", 3), upstream("idle", 1)];
+        for _ in 0..20 {
+            let req = Request::builder()
+                .method(Method::POST)
+                .body(full_body(Bytes::from_static(br#"{"model":"m"}"#)))
+                .unwrap();
+            let (parts, body) = req.into_parts();
+            let (target, _) = select_target(&parts, body, &candidates, &[], None)
+                .await
+                .ok()
+                .unwrap();
+            assert_eq!(target.instance_id.as_deref(), Some("idle"));
+        }
     }
 
     #[test]

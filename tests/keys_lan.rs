@@ -253,7 +253,10 @@ async fn kindling_status_loopback_200_and_non_loopback_404_in_both_modes() {
     let lan_v6 = SocketAddr::new(IpAddr::V6("2001:db8::1".parse().unwrap()), 41003);
 
     for bind in ["127.0.0.1", "0.0.0.0"] {
-        ctx.supervisor
+        ctx.status
+            .as_ref()
+            .unwrap()
+            .supervisor
             .apply_desired(DesiredState {
                 settings: DesiredSettings {
                     bind: bind.to_string(),
@@ -311,7 +314,10 @@ async fn lan_mode_enforces_keys_empty_401_and_allows_health_without_cors() {
     let secret = "kd_lan_valid_secret_0000000000000001";
     let key_entry = make_key(secret);
 
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "0.0.0.0".to_string(),
@@ -328,7 +334,7 @@ async fn lan_mode_enforces_keys_empty_401_and_allows_health_without_cors() {
         .await;
 
     // Ensure subscribe_settings() sees settings applied before any receiver existed.
-    let sub = ctx.supervisor.subscribe_settings();
+    let sub = ctx.status.as_ref().unwrap().supervisor.subscribe_settings();
     assert_eq!(sub.borrow().bind, "0.0.0.0");
     assert_eq!(sub.borrow().port, 8080);
 
@@ -409,7 +415,10 @@ async fn lan_mode_enforces_keys_empty_401_and_allows_health_without_cors() {
     assert_eq!(ok_xapi.status(), StatusCode::OK);
 
     // 6. Revoke key -> 401 empty body.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "0.0.0.0".to_string(),
@@ -446,7 +455,10 @@ async fn lan_mode_enforces_keys_empty_401_and_allows_health_without_cors() {
     );
 
     // 7. Loopback mode allows unauthenticated and invalid-key requests.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "127.0.0.1".to_string(),
@@ -500,7 +512,10 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     let inst = sample_instance("aaaa77770001", "rebind-model");
 
     // Start in LAN mode (`0.0.0.0:<port1>`) with both keys and one LLM instance.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "0.0.0.0".to_string(),
@@ -541,7 +556,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     }
 
     assert_eq!(
-        fs::read_to_string(ctx.paths.port_file())
+        fs::read_to_string(ctx.status.as_ref().unwrap().paths.port_file())
             .unwrap()
             .trim()
             .parse::<u16>()
@@ -612,7 +627,10 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     let _ = r2.bytes().await.unwrap();
 
     // 3. Revoke k2 in desired.keys -> k2 rejected with 401, k1 still works.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "0.0.0.0".to_string(),
@@ -640,7 +658,10 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
 
     // 4. Live rebind to loopback (`127.0.0.1:<port2>`): instance PID stays identical,
     //    `<state>/port` updates, unauthenticated requests succeed, and valid key still attributes `by_key`.
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "127.0.0.1".to_string(),
@@ -658,7 +679,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
 
     let rebind_deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Ok(raw) = fs::read_to_string(ctx.paths.port_file())
+        if let Ok(raw) = fs::read_to_string(ctx.status.as_ref().unwrap().paths.port_file())
             && raw.trim().parse::<u16>().ok() == Some(port2)
         {
             break;
@@ -706,7 +727,10 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     let _blocker = TcpListener::bind(format!("127.0.0.1:{port_blocked}"))
         .await
         .unwrap();
-    ctx.supervisor
+    ctx.status
+        .as_ref()
+        .unwrap()
+        .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
                 bind: "127.0.0.1".to_string(),
@@ -723,7 +747,16 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
         .await;
 
     let err_deadline = Instant::now() + Duration::from_secs(5);
-    while ctx.supervisor.proxy_error().await.as_deref() != Some("port_in_use") {
+    while ctx
+        .status
+        .as_ref()
+        .unwrap()
+        .supervisor
+        .proxy_error()
+        .await
+        .as_deref()
+        != Some("port_in_use")
+    {
         assert!(Instant::now() < err_deadline, "expected port_in_use error");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -744,6 +777,6 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
 
     let _ = shutdown_tx.send(true);
     let _ = proxy_task.await;
-    ctx.supervisor.stop_all().await;
+    ctx.status.as_ref().unwrap().supervisor.stop_all().await;
     let _ = fs::remove_dir_all(&state_dir);
 }

@@ -1461,7 +1461,11 @@ impl Supervisor {
                         })
                         .await;
                         self.metrics
-                            .register_scrape_target(id.clone(), port, internal_key.clone())
+                            .register_scrape_target(
+                                id.clone(),
+                                format!("http://127.0.0.1:{port}"),
+                                internal_key.clone(),
+                            )
                             .await;
                         break;
                     }
@@ -1787,7 +1791,11 @@ impl Supervisor {
                         })
                         .await;
                         self.metrics
-                            .register_scrape_target(id.clone(), port, key.clone())
+                            .register_scrape_target(
+                                id.clone(),
+                                format!("http://127.0.0.1:{port}"),
+                                key.clone(),
+                            )
                             .await;
                         registered_metrics = true;
                         break;

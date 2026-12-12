@@ -43,7 +43,7 @@ pub fn now_epoch_ms() -> u64 {
 
 #[derive(Debug, Clone)]
 struct ScrapeTarget {
-    port: u16,
+    base_url: String,
     api_key: String,
     last_prompt_tokens: Option<u64>,
     last_generation_tokens: Option<u64>,
@@ -333,8 +333,8 @@ impl MetricsStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    async fn scrape_target(&self, port: u16, api_key: &str) -> Option<(u64, u64)> {
-        let url = format!("http://127.0.0.1:{port}/metrics");
+    async fn scrape_target(&self, base_url: &str, api_key: &str) -> Option<(u64, u64)> {
+        let url = format!("{base_url}/metrics");
         let resp = self.http.get(&url).bearer_auth(api_key).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
@@ -343,12 +343,17 @@ impl MetricsStore {
         Some(parse_prometheus_tokens(&text))
     }
 
-    pub async fn register_scrape_target(&self, instance_id: String, port: u16, api_key: String) {
+    pub async fn register_scrape_target(
+        &self,
+        instance_id: String,
+        base_url: String,
+        api_key: String,
+    ) {
         let mut inner = self.lock_inner();
         inner.targets.insert(
             instance_id,
             ScrapeTarget {
-                port,
+                base_url,
                 api_key,
                 last_prompt_tokens: None,
                 last_generation_tokens: None,
@@ -369,10 +374,10 @@ impl MetricsStore {
             inner
                 .targets
                 .get(instance_id)
-                .map(|t| (t.port, t.api_key.clone()))
+                .map(|t| (t.base_url.clone(), t.api_key.clone()))
         };
-        let scraped = if let Some((port, api_key)) = target {
-            self.scrape_target(port, &api_key).await
+        let scraped = if let Some((base_url, api_key)) = target {
+            self.scrape_target(&base_url, &api_key).await
         } else {
             None
         };
@@ -492,18 +497,18 @@ impl MetricsStore {
 
     pub async fn flush_and_scrape(&self, now_ms: u64) {
         let current_start = bucket_start_for(now_ms / 1000);
-        let targets: Vec<(String, u16, String)> = {
+        let targets: Vec<(String, String, String)> = {
             let inner = self.lock_inner();
             inner
                 .targets
                 .iter()
-                .map(|(id, t)| (id.clone(), t.port, t.api_key.clone()))
+                .map(|(id, t)| (id.clone(), t.base_url.clone(), t.api_key.clone()))
                 .collect()
         };
 
         let mut scraped: Vec<(String, u64, u64)> = Vec::new();
-        for (id, port, api_key) in targets {
-            if let Some((prompt, generation)) = self.scrape_target(port, &api_key).await {
+        for (id, base_url, api_key) in targets {
+            if let Some((prompt, generation)) = self.scrape_target(&base_url, &api_key).await {
                 scraped.push((id, prompt, generation));
             }
         }
@@ -797,7 +802,11 @@ mod tests {
 
         let store = MetricsStore::new();
         store
-            .register_scrape_target("inst1".to_string(), port, "secret".to_string())
+            .register_scrape_target(
+                "inst1".to_string(),
+                format!("http://127.0.0.1:{port}"),
+                "secret".to_string(),
+            )
             .await;
 
         let b0 = bucket_start_for(1_700_001_000);
@@ -858,7 +867,11 @@ mod tests {
 
         let store = MetricsStore::new();
         store
-            .register_scrape_target("inst1".to_string(), port, "secret".to_string())
+            .register_scrape_target(
+                "inst1".to_string(),
+                format!("http://127.0.0.1:{port}"),
+                "secret".to_string(),
+            )
             .await;
 
         let b0 = bucket_start_for(1_700_001_000);

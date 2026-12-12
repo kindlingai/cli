@@ -9,8 +9,8 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use kindling::components::ComponentError;
 use kindling::donate::{
-    ComponentResolver, DonateClock, DonateIdle, DonateManager, DonateSupervisorSnapshot,
-    DonateSupervisorView, DonateTimings,
+    ComponentResolver, DonateClock, DonateGate, DonateIdle, DonateManager,
+    DonateSupervisorSnapshot, DonateSupervisorView, DonateTimings, GateSpec,
 };
 use kindling::gpu::GpuProbe;
 use kindling::guard::{
@@ -1354,5 +1354,51 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
     assert_eq!(loader.state().await, LoaderState::Off);
 
     supervisor.stop_all().await;
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn standalone_gate_allows_rests_and_pauses_without_a_child() {
+    let (root, paths) = temp_paths("gate-only");
+    let clock = FakeClock::new(36_000, 600, 10);
+    let idle = FakeIdle::new(true);
+    let gpu = FakeGpuProbe::new(Some(3));
+    let gate = DonateGate::new(
+        paths.donate_dir(),
+        make_probe("cuda", 64),
+        FakeSupervisorView::new(64) as Arc<dyn DonateSupervisorView>,
+        idle as Arc<dyn DonateIdle>,
+        Arc::clone(&gpu) as Arc<dyn GpuProbe>,
+        FakeMemoryReader::new(64 * GIB) as Arc<dyn MemoryReader>,
+        Arc::clone(&clock) as Arc<dyn DonateClock>,
+        fast_timings(),
+    );
+    let (_tx, mut shutdown) = watch::channel(false);
+
+    assert_eq!(gate.tick(&mut shutdown).await, DonateState::Off);
+    gate.set_spec(Some(GateSpec {
+        pct: 50,
+        hours: None,
+    }))
+    .await;
+    assert_eq!(gate.tick(&mut shutdown).await, DonateState::Encoding);
+    assert!(!gate.busy_file().exists());
+
+    // 50% duty cycle: 1800 active seconds in the hour, then rest with the busy file written.
+    for secs in [500, 500, 500, 300] {
+        clock.advance(secs);
+        gate.tick(&mut shutdown).await;
+    }
+    assert_eq!(gate.state().await, DonateState::Resting);
+    assert!(gate.busy_file().exists());
+    assert_eq!(gate.active_s_total().await, 1800);
+
+    // Next hour: encoding again, then another GPU workload pauses it at the next listen.
+    clock.advance(1850);
+    assert_eq!(gate.tick(&mut shutdown).await, DonateState::Encoding);
+    gpu.set(Some(40));
+    clock.advance(600);
+    assert_eq!(gate.tick(&mut shutdown).await, DonateState::Paused);
+    assert!(gate.busy_file().exists());
     let _ = fs::remove_dir_all(&root);
 }
