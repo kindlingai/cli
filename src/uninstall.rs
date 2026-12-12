@@ -16,6 +16,7 @@ pub const SYSTEM_BIN_LINK: &str = "/usr/local/bin/kindling";
 pub enum Platform {
     Linux,
     MacOs,
+    Windows,
 }
 
 impl Platform {
@@ -24,7 +25,11 @@ impl Platform {
         {
             Self::MacOs
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            Self::Windows
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Self::Linux
         }
@@ -44,14 +49,20 @@ pub struct HostEnv {
 
 impl HostEnv {
     pub fn current() -> Self {
-        let uid = nix::unistd::getuid().as_raw();
-        let euid = nix::unistd::geteuid().as_raw();
-        let effective_user = nix::unistd::User::from_uid(nix::unistd::geteuid())
-            .ok()
-            .flatten()
-            .map(|u| u.name);
+        #[cfg(unix)]
+        let (uid, euid, effective_user) = (
+            nix::unistd::getuid().as_raw(),
+            nix::unistd::geteuid().as_raw(),
+            nix::unistd::User::from_uid(nix::unistd::geteuid())
+                .ok()
+                .flatten()
+                .map(|u| u.name),
+        );
+        // Windows has no uid; euid must not be 0 so `resolve_mode` never reads it as root.
+        #[cfg(windows)]
+        let (uid, euid, effective_user) = (1, 1, None);
 
-        let home = std::env::var_os("HOME")
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
@@ -156,6 +167,7 @@ pub fn resolve_mode(env: &HostEnv, force_system: bool, force_user: bool) -> Inst
         return InstallMode::System;
     }
     match env.platform {
+        Platform::Windows => crate::paths::detect_install_mode(),
         Platform::Linux => {
             if env.effective_user.as_deref() == Some("kindling") {
                 return InstallMode::System;
@@ -233,6 +245,49 @@ pub fn build_plan(
     purge: bool,
 ) -> Result<UninstallPlan> {
     match (env.platform, mode) {
+        (Platform::Windows, _) => {
+            let (task, scope) = match mode {
+                InstallMode::System => ("KindlingSystem", "Machine"),
+                InstallMode::User => ("Kindling", "User"),
+            };
+            let state_dir = match state_dir_override {
+                Some(dir) => dir,
+                None => crate::paths::default_state_dir(mode)?,
+            };
+            // PowerShell closes a '...' string at ASCII and curly single quotes alike.
+            let current = format!("{}\\current", state_dir.display())
+                .chars()
+                .flat_map(|c| {
+                    let n = if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) {
+                        2
+                    } else {
+                        1
+                    };
+                    std::iter::repeat_n(c, n)
+                })
+                .collect::<String>();
+            let script = format!(
+                "$s='{scope}'; $d='{current}'; [Environment]::SetEnvironmentVariable('Path', (([Environment]::GetEnvironmentVariable('Path',$s) -split ';') -ne $d) -join ';', $s)"
+            );
+            Ok(UninstallPlan {
+                mode,
+                platform: env.platform,
+                pre_remove_commands: vec![
+                    CommandSpec::new("schtasks", &["/End", "/TN", task], true),
+                    CommandSpec::new("schtasks", &["/Delete", "/TN", task, "/F"], true),
+                ],
+                // Empty paths read as "not present" in the remove helpers below.
+                service_file: PathBuf::new(),
+                post_remove_commands: vec![CommandSpec::new(
+                    "powershell",
+                    &["-NoProfile", "-Command", &script],
+                    true,
+                )],
+                bin_link: PathBuf::new(),
+                state_dir,
+                purge,
+            })
+        }
         (Platform::Linux, InstallMode::System) => Ok(UninstallPlan {
             mode,
             platform: env.platform,
@@ -331,6 +386,8 @@ pub fn execute_plan(plan: &UninstallPlan, runner: &dyn CommandRunner) -> Result<
     let bin_link_removed = remove_kindling_symlink(&plan.bin_link, &plan.state_dir, plan.mode)?;
 
     let state_dir_purged = if plan.purge {
+        #[cfg(windows)]
+        move_running_exe_aside(&plan.state_dir);
         remove_dir_if_present(&plan.state_dir, plan.mode)?
     } else {
         false
@@ -342,6 +399,24 @@ pub fn execute_plan(plan: &UninstallPlan, runner: &dyn CommandRunner) -> Result<
         state_dir_purged,
         state_dir: plan.state_dir.clone(),
     })
+}
+
+/// A running exe can be renamed but not deleted, so move ours out of the state dir before it is purged.
+#[cfg(windows)]
+fn move_running_exe_aside(state_dir: &Path) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    // NTFS paths are case-insensitive.
+    let inside = exe
+        .to_string_lossy()
+        .to_lowercase()
+        .starts_with(&state_dir.to_string_lossy().to_lowercase());
+    if inside {
+        let aside =
+            std::env::temp_dir().join(format!("kindling-uninstall-{}.exe", std::process::id()));
+        let _ = fs::rename(&exe, aside);
+    }
 }
 
 fn remove_file_if_present(path: &Path, mode: InstallMode) -> Result<bool> {
@@ -420,8 +495,13 @@ fn remove_dir_if_present(dir: &Path, mode: InstallMode) -> Result<bool> {
 
 fn permission_hint(path: &Path, mode: InstallMode) -> String {
     if mode == InstallMode::System {
+        let how = if cfg!(windows) {
+            "run from an elevated PowerShell: kindling uninstall --system"
+        } else {
+            "run: sudo kindling uninstall --system"
+        };
         format!(
-            "permission denied for {}. For a system install, run: sudo kindling uninstall --system",
+            "permission denied for {}. For a system install, {how}",
             path.display()
         )
     } else {

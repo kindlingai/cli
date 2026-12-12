@@ -3368,13 +3368,15 @@ fn cmd_uninstall(purge: bool, system: bool, user: bool, state_dir: Option<PathBu
     let plan = uninstall::build_plan(&env, mode, state_dir, purge)?;
     let report = uninstall::execute_plan(&plan, &OsCommandRunner)?;
 
-    if report.service_file_removed {
-        println!("Removed service file {}.", plan.service_file.display());
-    } else {
-        println!(
-            "Service file {} was not present.",
-            plan.service_file.display()
-        );
+    if !plan.service_file.as_os_str().is_empty() {
+        if report.service_file_removed {
+            println!("Removed service file {}.", plan.service_file.display());
+        } else {
+            println!(
+                "Service file {} was not present.",
+                plan.service_file.display()
+            );
+        }
     }
 
     if report.bin_link_removed {
