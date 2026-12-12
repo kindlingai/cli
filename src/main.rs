@@ -1838,13 +1838,19 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     let sock = paths.control_sock_file();
 
+    let reachable = is_socket_reachable(&sock).await;
+    // A service-writable PID file is not authority to terminate a process as administrator.
+    if cfg!(windows) && paths.install_mode() == kindling::paths::InstallMode::System && !reachable {
+        bail!("cannot stop the system daemon without its control pipe");
+    }
+
     // Tell a Windows supervisor this exit is a stop, not a self-update to restart after.
     #[cfg(windows)]
     let stop_marker = paths.root().join(SUPERVISOR_STOP_FILE);
     #[cfg(windows)]
     let _ = fs::write(&stop_marker, b"");
 
-    if is_socket_reachable(&sock).await {
+    if reachable {
         let shutdown = client_shutdown(&sock).await;
         #[cfg(windows)]
         if shutdown.is_err() {
