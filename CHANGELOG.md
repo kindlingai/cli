@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.5](https://github.com/kindlingai/cli/compare/v0.4.4...v0.4.5) (2026-12-13)
+
+
+### Features
+
+* **cli:** add detect workload, /v1/detect routing, recipe weights.file/classes, and host CPU backend ([#71](https://github.com/kindlingai/cli/issues/71)) ([9182955](https://github.com/kindlingai/cli/commit/91829559c616ae943588feb5a9516e8efb3be3c4))
+
+
+### Bug Fixes
+
+* **cli:** explain where to find logs without a systemd journal ([#76](https://github.com/kindlingai/cli/issues/76)) ([4d6fd94](https://github.com/kindlingai/cli/commit/4d6fd94c9dc7e85f04b021fbb18883773c7945e8))
+* **cli:** reject non-loopback binds for standalone serve -d ([#74](https://github.com/kindlingai/cli/issues/74)) ([194ea49](https://github.com/kindlingai/cli/commit/194ea49ea129cc677717dea339cefb67d508de2e))
+* **cli:** show crashes in ps during retry backoff ([#75](https://github.com/kindlingai/cli/issues/75)) ([7fd4dc8](https://github.com/kindlingai/cli/commit/7fd4dc843fa3e89ecea000786ec3f02a632d3cb3))
+* serialize supervisor reconciliation through instance admission ([#73](https://github.com/kindlingai/cli/issues/73)) ([d3158a2](https://github.com/kindlingai/cli/commit/d3158a2dccb985c871e8f83d17647918c978f52c))
+
 ## [0.4.4](https://github.com/kindlingai/cli/compare/v0.4.3...v0.4.4) (2026-12-13)
 
 
