@@ -225,6 +225,129 @@ fn profile_choice_must_name_a_defined_profile() {
 }
 
 #[test]
+fn profile_filters_are_typed_like_tessera() {
+    let profile = |filter: &str| format!("[profile.alt]\nfilter = {filter}\n");
+    for ok in [
+        "{ min_host_gib = 56.0 }",
+        "{ min_host_gib = 56 }",
+        "{ backend = \"cuda\", arch = \"sm_121*\", gpus = 6, min_vram_gib = 110, integrated = true }",
+        "{ device = \"*PRO 6000*\", min_gpus = 2, max_gpus = 8, min_vram_gib = 48.0, max_vram_gib = 96.0 }",
+        "{ backend = \"host\", gpus = 0 }",
+        "{ min_gpus = 3, max_gpus = 3, gpus = 3 }",
+    ] {
+        assert_eq!(check(&profile(ok)), Ok(()), "{ok}");
+    }
+    for bad in [
+        "{ min_host_gib = \"56\" }",
+        "{ min_host_gib = -1 }",
+        "{ min_host_gib = nan }",
+        "{ min_host_gib = inf }",
+        "{ min_vram_gib = true }",
+        "{ gpus = \"6\" }",
+        "{ gpus = 2.0 }",
+        "{ gpus = -1 }",
+        "{ min_gpus = 5000000000 }",
+        "{ integrated = \"yes\" }",
+        "{ integrated = 1 }",
+        "{ backend = 3 }",
+        "{ backend = \"\" }",
+        "{ arch = \"  \" }",
+        "{ device = [\"a\"] }",
+        "{ arch = \"../sm_120\" }",
+        "{ min_gpus = 4, max_gpus = 2 }",
+        "{ gpus = 2, min_gpus = 3 }",
+        "{ gpus = 4, max_gpus = 3 }",
+        "{ min_vram_gib = 96, max_vram_gib = 24 }",
+        "{ min_ram_gib = 8 }",
+    ] {
+        assert!(check(&profile(bad)).is_err(), "accepted {bad}");
+    }
+    assert!(check("[profile.alt]\nfilter = \"cuda\"\n").is_err());
+}
+
+#[test]
+fn equally_specific_overlapping_profile_filters_are_rejected() {
+    let two = |a: &str, b: &str| format!("[profile.a]\nfilter = {a}\n[profile.b]\nfilter = {b}\n");
+    // Tessera refuses to choose between these on a host that satisfies both.
+    for (a, b) in [
+        ("{ min_host_gib = 56 }", "{ min_host_gib = 88 }"),
+        ("{ arch = \"sm_12*\" }", "{ arch = \"sm_121*\" }"),
+        ("{ gpus = 6 }", "{ min_gpus = 6 }"),
+        ("{ device = \"*5090*\" }", "{ device = \"*GeForce*\" }"),
+    ] {
+        let err = check(&two(a, b)).unwrap_err();
+        assert!(err.contains("equal specificity"), "{a} vs {b}: {err}");
+    }
+    // Disjoint, or ranked apart, so selection is deterministic.
+    for (a, b) in [
+        ("{ arch = \"sm_120*\" }", "{ arch = \"sm_121*\" }"),
+        ("{ device = \"*5090\" }", "{ device = \"*4090\" }"),
+        ("{ arch = \"sm_120\" }", "{ arch = \"sm_121\" }"),
+        ("{ backend = \"cuda\" }", "{ backend = \"METAL\" }"),
+        ("{ gpus = 3 }", "{ gpus = 6 }"),
+        (
+            "{ min_gpus = 1, max_gpus = 2 }",
+            "{ min_gpus = 3, max_gpus = 6 }",
+        ),
+        (
+            "{ min_vram_gib = 24, max_vram_gib = 32 }",
+            "{ min_vram_gib = 48, max_vram_gib = 96 }",
+        ),
+        ("{ integrated = true }", "{ integrated = false }"),
+        (
+            "{ min_host_gib = 56 }",
+            "{ min_host_gib = 88, backend = \"cuda\" }",
+        ),
+        ("{ min_host_gib = 56 }", "{ min_vram_gib = 20 }"),
+    ] {
+        assert_eq!(check(&two(a, b)), Ok(()), "{a} vs {b}");
+    }
+    // An unfiltered profile is never auto-selected, so it cannot tie.
+    assert_eq!(
+        check(
+            "[profile.a]\nfilter = { min_host_gib = 56 }\n[profile.b]\n[profile.c]\nfilter = {}\n"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn glob_match_follows_tessera_rules() {
+    use kindling::recipe::glob_match;
+    for (pattern, text) in [
+        ("sm_120", "sm_120"),
+        ("SM_120", "sm_120"),
+        ("sm_120", "SM_120"),
+        ("sm_12*", "sm_121a"),
+        ("sm_121*", "sm_121"),
+        ("*", "anything"),
+        ("*", ""),
+        ("*5090*", "NVIDIA GeForce RTX 5090 D"),
+        ("sm_*1", "sm_121"),
+        ("s*m*2*", "sm_120"),
+        ("**x", "x"),
+    ] {
+        assert!(glob_match(pattern, text), "{pattern} should match {text}");
+    }
+    for (pattern, text) in [
+        ("sm_120", "sm_121"),
+        ("sm_121", "sm_121a"),
+        ("sm_12", "sm_120"),
+        ("sm_12*", "sm_89"),
+        ("sm_*1", "sm_120"),
+        ("*5090", "RTX 5090 D"),
+        ("", "sm_120"),
+        ("sm_120", ""),
+    ] {
+        assert!(
+            !glob_match(pattern, text),
+            "{pattern} must not match {text}"
+        );
+    }
+    assert!(glob_match("", ""));
+}
+
+#[test]
 fn reasoning_effort_knob_is_parsed_validated_and_overridable() {
     let pairs = [
         "default-reasoning-effort=low".to_string(),

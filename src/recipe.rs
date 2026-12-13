@@ -524,14 +524,176 @@ fn validate_draft_table(draft: &toml::Table, ctx: &str) -> Result<(), RecipeErro
     Ok(())
 }
 
+/// Mirrors Tessera's `Filter`, which rejects unknown keys and mistyped values at boot, so a
+/// bad profile fails here instead of on a user's machine.
 fn validate_profile_filter(filter: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
     for (k, v) in filter {
         if !ALLOWED_PROFILE_FILTER.contains(&k.as_str()) {
             return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
         }
         check_strings_recursive(v, &format!("{ctx}.{k}"), false)?;
+        let ok = match k.as_str() {
+            "backend" | "arch" | "device" => v.as_str().is_some_and(|s| !s.trim().is_empty()),
+            "gpus" | "min_gpus" | "max_gpus" => filter_count(v).is_some(),
+            "integrated" => v.is_bool(),
+            _ => filter_gib(v).is_some(),
+        };
+        if !ok {
+            let want = match k.as_str() {
+                "backend" | "arch" | "device" => "a non-empty string",
+                "gpus" | "min_gpus" | "max_gpus" => "a non-negative integer",
+                "integrated" => "a boolean",
+                _ => "a non-negative number",
+            };
+            return Err(RecipeError::new(format!("`{ctx}.{k}` must be {want}")));
+        }
+    }
+    // A bound pair that no host can satisfy would silently never select the profile.
+    let count = |k: &str| filter.get(k).and_then(filter_count);
+    let gib = |k: &str| filter.get(k).and_then(filter_gib);
+    let inverted = |lo: Option<f64>, hi: Option<f64>| lo.zip(hi).is_some_and(|(lo, hi)| lo > hi);
+    let n = |k: &str| count(k).map(f64::from);
+    if inverted(n("min_gpus"), n("max_gpus"))
+        || inverted(n("min_gpus"), n("gpus"))
+        || inverted(n("gpus"), n("max_gpus"))
+        || inverted(gib("min_vram_gib"), gib("max_vram_gib"))
+    {
+        return Err(RecipeError::new(format!(
+            "`{ctx}` has a minimum above its maximum, so no host can match it"
+        )));
     }
     Ok(())
+}
+
+fn filter_count(v: &toml::Value) -> Option<u32> {
+    v.as_integer().and_then(|n| u32::try_from(n).ok())
+}
+
+fn filter_gib(v: &toml::Value) -> Option<f64> {
+    let n = match v {
+        toml::Value::Integer(n) => *n as f64,
+        toml::Value::Float(f) => *f,
+        _ => return None,
+    };
+    (n.is_finite() && n >= 0.0).then_some(n)
+}
+
+/// Case-insensitive match where `*` stands for any run of characters. Tessera applies the same
+/// rule to profile `arch`/`device` filters and to a recipe's `tessera.arch`.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if pi < p.len() && p[pi].eq_ignore_ascii_case(&t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if let Some((sp, st)) = star {
+            pi = sp + 1;
+            ti = st + 1;
+            star = Some((sp, st + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&b| b == b'*')
+}
+
+/// Tessera ranks matching profiles by filter specificity and refuses to pick between ties.
+/// Flags two filtered profiles that rank equally and can match one host, which would make
+/// every such host fail to boot until the user passes `--profile`.
+fn check_filter_ties(profiles: &toml::Table) -> Result<(), RecipeError> {
+    let filters: Vec<(&String, &toml::Table)> = profiles
+        .iter()
+        .filter_map(|(name, p)| Some((name, p.get("filter")?.as_table()?)))
+        .filter(|(_, f)| !f.is_empty())
+        .collect();
+    for (i, (a_name, a)) in filters.iter().enumerate() {
+        for (b_name, b) in &filters[i + 1..] {
+            if filter_rank(a) == filter_rank(b) && filters_overlap(a, b) {
+                return Err(RecipeError::new(format!(
+                    "profiles `{a_name}` and `{b_name}` can both match one host with equal specificity"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Tessera's tie-break key: constrained fields, required GPU count, minimum VRAM in MiB.
+fn filter_rank(f: &toml::Table) -> (usize, u32, u64) {
+    let get = |k: &str| f.get(k).and_then(filter_count);
+    let vram_mib = f
+        .get("min_vram_gib")
+        .and_then(filter_gib)
+        .map_or(0, |g| (g * 1024.0).round() as u64);
+    (
+        f.len(),
+        get("gpus").or(get("min_gpus")).unwrap_or(0),
+        vram_mib,
+    )
+}
+
+fn filters_overlap(a: &toml::Table, b: &toml::Table) -> bool {
+    let text = |f: &toml::Table, k: &str| {
+        f.get(k)
+            .and_then(|v| v.as_str())
+            .map(str::to_ascii_lowercase)
+    };
+    let num = |f: &toml::Table, k: &str| f.get(k).and_then(filter_gib);
+    // Closed interval a host value must fall in for one filter; `gpus` pins both ends.
+    let span = |f: &toml::Table, exact: Option<&str>, lo: &str, hi: &str| {
+        let pin = exact.and_then(|k| num(f, k));
+        (
+            pin.into_iter().chain(num(f, lo)).fold(0.0, f64::max),
+            pin.into_iter()
+                .chain(num(f, hi))
+                .fold(f64::INFINITY, f64::min),
+        )
+    };
+    let meet = |x: (f64, f64), y: (f64, f64)| x.0.max(y.0) <= x.1.min(y.1);
+    for k in ["backend", "arch", "device"] {
+        if let (Some(x), Some(y)) = (text(a, k), text(b, k))
+            && (k == "backend" && x != y || k != "backend" && !globs_may_overlap(&x, &y))
+        {
+            return false;
+        }
+    }
+    if let (Some(x), Some(y)) = (a.get("integrated"), b.get("integrated"))
+        && x != y
+    {
+        return false;
+    }
+    meet(
+        span(a, Some("gpus"), "min_gpus", "max_gpus"),
+        span(b, Some("gpus"), "min_gpus", "max_gpus"),
+    ) && meet(
+        span(a, None, "min_vram_gib", "max_vram_gib"),
+        span(b, None, "min_vram_gib", "max_vram_gib"),
+    )
+}
+
+/// With a wildcard on each side, the middle can contain both patterns' interior literals.
+fn globs_may_overlap(a: &str, b: &str) -> bool {
+    let prefix = |s: &str| s.split('*').next().unwrap_or("").len();
+    let (pa, pb) = (&a[..prefix(a)], &b[..prefix(b)]);
+    if !pa.starts_with(pb) && !pb.starts_with(pa) {
+        return false;
+    }
+    match (a.contains('*'), b.contains('*')) {
+        (false, false) => a == b,
+        (false, true) => glob_match(b, a),
+        (true, false) => glob_match(a, b),
+        (true, true) => {
+            let sa = a.rsplit('*').next().unwrap();
+            let sb = b.rsplit('*').next().unwrap();
+            sa.ends_with(sb) || sb.ends_with(sa)
+        }
+    }
 }
 
 fn validate_profiles_table(
@@ -735,6 +897,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         {
             served_model_name = Some(profile_served);
         }
+        check_filter_ties(profiles)?;
     } else if let Some(dp) = default_profile {
         return Err(RecipeError::new(format!(
             "`default_profile` `{dp}` requires a `[profile.{dp}]` table"
