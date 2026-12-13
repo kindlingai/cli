@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/kindlingai/cli/compare/v0.4.2...v0.4.3) (2026-12-13)
+
+
+### Features
+
+* route streaming transcription and speaker diarization by model ([#67](https://github.com/kindlingai/cli/issues/67)) ([b0c9796](https://github.com/kindlingai/cli/commit/b0c97964edb070c840871f7190f2501cd899a69f))
+
 ## [0.4.2](https://github.com/kindlingai/cli/compare/v0.4.1...v0.4.2) (2026-12-12)
 
 
