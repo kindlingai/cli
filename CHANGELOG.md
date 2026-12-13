@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.4](https://github.com/kindlingai/cli/compare/v0.4.3...v0.4.4) (2026-12-13)
+
+
+### Bug Fixes
+
+* forward realtime WebSocket requests in origin form ([#69](https://github.com/kindlingai/cli/issues/69)) ([400cbf2](https://github.com/kindlingai/cli/commit/400cbf2638cf31fed299ef2a3b36e13ac6bf23b4))
+
 ## [0.4.3](https://github.com/kindlingai/cli/compare/v0.4.2...v0.4.3) (2026-12-13)
 
 
