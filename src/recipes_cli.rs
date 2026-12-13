@@ -71,7 +71,7 @@ impl RecipeEntry {
             .as_str()
     }
 
-    /// GPU architecture the recipe was tuned for (`tessera.arch`, e.g. `sm_120`, or a trailing-`*` glob).
+    /// GPU architecture the recipe was tuned for (`tessera.arch`, e.g. `sm_120`, or a `*` glob).
     pub fn arch(&self) -> Option<&str> {
         self.kindling
             .as_ref()?
@@ -92,14 +92,8 @@ impl RecipeEntry {
     /// `tessera.arch` is arch-agnostic; one that does only matches its own architecture, so a
     /// Blackwell-only `sm_120` recipe never lands on an `sm_86` or `sm_89` card.
     pub fn matches_arch(&self, device_arch: &str) -> bool {
-        let Some(want) = self.arch() else {
-            return true;
-        };
-        let (want, have) = (want.to_ascii_lowercase(), device_arch.to_ascii_lowercase());
-        match want.strip_suffix('*') {
-            Some(prefix) => have.starts_with(prefix),
-            None => want == have,
-        }
+        self.arch()
+            .is_none_or(|want| crate::recipe::glob_match(want, device_arch))
     }
 
     pub fn title(&self) -> Option<&str> {
