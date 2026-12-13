@@ -24,6 +24,12 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 
 Pass `--state-dir <path>` on state-dependent commands to override the default state directory.
 
+## Speech routing
+
+Use `/v1/realtime?model=<name>` for streaming transcription. If only one streaming model is running, you can omit `model`. The proxy balances connections across its replicas. Models with a diarizer also accept `POST /v1/diarize`.
+
+`POST /v1/audio/transcriptions` still accepts files on streaming models. When the request omits `model`, the proxy prefers a single file-only model if one is running.
+
 ## Install
 
 Install with Homebrew on macOS (Apple Silicon) or Linux:

@@ -686,7 +686,7 @@ async fn handle_non_status_request(
         .endpoints()
         .await
         .into_iter()
-        .filter(|ep| ep.workload == workload)
+        .filter(|ep| serves_route(ep, workload, route_pattern))
         .collect();
 
     let (router_key, remote_routes): (Option<String>, Vec<RouterRoute>) = if is_forwarded {
@@ -743,6 +743,40 @@ fn local_target(ep: &Upstream) -> Target {
     }
 }
 
+fn card_flag(ep: &Upstream, key: &str) -> bool {
+    ep.model_card
+        .as_ref()
+        .and_then(|c| c.get(key))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Streaming transcription models with a diarizer also answer `/v1/diarize`.
+fn serves_route(ep: &Upstream, workload: &str, route_pattern: &str) -> bool {
+    match route_pattern {
+        "/v1/diarize" => {
+            ep.workload == workload
+                || (ep.workload == "transcribe"
+                    && card_flag(ep, "realtime")
+                    && card_flag(ep, "diarize"))
+        }
+        _ => ep.workload == workload,
+    }
+}
+
+/// The replica for an explicit `model`, or, without one, for the only model name present.
+/// Among replicas of that model: fewest in-flight requests, random among ties.
+fn resolve_local<'a>(candidates: &'a [Upstream], model: Option<&str>) -> Option<&'a Upstream> {
+    let first = candidates.first()?;
+    match model {
+        Some(m) => pick_upstream(candidates, m),
+        None if candidates.iter().all(|c| c.model_name == first.model_name) => {
+            pick_upstream(candidates, &first.model_name)
+        }
+        None => None,
+    }
+}
+
 /// Among upstreams serving `model`, the one with the fewest in-flight requests; random among ties.
 fn pick_upstream<'a>(candidates: &'a [Upstream], model: &str) -> Option<&'a Upstream> {
     let serving = || candidates.iter().filter(|u| u.model_name == model);
@@ -786,13 +820,7 @@ async fn handle_realtime_request(
         .endpoints()
         .await
         .into_iter()
-        .filter(|ep| {
-            ep.model_card
-                .as_ref()
-                .and_then(|c| c.get("realtime"))
-                .and_then(|v| v.as_bool())
-                == Some(true)
-        })
+        .filter(|ep| card_flag(ep, "realtime"))
         .collect();
 
     if candidates.is_empty() {
@@ -802,16 +830,9 @@ async fn handle_realtime_request(
         );
     }
 
-    let chosen = if candidates.len() == 1 {
-        candidates.into_iter().next().unwrap()
-    } else {
-        let Some(model) = req.uri().query().and_then(extract_query_model) else {
-            return model_not_found_response(&candidates, &[]);
-        };
-        match pick_upstream(&candidates, &model) {
-            Some(ep) => ep.clone(),
-            None => return model_not_found_response(&candidates, &[]),
-        }
+    let model = req.uri().query().and_then(extract_query_model);
+    let Some(chosen) = resolve_local(&candidates, model.as_deref()).cloned() else {
+        return model_not_found_response(&candidates, &[]);
     };
 
     // 3. Build upstream WebSocket upgrade request.
@@ -1104,7 +1125,7 @@ async fn select_target(
 
     // 2. Resolve against local candidates first, then remote LAN routes.
     if let Some(model) = maybe_model {
-        if let Some(ep) = pick_upstream(local_candidates, &model) {
+        if let Some(ep) = resolve_local(local_candidates, Some(&model)) {
             return Ok((local_target(ep), replay_body));
         }
         if let Some(key) = router_key
@@ -1124,13 +1145,20 @@ async fn select_target(
         return Err(model_not_found_response(local_candidates, remote_routes));
     }
 
-    // No model specified in request: unambiguous when every local candidate serves one model.
-    if let Some(first) = local_candidates.first()
-        && let Some(ep) = pick_upstream(local_candidates, &first.model_name)
-        && local_candidates
+    // Adding a streaming model should not change the default for existing file clients.
+    if parts.uri.path() == "/v1/audio/transcriptions" {
+        let mut files = local_candidates
             .iter()
-            .all(|c| c.model_name == first.model_name)
-    {
+            .filter(|ep| !card_flag(ep, "realtime"));
+        if let Some(first) = files.next()
+            && files.all(|ep| ep.model_name == first.model_name)
+            && let Some(ep) = pick_upstream(local_candidates, &first.model_name)
+        {
+            return Ok((local_target(ep), replay_body));
+        }
+    }
+    // No model specified in request: unambiguous when every local candidate serves one model.
+    if let Some(ep) = resolve_local(local_candidates, None) {
         return Ok((local_target(ep), replay_body));
     }
     if local_candidates.is_empty()
@@ -1181,10 +1209,12 @@ fn model_not_found_response(
     local_candidates: &[Upstream],
     remote_routes: &[RouterRoute],
 ) -> Response<ProxyBody> {
-    let mut models: Vec<&str> = local_candidates
-        .iter()
-        .map(|c| c.model_name.as_str())
-        .collect();
+    let mut models: Vec<&str> = Vec::new();
+    for name in local_candidates.iter().map(|c| c.model_name.as_str()) {
+        if !models.contains(&name) {
+            models.push(name);
+        }
+    }
     for route in remote_routes {
         if !models.contains(&route.model.as_str()) {
             models.push(route.model.as_str());
@@ -1823,6 +1853,322 @@ mod tests {
                 .unwrap();
             assert_eq!(target.instance_id.as_deref(), Some("idle"));
         }
+    }
+
+    struct StaticRoutes {
+        endpoints: Vec<Upstream>,
+        settings: watch::Sender<DesiredSettings>,
+    }
+
+    impl RouteTable for StaticRoutes {
+        fn settings(&self) -> BoxFuture<'_, DesiredSettings> {
+            Box::pin(async { self.settings.borrow().clone() })
+        }
+        fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings> {
+            self.settings.subscribe()
+        }
+        fn decoded_api_keys(&self) -> BoxFuture<'_, Vec<DecodedApiKey>> {
+            Box::pin(async { vec![] })
+        }
+        fn endpoints(&self) -> BoxFuture<'_, Vec<Upstream>> {
+            Box::pin(async { self.endpoints.clone() })
+        }
+        fn router(&self) -> BoxFuture<'_, Option<RouterSpec>> {
+            Box::pin(async { None })
+        }
+        fn health_instances(&self) -> BoxFuture<'_, Vec<HealthInstance>> {
+            Box::pin(async { vec![] })
+        }
+        fn set_proxy_error(&self, _: Option<String>) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn routed_ctx(endpoints: Vec<Upstream>, bind: &str) -> ProxyContext {
+        let settings = DesiredSettings {
+            bind: bind.to_string(),
+            realtime: true,
+            ..Default::default()
+        };
+        let routes = StaticRoutes {
+            endpoints,
+            settings: watch::channel(settings).0,
+        };
+        ProxyContext::with_route_table(
+            Arc::new(routes),
+            None,
+            MetricsStore::new(),
+            IdleTracker::new(),
+        )
+    }
+
+    fn model_ep(id: &str, model: &str, workload: &str, card: Option<Value>, port: u16) -> Upstream {
+        Upstream {
+            instance_id: id.to_string(),
+            model_name: model.to_string(),
+            workload: workload.to_string(),
+            authority: format!("127.0.0.1:{port}"),
+            bearer: "internal".to_string(),
+            model_card: card,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            meter: true,
+        }
+    }
+
+    /// Answers every request with `<tag>:<body bytes received>`.
+    async fn echo_server(tag: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let (head_end, want) = loop {
+                        let n = s.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        break (pos + 4, len);
+                    };
+                    while buf.len() < head_end + want {
+                        let n = s.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let body = format!("{tag}:{}", buf.len() - head_end);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    const MP_BOUNDARY: &str = "kdl";
+
+    fn multipart_request(path: &str, model: Option<&str>, file_len: usize) -> Request<ProxyBody> {
+        let mut body = Vec::new();
+        if let Some(m) = model {
+            body.extend_from_slice(
+                format!(
+                    "--{MP_BOUNDARY}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{m}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(
+            format!(
+                "--{MP_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend(std::iter::repeat_n(7u8, file_len));
+        body.extend_from_slice(format!("\r\n--{MP_BOUNDARY}--\r\n").as_bytes());
+        Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={MP_BOUNDARY}"),
+            )
+            .header(http::header::CONTENT_LENGTH, body.len())
+            .body(full_body(Bytes::from(body)))
+            .unwrap()
+    }
+
+    async fn call(ctx: &ProxyContext, req: Request<ProxyBody>) -> (StatusCode, String) {
+        let settings = ctx.route.settings().await;
+        let (status, body) =
+            drain_response(handle_non_status_request(ctx.clone(), settings, req).await).await;
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    fn realtime_card() -> Option<Value> {
+        Some(json!({"realtime": true, "diarize": true}))
+    }
+
+    #[tokio::test]
+    async fn diarize_routes_to_realtime_diarizer_and_standard_workload_by_model() {
+        let (rt, dz) = (echo_server("rt").await, echo_server("dz").await);
+        let ctx = routed_ctx(
+            vec![
+                model_ep(
+                    "i-rt",
+                    "nemotron-realtime",
+                    "transcribe",
+                    realtime_card(),
+                    rt,
+                ),
+                // Realtime without diarize and a plain ASR model never serve /v1/diarize.
+                model_ep(
+                    "i-nd",
+                    "rt-nodiarize",
+                    "transcribe",
+                    Some(json!({"realtime": true})),
+                    rt,
+                ),
+                model_ep("i-asr", "asr", "transcribe", None, rt),
+                model_ep("i-dz", "diar", "diarize", None, dz),
+            ],
+            "127.0.0.1",
+        );
+        let n = 300_000;
+        let (st, body) = call(
+            &ctx,
+            multipart_request("/v1/diarize", Some("nemotron-realtime"), n),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (tag, len) = body.split_once(':').unwrap();
+        assert_eq!(tag, "rt");
+        assert!(
+            len.parse::<usize>().unwrap() > n,
+            "multipart body replayed whole"
+        );
+
+        let (st, body) = call(&ctx, multipart_request("/v1/diarize", Some("diar"), 10)).await;
+        assert_eq!((st, &body[..2]), (StatusCode::OK, "dz"));
+
+        for model in [Some("asr"), Some("rt-nodiarize"), None] {
+            let (st, body) = call(&ctx, multipart_request("/v1/diarize", model, 10)).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{model:?}");
+            let v: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["models"], json!(["nemotron-realtime", "diar"]));
+        }
+    }
+
+    #[tokio::test]
+    async fn file_transcription_prefers_file_models_but_allows_explicit_streaming_asr() {
+        let (rt, asr) = (echo_server("rt").await, echo_server("asr").await);
+        let ctx = routed_ctx(
+            vec![
+                model_ep(
+                    "i-rt",
+                    "nemotron-realtime",
+                    "transcribe",
+                    realtime_card(),
+                    rt,
+                ),
+                model_ep("i-asr", "asr", "transcribe", None, asr),
+            ],
+            "127.0.0.1",
+        );
+        for model in [None, Some("asr")] {
+            let (st, body) = call(
+                &ctx,
+                multipart_request("/v1/audio/transcriptions", model, 10),
+            )
+            .await;
+            assert_eq!((st, &body[..3]), (StatusCode::OK, "asr"), "{model:?}");
+        }
+        let (st, body) = call(
+            &ctx,
+            multipart_request("/v1/audio/transcriptions", Some("nemotron-realtime"), 10),
+        )
+        .await;
+        assert_eq!((st, &body[..2]), (StatusCode::OK, "rt"));
+
+        let only_rt = routed_ctx(
+            vec![model_ep(
+                "i-rt",
+                "nemotron-realtime",
+                "transcribe",
+                realtime_card(),
+                rt,
+            )],
+            "127.0.0.1",
+        );
+        let (st, body) = call(
+            &only_rt,
+            multipart_request("/v1/audio/transcriptions", None, 10),
+        )
+        .await;
+        assert_eq!((st, &body[..2]), (StatusCode::OK, "rt"));
+    }
+
+    #[tokio::test]
+    async fn diarize_requires_api_key_off_loopback() {
+        let rt = echo_server("rt").await;
+        let ctx = routed_ctx(
+            vec![model_ep(
+                "i-rt",
+                "nemotron-realtime",
+                "transcribe",
+                realtime_card(),
+                rt,
+            )],
+            "0.0.0.0",
+        );
+        let (st, _) = call(&ctx, multipart_request("/v1/diarize", None, 10)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn realtime_rejects_unknown_model_even_with_one_candidate() {
+        let rt = echo_server("rt").await;
+        let ctx = routed_ctx(
+            vec![
+                model_ep(
+                    "i-rt",
+                    "nemotron-realtime",
+                    "transcribe",
+                    realtime_card(),
+                    rt,
+                ),
+                // Not realtime-capable: never a candidate, never listed.
+                model_ep("i-asr", "asr", "transcribe", None, rt),
+            ],
+            "127.0.0.1",
+        );
+        let ws = |uri: &str| {
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .header(UPGRADE, "websocket")
+                .body(full_body(Bytes::new()))
+                .unwrap()
+        };
+        let (st, body) = call(&ctx, ws("/v1/realtime?model=asr")).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["models"], json!(["nemotron-realtime"]));
+    }
+
+    #[test]
+    fn resolve_local_replicas_vs_names() {
+        let ep = |id: &str, model: &str, n: usize| {
+            let mut u = upstream(id, n);
+            u.model_name = model.to_string();
+            u
+        };
+        let replicas = [ep("busy", "a", 3), ep("idle", "a", 0)];
+        assert_eq!(resolve_local(&replicas, None).unwrap().instance_id, "idle");
+        assert_eq!(
+            resolve_local(&replicas, Some("a")).unwrap().instance_id,
+            "idle"
+        );
+        assert!(resolve_local(&replicas, Some("b")).is_none());
+        let names = [ep("x", "a", 0), ep("y", "b", 0)];
+        assert!(resolve_local(&names, None).is_none());
+        assert_eq!(resolve_local(&names, Some("b")).unwrap().instance_id, "y");
+        assert!(resolve_local(&[], None).is_none());
     }
 
     #[test]
