@@ -333,6 +333,42 @@ async fn guard_admission_refuses_when_need_plus_headroom_exceeds_live_free() {
 }
 
 #[tokio::test]
+async fn concurrent_reconciliations_admit_the_same_instance_once() {
+    let dir = temp_state_dir("reconcile");
+    let paths = Paths::with_root(dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+    let log = dir.join("argv.log");
+    let wrapper = fake_tesserax_wrapper(&dir, &[("FAKE_DUMP_ENV", log.to_str().unwrap())]);
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        wrapper,
+        "0.6.7".to_string(),
+        true,
+        20 * GIB,
+        MockDiskReader::new(500 * GIB),
+        MetricsStore::new(),
+    );
+    let id = "aaaa22220003";
+    let desired = DesiredState {
+        settings: default_settings(8 * GIB),
+        instances: vec![make_instance(id, "demo", 1, 8 * GIB, GIB, false)],
+        ..Default::default()
+    };
+
+    // The control socket and local.toml watcher can both reach admission before size returns.
+    tokio::join!(
+        sup.apply_desired(desired.clone()),
+        sup.apply_desired(desired)
+    );
+    wait_for_port_file(&paths, id).await;
+    sup.stop_all().await;
+    let args = fs::read_to_string(log).unwrap();
+    assert_eq!(args.matches(" size ").count(), 1);
+    assert_eq!(args.matches(" serve ").count(), 1);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn guard_admission_two_instances_exceed_total_minus_headroom() {
     let state_dir = temp_state_dir("budget-sum");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);

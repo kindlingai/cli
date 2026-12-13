@@ -189,6 +189,7 @@ pub struct Supervisor {
     disk_reader: Arc<dyn DiskReader>,
     local_http: Client,
     metrics: Arc<MetricsStore>,
+    reconcile_lock: Mutex<()>,
     instances: RwLock<BTreeMap<String, ManagedInstance>>,
     halted: RwLock<BTreeMap<String, HaltedRecord>>,
     settings: RwLock<DesiredSettings>,
@@ -285,6 +286,7 @@ impl Supervisor {
             disk_reader,
             local_http,
             metrics,
+            reconcile_lock: Mutex::new(()),
             instances: RwLock::new(BTreeMap::new()),
             halted: RwLock::new(halted),
             settings: RwLock::new(initial_settings),
@@ -498,6 +500,10 @@ impl Supervisor {
     }
 
     pub async fn apply_desired(self: &Arc<Self>, desired: DesiredState) {
+        // The control socket and local.toml watcher can apply the same change concurrently.
+        // Serialize through admission and task registration without blocking status readers.
+        let _guard = self.reconcile_lock.lock().await;
+
         // Update settings and notify proxy listener if bind or port changed.
         // Use `send_replace` so the channel updates even before `run_proxy` subscribes.
         {
