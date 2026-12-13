@@ -841,16 +841,9 @@ async fn handle_realtime_request(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/v1/realtime");
-    let upstream_uri_str = format!("http://{}{}", chosen.authority, path_and_query);
-    let Ok(upstream_uri) = upstream_uri_str.parse::<Uri>() else {
-        return json_response(
-            StatusCode::BAD_GATEWAY,
-            &json!({"error": "bad upstream uri"}),
-        );
-    };
-
+    // The HTTP/1 connection goes directly to the engine, which routes origin-form targets.
     let rewritten_protocols = rewrite_ws_protocols(req.headers());
-    let mut up_builder = Request::builder().method(Method::GET).uri(upstream_uri);
+    let mut up_builder = Request::builder().method(Method::GET).uri(path_and_query);
     if let Some(headers) = up_builder.headers_mut() {
         for (name, val) in req.headers() {
             let lower = name.as_str();
@@ -1915,7 +1908,7 @@ mod tests {
         }
     }
 
-    /// Answers every request with `<tag>:<body bytes received>`.
+    /// Echoes the GET request line or `<tag>:<body bytes received>` for uploads.
     async fn echo_server(tag: &'static str) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1948,7 +1941,15 @@ mod tests {
                         }
                         buf.extend_from_slice(&chunk[..n]);
                     }
-                    let body = format!("{tag}:{}", buf.len() - head_end);
+                    let body = if buf.starts_with(b"GET ") {
+                        String::from_utf8_lossy(&buf[..head_end])
+                            .lines()
+                            .next()
+                            .unwrap()
+                            .to_owned()
+                    } else {
+                        format!("{tag}:{}", buf.len() - head_end)
+                    };
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -2121,7 +2122,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn realtime_rejects_unknown_model_even_with_one_candidate() {
+    async fn realtime_matches_model_and_forwards_origin_form_with_query() {
         let rt = echo_server("rt").await;
         let ctx = routed_ctx(
             vec![
@@ -2149,6 +2150,11 @@ mod tests {
         assert_eq!(st, StatusCode::NOT_FOUND);
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["models"], json!(["nemotron-realtime"]));
+
+        let path = "/v1/realtime?model=nemotron-realtime&intent=transcription";
+        let (st, body) = call(&ctx, ws(path)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body, format!("GET {path} HTTP/1.1"));
     }
 
     #[test]
