@@ -41,7 +41,13 @@ pub fn gb_to_bytes(gb: f64) -> u64 {
     (gb * GIB).round() as u64
 }
 
+/// Backends supported for local model serving (includes CPU `"host"`).
 pub fn is_supported_backend(backend: &str) -> bool {
+    matches!(backend, "cuda" | "rocm" | "metal" | "intel" | "host")
+}
+
+/// GPU backends supported for Campfire encoding and idle donation.
+pub fn is_supported_gpu_backend(backend: &str) -> bool {
     matches!(backend, "cuda" | "rocm" | "metal" | "intel")
 }
 
@@ -147,6 +153,22 @@ pub fn parse_machine_json(json_str: &str, hostname: String) -> Result<MachinePro
         serde_json::from_str(line).context("failed to parse tesserax machine JSON")?;
 
     let supported = is_supported_backend(&parsed.backend);
+    let is_host = parsed.backend == "host";
+    let shares_host_memory = parsed.shares_host_memory || is_host;
+    let host_memory_bytes = gb_to_bytes(parsed.host_memory_gb);
+    let raw_device_memory_bytes = gb_to_bytes(parsed.device_memory_gb);
+    let device_memory_bytes = if is_host && raw_device_memory_bytes == 0 {
+        host_memory_bytes
+    } else {
+        raw_device_memory_bytes
+    };
+    let host_available_bytes = gb_to_bytes(parsed.host_available_gb);
+    let device_free_bytes = match parsed.device_free_gb.map(gb_to_bytes) {
+        Some(df) if is_host => Some(df.min(host_available_bytes)),
+        Some(df) => Some(df),
+        None if is_host => Some(host_available_bytes),
+        None => None,
+    };
     let inventory = MachineInventory {
         hostname,
         os: parsed.os,
@@ -155,15 +177,15 @@ pub fn parse_machine_json(json_str: &str, hostname: String) -> Result<MachinePro
         backend: parsed.backend,
         device_arch: parsed.device_arch,
         driver: parsed.driver,
-        shares_host_memory: parsed.shares_host_memory,
-        device_memory_bytes: gb_to_bytes(parsed.device_memory_gb),
-        host_memory_bytes: gb_to_bytes(parsed.host_memory_gb),
+        shares_host_memory,
+        device_memory_bytes,
+        host_memory_bytes,
     };
 
     Ok(MachineProbe {
         inventory,
-        device_free_bytes: parsed.device_free_gb.map(gb_to_bytes),
-        host_available_bytes: gb_to_bytes(parsed.host_available_gb),
+        device_free_bytes,
+        host_available_bytes,
         supported,
     })
 }
@@ -419,7 +441,7 @@ pub fn fallback_native_probe() -> MachineProbe {
     );
     let host_total = sys.total_memory();
     let host_avail = host_available_bytes();
-    let shares_host_memory = backend == "metal";
+    let shares_host_memory = matches!(backend.as_str(), "metal" | "host");
     MachineProbe {
         inventory: MachineInventory {
             hostname: get_hostname(),

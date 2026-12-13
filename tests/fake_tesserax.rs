@@ -681,6 +681,31 @@ async fn handle_req(state: ServerState, mut req: Request<Incoming>) -> Response<
             return resp;
         }
 
+        if path == "/v1/detect" {
+            let mut resp = json_resp(
+                StatusCode::OK,
+                &json!({
+                    "model": state.model_name,
+                    "image": { "width": 640, "height": 480 },
+                    "detections": [{
+                        "label": "person",
+                        "class_id": 0,
+                        "confidence": 0.92,
+                        "box": { "x1": 10.0, "y1": 20.0, "x2": 100.0, "y2": 200.0 }
+                    }],
+                    "timing_ms": {
+                        "decode": 0.5,
+                        "preprocess": 0.4,
+                        "inference": 3.2,
+                        "postprocess": 0.2,
+                        "total": 4.3
+                    }
+                }),
+            );
+            attach_fake_headers(&mut resp, &state, &path, saw_x_api_key);
+            return resp;
+        }
+
         state.prompt_tokens.fetch_add(12, Ordering::Relaxed);
         state.gen_tokens.fetch_add(24, Ordering::Relaxed);
 

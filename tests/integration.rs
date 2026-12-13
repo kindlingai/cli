@@ -596,6 +596,26 @@ fn machine_json_nullable_device_free_and_unsupported() {
     let cpu_probe = parse_machine_json(cpu_json, "cpu-box".to_string()).expect("parse cpu json");
     assert!(!cpu_probe.supported);
 
+    // Canonical Tessera CPU (`host`) backend is supported for serving, not GPU Campfire encoding.
+    let host_json = r#"{"os":"linux","arch":"x86_64","device":"CPU","backend":"host","device_arch":"cpu","driver":"","shares_host_memory":true,"device_memory_gb":32.0,"device_free_gb":16.0,"host_memory_gb":32.0,"host_available_gb":16.0}"#;
+    let host_probe =
+        parse_machine_json(host_json, "host-box".to_string()).expect("parse host json");
+    assert!(host_probe.supported);
+    assert!(host_probe.inventory.shares_host_memory);
+    assert_eq!(host_probe.inventory.device_memory_bytes, gb_to_bytes(32.0));
+    assert_eq!(host_probe.device_free_bytes, Some(gb_to_bytes(16.0)));
+    assert!(kindling::machine::is_supported_backend("host"));
+    assert!(!kindling::machine::is_supported_gpu_backend("host"));
+
+    // Legacy/partial host JSON (device_memory_gb=0, device_free_gb=null) normalizes to host RAM.
+    let host_legacy_json = r#"{"os":"linux","arch":"aarch64","device":"CPU","backend":"host","device_arch":"cpu","driver":"","shares_host_memory":false,"device_memory_gb":0.0,"device_free_gb":null,"host_memory_gb":64.0,"host_available_gb":40.0}"#;
+    let host_legacy =
+        parse_machine_json(host_legacy_json, "arm-box".to_string()).expect("parse host legacy");
+    assert!(host_legacy.supported);
+    assert!(host_legacy.inventory.shares_host_memory);
+    assert_eq!(host_legacy.inventory.device_memory_bytes, gb_to_bytes(64.0));
+    assert_eq!(host_legacy.device_free_bytes, Some(gb_to_bytes(40.0)));
+
     // Exercise OnceLock JSON discovery and `fake_tesserax machine`.
     let bin = fake_tesserax_bin();
     assert!(

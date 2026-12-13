@@ -16,7 +16,7 @@ const ALLOWED_TOP_LEVEL: &[&str] = &[
     "profile",
 ];
 
-const ALLOWED_WEIGHTS: &[&str] = &["hf", "extra", "width"];
+const ALLOWED_WEIGHTS: &[&str] = &["hf", "extra", "width", "file"];
 
 const ALLOWED_WEIGHTS_EXTRA: &[&str] = &[
     "draft",
@@ -361,8 +361,19 @@ fn validate_weights_table(
         }
     }
 
+    if let Some(file_val) = weights.get("file") {
+        let file = file_val
+            .as_str()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}.file` must be a string")))?;
+        if !is_valid_relative_path(file) {
+            return Err(RecipeError::new(format!(
+                "`{ctx}.file` must be a safe relative path inside the weights repo"
+            )));
+        }
+    }
+
     for (wk, wv) in weights {
-        if wk == "hf" || wk == "extra" {
+        if wk == "hf" || wk == "extra" || wk == "file" {
             continue;
         }
         check_strings_recursive(wv, &format!("{ctx}.{wk}"), false)?;

@@ -6,7 +6,7 @@ use crate::donate::campfire_url as default_campfire_url;
 use crate::local_state::{
     LocalDonate, is_linked, load_local_config, load_or_default_local_config, save_local_config,
 };
-use crate::machine::{apply_gpu_env_passthrough, detect_backend_native, is_supported_backend};
+use crate::machine::{apply_gpu_env_passthrough, detect_backend_native, is_supported_gpu_backend};
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::pause::{ErrorPolicy, PauseConfig, PauseGate, format_hours_window, parse_hours_window};
 use crate::proto::{DonateHours, PersistedDesired};
@@ -383,7 +383,7 @@ pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeAr
         Some("auto") | None => detect_backend_native().to_string(),
         Some(other) => other.trim().to_ascii_lowercase(),
     };
-    if !is_supported_backend(&backend) {
+    if !is_supported_gpu_backend(&backend) {
         bail!(
             "unsupported GPU backend `{backend}` for Campfire encoding (expected cuda, rocm, intel, or metal)"
         );

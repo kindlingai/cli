@@ -515,6 +515,7 @@ pub fn match_workload_route(method: &Method, path: &str) -> Option<(&'static str
         "/v1/audio/speech" => Some(("speech", "/v1/audio/speech")),
         "/v1/audio/voices" => Some(("speech", "/v1/audio/voices")),
         p if p.starts_with("/v1/audio/voices/") => Some(("speech", "/v1/audio/voices")),
+        "/v1/detect" => Some(("detect", "/v1/detect")),
         _ => {
             let _ = method;
             None
@@ -1106,6 +1107,9 @@ async fn select_target(
             (model, full_body(bytes))
         } else if parts.method == Method::GET || parts.method == Method::HEAD {
             (None, incoming_body)
+        } else if content_type.to_ascii_lowercase().starts_with("image/") {
+            // Raw image payload cannot carry a JSON `model` field; avoid buffering/parsing it.
+            (None, incoming_body)
         } else {
             // JSON body up to 64 MiB.
             let bytes = read_limited_body(incoming_body, MAX_JSON_BODY_BYTES).await?;
@@ -1192,7 +1196,12 @@ async fn extract_multipart_model(content_type: &str, bytes: Bytes) -> Option<Str
     let mut multipart = multer::Multipart::new(byte_stream, boundary);
     while let Ok(Some(field)) = multipart.next_field().await {
         if field.name() == Some("model") {
-            return field.text().await.ok().map(|s| s.trim().to_string());
+            return field
+                .text()
+                .await
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
         }
     }
     None

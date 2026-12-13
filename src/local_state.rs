@@ -466,7 +466,9 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
     }
     match task.as_deref() {
         None | Some("generate" | "chat") => Ok("llm".to_string()),
-        Some(t @ ("embed" | "image" | "transcribe" | "diarize" | "speech")) => Ok(t.to_string()),
+        Some(t @ ("embed" | "image" | "transcribe" | "diarize" | "speech" | "detect")) => {
+            Ok(t.to_string())
+        }
         Some(other) => bail!("unsupported `[serve].task` `{other}`"),
     }
 }
@@ -642,6 +644,10 @@ mod tests {
         assert_eq!(recipe_workload(toml, Some("small")).unwrap(), "embed");
         assert_eq!(recipe_workload(toml, Some("big")).unwrap(), "llm");
         assert_eq!(recipe_workload("name = \"m\"\n", None).unwrap(), "llm");
+        assert_eq!(
+            recipe_workload("[serve]\ntask = \"detect\"\n", None).unwrap(),
+            "detect"
+        );
         let err = recipe_workload(toml, Some("nope")).unwrap_err().to_string();
         assert!(err.contains("big") && err.contains("small"), "{err}");
         assert!(recipe_workload("name = \"m\"\n", Some("x")).is_err());

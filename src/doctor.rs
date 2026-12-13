@@ -147,7 +147,7 @@ pub async fn collect_doctor_report(
             severity: "warn".to_string(),
             check: "gpu".to_string(),
             message: format!(
-                "No supported GPU backend detected (backend={effective_backend}). Local inference requires CUDA, ROCm, Metal, or Intel GPU support."
+                "No supported backend detected (backend={effective_backend}). Local inference requires CUDA, ROCm, Metal, Intel, or host (CPU) support."
             ),
             remediation: Some(
                 "Verify GPU drivers (nvidia-smi / /dev/kfd / Intel DRM) or pass --backend if overriding."
