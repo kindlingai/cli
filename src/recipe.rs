@@ -55,6 +55,7 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
 // - `reads` is restricted to "cached", "direct", or "mmap".
 // - `read_threads` is restricted to positive integers.
 // - `attic`, `no_host_embed` and `allow_weight_streaming` are restricted to boolean values.
+// - `classes` is restricted to a non-empty safe string or non-empty array of safe strings.
 const ALLOWED_SERVE: &[&str] = &[
     "task",
     "served_model_name",
@@ -84,6 +85,7 @@ const ALLOWED_SERVE: &[&str] = &[
     "prefix_marks",
     "guided",
     "image_size",
+    "classes",
     "voc_strides",
     "default_reasoning_effort",
     "default_thinking_budget",
@@ -463,6 +465,19 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
                 })?;
                 served_model_name = Some(s.to_string());
             }
+            "classes" => match v {
+                toml::Value::String(s) if !s.trim().is_empty() => {}
+                toml::Value::Array(items)
+                    if !items.is_empty()
+                        && items
+                            .iter()
+                            .all(|item| item.as_str().is_some_and(|s| !s.trim().is_empty())) => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.classes` must be a non-empty string or non-empty array of non-empty strings"
+                    )));
+                }
+            },
             _ => {}
         }
         check_strings_recursive(v, &format!("{ctx}.{k}"), false)?;

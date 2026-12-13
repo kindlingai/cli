@@ -145,6 +145,38 @@ file = "yolo26s-pose.pt"
 }
 
 #[test]
+fn accepts_and_rejects_serve_classes() {
+    let ok = [
+        "[serve]\ntask = \"detect\"\nclasses = \"person,car,paper bag,wheelie bin\"\n",
+        "[serve]\ntask = \"detect\"\nclasses = [\"person\", \"car\", \"paper bag\", \"wheelie bin\"]\n",
+        "[weights.extra]\nclip = \"kindlingai/mobileclip2-b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\ntask = \"detect\"\nclasses = \"person,dog\"\n",
+        "[profile.custom.serve]\nclasses = [\"person\", \"bicycle\"]\n[profile.default]\nunset = [\"classes\"]\n",
+    ];
+    for toml in ok {
+        assert_eq!(check(toml), Ok(()), "{toml}");
+    }
+
+    let bad = [
+        "[serve]\nclasses = \"\"\n",
+        "[serve]\nclasses = \"   \"\n",
+        "[serve]\nclasses = []\n",
+        "[serve]\nclasses = [\"\"]\n",
+        "[serve]\nclasses = [\"person\", \"  \"]\n",
+        "[serve]\nclasses = 42\n",
+        "[serve]\nclasses = true\n",
+        "[serve]\nclasses = [\"person\", 123]\n",
+        "[serve]\nclasses = \"/etc/passwd\"\n",
+        "[serve]\nclasses = \"../classes.txt\"\n",
+        "[serve]\nclasses = [\"person\", \"a/b\"]\n",
+        "[serve]\nclasses = \"~classes\"\n",
+        "[serve]\nclasses = \".hidden\"\n",
+    ];
+    for toml in bad {
+        assert!(check(toml).is_err(), "accepted {toml}");
+    }
+}
+
+#[test]
 fn rejects_unsafe_draft_tables() {
     for toml in [
         "[draft]\nmodule = \"x\"\n",
