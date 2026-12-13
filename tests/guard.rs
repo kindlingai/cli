@@ -430,6 +430,57 @@ async fn guard_admission_two_instances_exceed_total_minus_headroom() {
 }
 
 #[tokio::test]
+async fn serve_crash_is_visible_during_backoff_and_clears_on_retry() {
+    let dir = temp_state_dir("serve-crash");
+    let paths = Paths::with_root(dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+    let wrapper = dir.join("fail-once.sh");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$3\" = serve ] && mkdir '{}' 2>/dev/null; then exit 1; fi\nexec '{}' \"$@\"\n",
+        dir.join("first-attempt").display(),
+        fake_tesserax_bin().display()
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        wrapper,
+        "0.6.7".to_string(),
+        true,
+        20 * GIB,
+        MockDiskReader::new(500 * GIB),
+        MetricsStore::new(),
+    );
+    let id = "aaaa44440001";
+    sup.apply_desired(DesiredState {
+        settings: default_settings(8 * GIB),
+        instances: vec![make_instance(id, "demo", 1, 8 * GIB, GIB, false)],
+        ..Default::default()
+    })
+    .await;
+
+    let mut saw_backoff = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = &sup.statuses().await[0];
+        if status.state == InstanceState::Running {
+            assert_eq!(status.reason, None);
+            break;
+        }
+        if status.reason == Some(InstanceReason::Crashed) {
+            assert_eq!(status.state, InstanceState::Loading);
+            assert!(!paths.halted_file().exists());
+            saw_backoff = true;
+        }
+        assert!(Instant::now() < deadline, "retry did not recover");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    sup.stop_all().await;
+    let _ = fs::remove_dir_all(dir);
+    assert!(saw_backoff);
+}
+
+#[tokio::test]
 async fn guard_watchdog_stops_newest_only_and_waits_for_start_seq_rise() {
     let state_dir = temp_state_dir("watchdog");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);

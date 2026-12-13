@@ -66,7 +66,8 @@ use kindling::net::interfaces;
 use kindling::osproc;
 use kindling::paths::{Paths, read_trimmed_secret, write_atomic};
 use kindling::proto::{
-    DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, LocalStatus, UpdateSpec,
+    DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, InstanceReason, InstanceState,
+    LocalStatus, UpdateSpec,
 };
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
 use kindling::recipe::{is_valid_model_name, parse_knobs};
@@ -2471,10 +2472,19 @@ async fn cmd_ps(json_out: bool, state_dir: Option<PathBuf>) -> Result<()> {
                 "ID", "MODEL", "STATE", "RESIDENT"
             );
             for inst in &status.instances {
-                let reason = inst
-                    .reason
-                    .map(|r| format!("{r:?}"))
-                    .unwrap_or_else(|| "-".to_string());
+                let reason = match (inst.state, inst.reason) {
+                    (
+                        InstanceState::Fetching | InstanceState::Loading,
+                        Some(InstanceReason::Crashed),
+                    ) => {
+                        format!(
+                            "Crashed (retrying; see `kindling logs {}`)",
+                            inst.instance_id
+                        )
+                    }
+                    (_, Some(r)) => format!("{r:?}"),
+                    (_, None) => "-".to_string(),
+                };
                 println!(
                     "{:<14} {:<24} {:<10} {:<12} {}",
                     inst.instance_id,

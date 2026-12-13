@@ -2127,6 +2127,19 @@ impl Supervisor {
             return false;
         }
 
+        // Keep the budget reserved during backoff. The next fetch or serve attempt
+        // clears the reason; only exhausting the retry limit is terminal.
+        self.update_instance(id, |m| {
+            if m.state == InstanceState::Running {
+                m.state = InstanceState::Loading;
+                m.resident_bytes = 0;
+                m.load_seconds = None;
+            }
+            m.reason = Some(InstanceReason::Crashed);
+            m.progress = None;
+        })
+        .await;
+
         let delay_idx = crash_times
             .len()
             .saturating_sub(1)
