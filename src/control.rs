@@ -4,7 +4,7 @@ use crate::ipc;
 use crate::link::ActiveLink;
 use crate::local_state::{
     LocalInstance, generate_instance_id, is_linked, load_or_default_local_config, recipe_workload,
-    save_local_config,
+    save_local_config, validate_standalone_bind,
 };
 use crate::machine::MachineProbe;
 use crate::paths::{InstallMode, Paths};
@@ -320,6 +320,12 @@ async fn handle_control_request(
 
         if let Some(bind) = add_req.bind.filter(|b| !b.trim().is_empty()) {
             cfg.settings.bind = bind;
+        }
+        if let Err(err) = validate_standalone_bind(&cfg.settings.bind) {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error": "invalid_bind", "message": err.to_string()}),
+            );
         }
         if let Some(port) = add_req.port
             && port > 0
@@ -848,25 +854,26 @@ mod tests {
         assert!(status.instances.is_empty());
 
         // POST /instances
-        let added = client_add_instance(
-            &sock,
-            &AddInstanceRequest {
-                id: Some("aaaa1111bbbb".to_string()),
-                model_name: "demo-llm".to_string(),
-                recipe_source: Some("demo-recipe".to_string()),
-                recipe_toml: sample_recipe("demo-llm"),
-                workload: Some("llm".to_string()),
-                profile: None,
-                budget_bytes: None,
-                disk_bytes: None,
-                gated: false,
-                knobs: InstanceKnobs::default(),
-                bind: None,
-                port: Some(8091),
-            },
-        )
-        .await
-        .unwrap();
+        let mut request = AddInstanceRequest {
+            id: Some("aaaa1111bbbb".to_string()),
+            model_name: "demo-llm".to_string(),
+            recipe_source: Some("demo-recipe".to_string()),
+            recipe_toml: sample_recipe("demo-llm"),
+            workload: Some("llm".to_string()),
+            profile: None,
+            budget_bytes: None,
+            disk_bytes: None,
+            gated: false,
+            knobs: InstanceKnobs::default(),
+            bind: Some("0.0.0.0".to_string()),
+            port: Some(8091),
+        };
+        let err = client_add_instance(&sock, &request).await.unwrap_err();
+        assert!(err.to_string().contains("--host 127.0.0.1"));
+        assert!(load_local_config(&paths).unwrap().is_none());
+
+        request.bind = None;
+        let added = client_add_instance(&sock, &request).await.unwrap();
         assert_eq!(added.id, "aaaa1111bbbb");
         assert_eq!(added.model_name, "demo-llm");
 

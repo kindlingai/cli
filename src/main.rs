@@ -42,7 +42,7 @@ use kindling::loader::{
 };
 use kindling::local_state::{
     LocalInstance, generate_instance_id, is_linked, load_local_config,
-    load_or_default_local_config, recipe_workload, save_local_config,
+    load_or_default_local_config, recipe_workload, save_local_config, validate_standalone_bind,
 };
 use kindling::logs;
 use kindling::machine::{
@@ -2202,6 +2202,10 @@ async fn cmd_serve(
             created.id
         );
         return Ok(());
+    }
+
+    if detach {
+        validate_standalone_bind(&host)?;
     }
 
     let resolved = resolve_recipe_target(

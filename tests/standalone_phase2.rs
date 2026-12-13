@@ -804,6 +804,23 @@ fn wait_for_log_line(log: &std::path::Path, needle: &str) -> bool {
 }
 
 #[test]
+fn detached_serve_rejects_non_loopback_before_resolving_recipe() {
+    let state_dir = temp_dir("lan");
+    let out = Command::new(kindling_bin())
+        .arg("serve")
+        .arg(state_dir.join("missing.toml"))
+        .args(["-d", "--host", "0.0.0.0", "--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--host 127.0.0.1"), "{err}");
+    assert!(!state_dir.join("local.toml").exists());
+    let _ = fs::remove_dir_all(state_dir);
+}
+
+#[test]
 fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
     let base = temp_dir("detach-profile");
     let state_dir = base.join("state");

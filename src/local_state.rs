@@ -19,6 +19,17 @@ fn default_bind() -> String {
     "127.0.0.1".to_string()
 }
 
+pub fn validate_standalone_bind(bind: &str) -> Result<()> {
+    if !crate::proxy::is_loopback_bind(bind) {
+        bail!(
+            "Standalone `kindling serve -d` requires a loopback address: the proxy requires API keys \
+             for non-loopback binds, but standalone mode has none. Use `--host 127.0.0.1` or \
+             configure LAN access and API keys through Portal."
+        );
+    }
+    Ok(())
+}
+
 fn default_port() -> u16 {
     8080
 }
