@@ -466,7 +466,7 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
                 served_model_name = Some(s.to_string());
             }
             "classes" => match v {
-                toml::Value::String(s) if !s.trim().is_empty() => {}
+                toml::Value::String(s) if s.split(',').any(|p| !p.trim().is_empty()) => {}
                 toml::Value::Array(items)
                     if !items.is_empty()
                         && items
@@ -474,7 +474,7 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
                             .all(|item| item.as_str().is_some_and(|s| !s.trim().is_empty())) => {}
                 _ => {
                     return Err(RecipeError::new(format!(
-                        "`{ctx}.classes` must be a non-empty string or non-empty array of non-empty strings"
+                        "`{ctx}.classes` must be a non-empty class list string or non-empty array of non-empty strings"
                     )));
                 }
             },

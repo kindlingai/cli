@@ -159,6 +159,8 @@ fn accepts_and_rejects_serve_classes() {
     let bad = [
         "[serve]\nclasses = \"\"\n",
         "[serve]\nclasses = \"   \"\n",
+        "[serve]\nclasses = \",,,\"\n",
+        "[serve]\nclasses = \" , , \"\n",
         "[serve]\nclasses = []\n",
         "[serve]\nclasses = [\"\"]\n",
         "[serve]\nclasses = [\"person\", \"  \"]\n",
