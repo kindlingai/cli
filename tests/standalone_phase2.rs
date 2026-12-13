@@ -803,6 +803,24 @@ fn wait_for_log_line(log: &std::path::Path, needle: &str) -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn logs_without_daemon_file_or_journal_points_to_foreground_output() {
+    let dir = temp_dir("no-journal");
+    let out = Command::new(kindling_bin())
+        .args(["logs", "--state-dir"])
+        .arg(&dir)
+        .env("PATH", &dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("journalctl"), "{err}");
+    assert!(err.contains("kindling daemon run"), "{err}");
+    assert!(err.contains("kindling logs <id>"), "{err}");
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[test]
 fn detached_serve_rejects_non_loopback_before_resolving_recipe() {
     let state_dir = temp_dir("lan");
