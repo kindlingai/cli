@@ -1,257 +1,112 @@
-# Publishes a release to npm. Runs on main only:
-# - automatically after a successful push-triggered release run on main, for the release tag
-#   whose commit is exactly that run's commit;
-# - on workflow_dispatch by a release owner, for any release tag whose commit is on main.
-# Stage the exact release commit. Use this workflow's OIDC publisher even on retries of older tags.
-# Reruns need a release owner (scripts/release-guard.sh). Publishing jobs run in the
-# cli-release environment.
 name: npm-publish
 
 on:
   workflow_run:
-    workflows: ["release"]
+    workflows: [release]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Release tag on main to publish to npm (e.g. v0.3.2)'
-        required: true
+      version:
+        description: Resume a staged canary (X.Y.Z)
         type: string
-      dry_run:
-        description: 'Stage packages and run npm publish --dry-run without publishing'
-        required: false
-        type: boolean
-        default: false
+        required: true
 
 permissions:
+  actions: read
   contents: read
 
+concurrency:
+  group: cli-delivery
+  cancel-in-progress: false
+
+env:
+  EVENT_NAME: ${{ github.event_name }}
+  RUN_ATTEMPT: ${{ github.run_attempt }}
+  TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+  BUILD_RUN: ${{ github.event.workflow_run.id }}
+  CHANNEL: canary
+
 jobs:
-  prepare:
-    name: Prepare release metadata
-    # Only a successful push-triggered run of this repository's release workflow on main.
+  candidate:
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.path == '.github/workflows/release.yml' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/release.yml' &&
+      contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
     outputs:
-      should_publish: ${{ steps.meta.outputs.should_publish }}
-      tag: ${{ steps.meta.outputs.tag }}
-      sha: ${{ steps.meta.outputs.sha }}
-      version: ${{ steps.meta.outputs.version }}
-      dist_tag: ${{ steps.meta.outputs.dist_tag }}
-      dry_run: ${{ steps.meta.outputs.dry_run }}
-      platforms: ${{ steps.meta.outputs.platforms }}
+      version: ${{ steps.resolve.outputs.version }}
     steps:
-      # Trusted main commit: the guard script and the tag resolution come from here.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/release-guard.sh authorize
+          if [[ -n $BUILD_RUN ]]; then
+            status=$(gh api "repos/{owner}/{repo}/actions/runs/$BUILD_RUN/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "Publish GitHub Release") | .conclusion')
+            if [[ $status == skipped ]]; then exit 0; fi
+            [[ $status == success ]]
+            gh run download "$BUILD_RUN" -n candidate -D dist
+            VERSION=$(jq -er --arg run "$BUILD_RUN" 'select(.run == $run) | .version' dist/cli-candidate.json)
+          fi
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  deliver:
+    name: Canary v${{ needs.candidate.outputs.version }}
+    needs: candidate
+    if: needs.candidate.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: cli-release
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    outputs:
+      record: ${{ steps.publish.outputs.record }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
           fetch-depth: 0
           persist-credentials: false
+      - id: publish
+        uses: ./.github/actions/deliver
+        with:
+          version: ${{ needs.candidate.outputs.version }}
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
 
-      - name: Require main, and a release owner for dispatch and reruns
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-        run: scripts/release-guard.sh authorize
+  verify:
+    needs: deliver
+    uses: ./.github/workflows/verify.yml
+    with:
+      channel: canary
+      record: ${{ needs.deliver.outputs.record }}
 
-      - name: Resolve release tag to a commit on main
-        id: meta
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          WF_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_run" ]; then
-            dry_run="false"
-            printf '%s' "$WF_HEAD_SHA" | grep -qE '^[0-9a-f]{40}$' || { echo "::error::Bad head sha."; exit 1; }
-            # The release commit carries the version it tags; any other main push has no release.
-            cargo_ver=$(git show "${WF_HEAD_SHA}:Cargo.toml" | awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }')
-            tag="v${cargo_ver}"
-            sha=""
-            if sha=$(scripts/release-guard.sh resolve "$tag" 2>/dev/null) && [ "$sha" = "$WF_HEAD_SHA" ] \
-              && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              :
-            else
-              echo "No release for ${WF_HEAD_SHA}; skipping npm publish."
-              echo "should_publish=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          else
-            tag="$INPUT_TAG"
-            dry_run="${INPUT_DRY_RUN:-false}"
-            sha=$(scripts/release-guard.sh resolve "$tag")
-          fi
-
-          ver="${tag#v}"
-          dist_tag="latest"
-          case "$ver" in
-            *-*) dist_tag="next" ;;
-          esac
-
-          # Retry old tags with the platforms their wrappers actually shipped.
-          platforms=$(git show "${sha}:npm/cli/package.json" \
-            | jq -c '.optionalDependencies |
-                ["darwin-arm64","linux-x64","linux-arm64"] +
-                (if has("@kindlingai/cli-win32-x64") then ["win32-x64"] else [] end)')
-          {
-            echo "platforms=$platforms"
-            echo "should_publish=true"
-            echo "tag=$tag"
-            echo "sha=$sha"
-            echo "version=$ver"
-            echo "dist_tag=$dist_tag"
-            echo "dry_run=$dry_run"
-          } >> "$GITHUB_OUTPUT"
-
-  npm-platform:
-    # One leg per platform package so legs publish in parallel and reruns retry only failed legs.
-    name: npm (@kindlingai/cli-${{ matrix.platform }})
-    needs: [prepare]
-    if: needs.prepare.outputs.should_publish == 'true' && github.ref == 'refs/heads/main' && (github.run_attempt == '1' || github.triggering_actor == 'coffee-the-dev' || github.triggering_actor == 'mmastrac')
-    environment: cli-release
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
+  receipt:
+    name: Canary verified
+    needs: [deliver, verify]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency:
-      group: npm-publish-${{ needs.prepare.outputs.version }}-${{ matrix.platform }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      TAG: ${{ needs.prepare.outputs.tag }}
-      VERSION: ${{ needs.prepare.outputs.version }}
-      DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
-      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
-      PLATFORM: ${{ matrix.platform }}
-      PKG: "@kindlingai/cli-${{ matrix.platform }}"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
-
-      - name: Download release tarball and verify SHA256SUMS
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          dist_dir="$RUNNER_TEMP/dist"
-          rm -rf "$dist_dir"
-          mkdir -p "$dist_dir"
-
-          # npm key is win32-x64, the release asset is windows-x64
-          ASSET=${PLATFORM/win32-x64/windows-x64}
-          file="kindling-${VERSION}-${ASSET}.tar.gz"
-          gh release download "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --dir "$dist_dir" \
-            --pattern "$file" \
-            --pattern "SHA256SUMS"
-
-          if [ ! -f "$dist_dir/$file" ]; then
-            echo "::error::Missing release asset: $file"
-            exit 1
-          fi
-
-          line=$(awk -v f="$file" '$2 == f || $2 == ("*" f) { print $1 "  " f; exit }' "$dist_dir/SHA256SUMS")
-          if [ -z "$line" ]; then
-            echo "::error::Missing SHA256SUMS entry for $file"
-            exit 1
-          fi
-
-          printf '%s\n' "$line" > "$dist_dir/expected.sha256"
-          (cd "$dist_dir" && sha256sum -c expected.sha256)
-
-      - name: Stage platform package
-        run: |
-          set -euo pipefail
-          node scripts/npm-stage.mjs \
-            --version "$VERSION" \
-            --dist "$RUNNER_TEMP/dist" \
-            --out "$RUNNER_TEMP/npm-stage" \
-            --only "$PKG"
-
-      - name: Use the current publisher for older releases
-        if: github.sha != needs.prepare.outputs.sha
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -H 'Accept:application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/npm-publish-one.sh?ref=$GITHUB_SHA" > scripts/npm-publish-one.sh
-
-      - name: Publish platform package and wait until npm serves it
-        env:
-          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-        run: sh scripts/npm-publish-one.sh "$PKG" "$RUNNER_TEMP/npm-stage/$PKG"
-
-  npm-wrapper:
-    # Wrappers publish after all platform packages are live on npm.
-    name: npm (${{ matrix.pkg }})
-    needs: [prepare, npm-platform]
-    if: needs.prepare.outputs.should_publish == 'true' && github.ref == 'refs/heads/main' && (github.run_attempt == '1' || github.triggering_actor == 'coffee-the-dev' || github.triggering_actor == 'mmastrac')
     environment: cli-release
-    strategy:
-      fail-fast: false
-      matrix:
-        pkg: ["@kindlingai/cli", "kindlingai"]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency:
-      group: npm-publish-${{ needs.prepare.outputs.version }}-${{ matrix.pkg }}
-      cancel-in-progress: false
     permissions:
-      contents: read
-      id-token: write
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
-      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
-      PKG: ${{ matrix.pkg }}
+      contents: write
+      actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
-
-      - name: Stage wrapper package
-        run: |
-          set -euo pipefail
-          node scripts/npm-stage.mjs \
-            --version "$VERSION" \
-            --out "$RUNNER_TEMP/npm-stage" \
-            --only "$PKG"
-
-      - name: Use the current publisher for older releases
-        if: github.sha != needs.prepare.outputs.sha
+      - name: Attach verified canary evidence
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -H 'Accept:application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/npm-publish-one.sh?ref=$GITHUB_SHA" > scripts/npm-publish-one.sh
-
-      - name: Publish wrapper package
-        env:
-          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-        run: sh scripts/npm-publish-one.sh "$PKG" "$RUNNER_TEMP/npm-stage/$PKG"
+          RECORD: ${{ needs.deliver.outputs.record }}
+        run: |
+          scripts/release-guard.sh authorize
+          python3 scripts/delivery.py finish

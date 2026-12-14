@@ -41,7 +41,26 @@ brew trust kindlingai/tap   # required on Homebrew 7+ for third-party taps
 brew install kindlingai/tap/kindling
 ```
 
-Prebuilt release tarballs for `linux-x64`, `linux-arm64`, and `darwin-arm64` are published on the [GitHub Releases](https://github.com/kindlingai/cli/releases) page.
+The [GitHub releases](https://github.com/kindlingai/cli/releases) include slim archives for Linux x64 and arm64, Apple Silicon and Windows x64. Ordinary installs use stable. Choose one install method. The two Homebrew formulas install the same command and conflict.
+
+| Route | Stable | Canary |
+| --- | --- | --- |
+| Shell | `curl -fsSL https://app.kindlingai.dev/install \| sh` | `curl -fsSL https://app.kindlingai.dev/install \| sh -s -- --channel canary` |
+| PowerShell | `irm https://app.kindlingai.dev/install.ps1 \| iex` | `& ([scriptblock]::Create((irm https://app.kindlingai.dev/install.ps1))) -Channel canary` |
+| npm | `npm i -g kindlingai` or `npm i -g @kindlingai/cli` | `npm i -g kindlingai@canary` or `npm i -g @kindlingai/cli@canary` |
+| Homebrew | `brew install kindlingai/tap/kindling` | `brew install kindlingai/tap/kindling-canary` |
+
+Switch from npm `next` by installing `@canary` explicitly. New candidates leave `next` untouched. Candidates use final versions, so exact versions and matching semver ranges can resolve them before promotion. Use `latest` for the approved npm default. Installer channel flags select this install only.
+
+### Release operations
+
+Release Please allocates versions. Use `fix(deps):`, `deps:` or `build:` for release-relevant dependency changes. Only new, verified bot PRs limited to release metadata enter auto-merge under branch rules. Existing held PRs stay manual. Keep `cli-release` restricted to `main`. For all four platform packages and both launchers, configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing) for `kindlingai/cli` and environment `cli-release`: allow publish and dist-tag for `npm-publish.yml`, and dist-tag only for `promote.yml`.
+
+1. `release` tests the protected tag, builds once, seals `cli-candidate.json` and `SHA256SUMS`, then publishes a non-latest prerelease. Retry failed jobs to reuse sealed bytes. A release owner can resume an empty draft by tag from `main`.
+2. `npm-publish` stages signed downloads, npm `canary` and the canary formula. The signed downloads include Tesserax on Unix for older clients. Fresh installs and readbacks gate `cli-canary.json`. To resume, run `npm-publish` on `main` with the same `X.Y.Z`.
+3. Review the candidate commit, checksums and canary run. A release owner runs **Promote CLI** on `main` with `X.Y.Z`. It checks the prior stable and current canary, advances existing npm versions (platforms first), Homebrew and signed downloads, checks installs, then switches GitHub latest. No rebuild or version edit.
+
+The registries cannot switch atomically. If promotion stops, pause new releases and rerun Promote for that version. It accepts an already completed destination only with matching bytes. For conflicting content, mark the release body `WITHDRAWN` and issue a higher patch. Never replace an asset or rerun an old stable-writing workflow.
 
 ## Contribute to Campfire
 

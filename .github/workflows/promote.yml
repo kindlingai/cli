@@ -1,0 +1,73 @@
+name: Promote CLI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Verified canary version to promote (X.Y.Z)
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: cli-delivery
+  cancel-in-progress: false
+
+env:
+  EVENT_NAME: ${{ github.event_name }}
+  RUN_ATTEMPT: ${{ github.run_attempt }}
+  TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+  CHANNEL: stable
+
+jobs:
+  deliver:
+    name: Promote v${{ inputs.version }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    environment: cli-release
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    outputs:
+      record: ${{ steps.publish.outputs.record }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: publish
+        uses: ./.github/actions/deliver
+        with:
+          version: ${{ inputs.version }}
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+
+  verify:
+    needs: deliver
+    uses: ./.github/workflows/verify.yml
+    with:
+      channel: stable
+      record: ${{ needs.deliver.outputs.record }}
+
+  latest:
+    name: Confirm stable and switch GitHub latest
+    needs: [deliver, verify]
+    runs-on: ubuntu-latest
+    environment: cli-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD: ${{ needs.deliver.outputs.record }}
+        run: |
+          scripts/release-guard.sh authorize
+          python3 scripts/delivery.py finish

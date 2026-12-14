@@ -31,7 +31,7 @@ no() { # no <name> <cmd...>: must fail
 }
 # shellcheck disable=SC2329 # invoked via ok/no
 auth() { # auth <event> <ref> <attempt> <actor>
-  EVENT_NAME="$1" GITHUB_REF="$2" RUN_ATTEMPT="$3" TRIGGERING_ACTOR="$4" "$guard" authorize
+  EVENT_NAME="$1" GITHUB_REF="$2" RUN_ATTEMPT="$3" TRIGGERING_ACTOR="$4" GITHUB_ACTOR="${5:-$4}" "$guard" authorize
 }
 
 ok "push main first attempt" auth push refs/heads/main 1 writer
@@ -42,6 +42,7 @@ no "workflow_run rerun by writer" auth workflow_run refs/heads/main 3 writer
 no "dispatch by writer" auth workflow_dispatch refs/heads/main 1 writer
 ok "dispatch by owner a" auth workflow_dispatch refs/heads/main 1 owner-a
 ok "dispatch by owner b" auth workflow_dispatch refs/heads/main 1 owner-b
+no "dispatch rerun by another owner" auth workflow_dispatch refs/heads/main 2 owner-b owner-a
 no "dispatch by unknown user" auth workflow_dispatch refs/heads/main 1 nobody
 no "dispatch from branch" auth workflow_dispatch refs/heads/feature 1 owner-a
 no "push of a tag" auth push refs/tags/v1.2.3 1 owner-a

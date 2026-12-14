@@ -1,0 +1,94 @@
+name: Deliver CLI candidate
+description: Verify the staged release, preflight all stable destinations and resume exact writes.
+inputs:
+  version:
+    description: Final release version
+    required: true
+  client-id:
+    description: Release app client ID
+    required: true
+  private-key:
+    description: Release app private key
+    required: true
+outputs:
+  record:
+    description: Exact signed request identity
+    value: ${{ steps.candidate.outputs.record }}
+runs:
+  using: composite
+  steps:
+    - id: candidate
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        scripts/release-guard.sh authorize
+        python3 scripts/delivery.py resolve
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ steps.candidate.outputs.sha }}
+        path: source
+        persist-credentials: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      with:
+        node-version: 24.24.0
+        package-manager-cache: false
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        PREVIOUS: ${{ steps.candidate.outputs.previous }}
+        RECORD: ${{ steps.candidate.outputs.record }}
+        REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+      run: |
+        set -euo pipefail
+        python3 scripts/delivery.py source
+        npm install -g npm@11.21.3
+        printf 'VERSION=%s\nPREVIOUS=%s\nRECORD=%s\nREPO_VISIBILITY=%s\n' "$VERSION" "$PREVIOUS" "$RECORD" "$REPO_VISIBILITY" >> "$GITHUB_ENV"
+        if [[ $CHANNEL == stable ]]; then
+          bash scripts/npm-channel.sh prepare "$VERSION" "$PWD/dist" "$PWD/source"
+          bash scripts/brew-channel.sh prepare "$VERSION" "$PWD/dist"
+        else
+          bash scripts/npm-channel.sh preflight "$VERSION" "$PWD/dist" "$PWD/source"
+        fi
+    - id: signer
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: kindlingai
+        repositories: kindling-private
+        permission-contents: write
+    - name: Verify signed staging before changing package tags
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.signer.outputs.token }}
+      run: |
+        if [[ $CHANNEL == stable ]]; then
+          python3 scripts/delivery.py prepare
+        else
+          python3 scripts/delivery.py canary
+        fi
+    - id: tap
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: kindlingai
+        repositories: homebrew-tap
+        permission-contents: write
+    - name: Publish platforms then launchers using OIDC
+      shell: bash
+      run: bash scripts/npm-channel.sh "$CHANNEL" "$VERSION" "$PWD/dist" "$PWD/source"
+    - name: Publish verified formula
+      shell: bash
+      env:
+        TAP_TOKEN: ${{ steps.tap.outputs.token }}
+      run: bash scripts/brew-channel.sh "$CHANNEL" "$VERSION" "$PWD/dist"
+    - name: Advance signed stable and check the matching receipt
+      if: env.CHANNEL == 'stable'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.signer.outputs.token }}
+      run: python3 scripts/delivery.py stable
