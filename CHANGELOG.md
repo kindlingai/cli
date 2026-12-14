@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.8](https://github.com/kindlingai/cli/compare/v0.4.7...v0.4.8) (2026-12-14)
+
+
+### Features
+
+* **metrics:** report aggregate realtime sessions and voice latency ([#83](https://github.com/kindlingai/cli/issues/83)) ([4b0db98](https://github.com/kindlingai/cli/commit/4b0db9881772f9b1326a394773d081f94d3e4b91))
+* **serve:** validate and launch single-host Live Voice recipes ([#86](https://github.com/kindlingai/cli/issues/86)) ([c425a18](https://github.com/kindlingai/cli/commit/c425a183e232554ced98a81356e10b795b60c50a))
+
+
+### Bug Fixes
+
+* **proxy:** select conversation and speech models by capability ([#84](https://github.com/kindlingai/cli/issues/84)) ([4364bea](https://github.com/kindlingai/cli/commit/4364bea34422f9da10b964c894d8a7123dd344f4))
+
 ## [0.4.7](https://github.com/kindlingai/cli/compare/v0.4.6...v0.4.7) (2026-12-14)
 
 
