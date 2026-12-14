@@ -180,6 +180,22 @@ pub fn tesserax_supports_mentat(tesserax_version: &str) -> bool {
     cur >= min
 }
 
+/// First `tesserax` release whose `serve --task live` and `size` accept a live recipe.
+pub const MIN_TESSERAX_LIVE_VERSION: &str = "0.8.0";
+
+/// Returns true if `tesserax_version` is `>= 0.8.0`. The compiled-in `TESSERAX_VERSION` is never
+/// bumped past what a release ships, so the installed runtime decides.
+pub fn tesserax_supports_live(tesserax_version: &str) -> bool {
+    let clean = tesserax_version.trim().trim_start_matches('v');
+    let (Ok(cur), Ok(min)) = (
+        semver::Version::parse(clean),
+        semver::Version::parse(MIN_TESSERAX_LIVE_VERSION),
+    ) else {
+        return false;
+    };
+    cur >= min
+}
+
 /// Returns `Some((mentat_spec, control_addr))` when the cluster should launch using
 /// `tesserax serve --mentat` instead of static `--rank`/`--peers`.
 pub fn should_use_mentat_cluster<'a>(

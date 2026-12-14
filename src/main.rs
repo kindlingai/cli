@@ -25,7 +25,10 @@ use kindling::control::{
 };
 use kindling::doctor::{collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
-use kindling::guard::{SysinfoMemoryReader, append_knob_flags, probe_size, run_watchdog};
+use kindling::guard::{
+    MIN_TESSERAX_LIVE_VERSION, SysinfoMemoryReader, append_knob_flags, probe_size, run_watchdog,
+    tesserax_supports_live,
+};
 use kindling::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use kindling::install_origin::detect_install_origin;
 use kindling::link::{
@@ -70,6 +73,7 @@ use kindling::proto::{
     LocalStatus, UpdateSpec,
 };
 use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
+use kindling::recipe::LIVE_WORKLOAD;
 use kindling::recipe::{is_valid_model_name, parse_knobs};
 use kindling::recipes_cli::{
     ListFilters, check_recipe_path, fetch_entry_recipe_toml, fetch_index, fetch_recipe_folder,
@@ -1555,6 +1559,10 @@ async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> String {
     // External and legacy binaries may predate flags supported by the download pin.
     let mut cmd = TokioCommand::new(bin);
     apply_base_env(cmd.as_std_mut(), paths.root());
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("FAKE_VERSION") {
+        cmd.env("FAKE_VERSION", v);
+    }
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1569,6 +1577,30 @@ async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> String {
         return version.to_owned();
     }
     "unknown".to_owned()
+}
+
+/// Refuses a live recipe before anything downloads or launches when the installed engine
+/// predates `--task live`.
+async fn require_live_engine(
+    paths: &Paths,
+    tesserax: Option<&Path>,
+    recipe_toml: &str,
+    profile: Option<&str>,
+) -> Result<()> {
+    if recipe_workload(recipe_toml, profile)? != LIVE_WORKLOAD {
+        return Ok(());
+    }
+    let version = match resolve_tesserax_bin_with_override(paths, tesserax) {
+        Some(bin) => runtime_tesserax_version(paths, &bin).await,
+        None => resolve_installed_tesserax_version(paths, None),
+    };
+    if !tesserax_supports_live(&version) {
+        bail!(
+            "live recipes need tesserax {MIN_TESSERAX_LIVE_VERSION} or newer but {version} is installed; \
+             install a newer engine with `kindling components install tesserax`"
+        );
+    }
+    Ok(())
 }
 
 async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -> Result<()> {
@@ -1902,6 +1934,13 @@ async fn cmd_run_model(
         git_ref.as_deref(),
     )
     .await?;
+    require_live_engine(
+        &paths,
+        tesserax.as_deref(),
+        &resolved.recipe_toml,
+        profile.as_deref(),
+    )
+    .await?;
 
     let bind_port = if port == 0 {
         pick_ephemeral_port(&host)?
@@ -2218,6 +2257,13 @@ async fn cmd_serve(
         knobs.served_model_name.as_deref(),
         repo.as_deref(),
         git_ref.as_deref(),
+    )
+    .await?;
+    require_live_engine(
+        &paths,
+        tesserax.as_deref(),
+        &resolved.recipe_toml,
+        profile.as_deref(),
     )
     .await?;
 

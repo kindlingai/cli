@@ -66,7 +66,10 @@ fn main() {
     };
 
     match subcmd {
-        "--version" => println!("tesserax {} commit=test", kindling::tesserax_version()),
+        "--version" => println!(
+            "tesserax {} commit=test",
+            std::env::var("FAKE_VERSION").unwrap_or_else(|_| kindling::tesserax_version().into())
+        ),
         "machine" => cmd_machine(),
         "size" => cmd_size(recipe_dir.as_deref()),
         "fetch" => cmd_fetch(recipe_dir.as_deref()),

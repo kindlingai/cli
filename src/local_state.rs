@@ -3,7 +3,9 @@ use crate::proto::{
     DesiredDonate, DesiredInstance, DesiredSettings, DesiredState, DonateHours, InstanceKnobs,
     default_headroom_bytes,
 };
-use crate::recipe::{is_valid_instance_id, is_valid_model_name, parse_pinned_hf_parts};
+use crate::recipe::{
+    LIVE_WORKLOAD, effective_task, is_valid_instance_id, is_valid_model_name, parse_pinned_hf_parts,
+};
 use anyhow::{Context, Result, bail};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -218,7 +220,8 @@ impl LocalConfig {
             },
             headroom_bytes,
             auto_update: false,
-            realtime: false,
+            // `/v1/realtime` is on only while a live instance can answer it.
+            realtime: self.instances.iter().any(|i| i.workload == LIVE_WORKLOAD),
             playground: false,
         };
 
@@ -448,21 +451,17 @@ pub fn sanitize_model_name(raw: &str) -> String {
     }
 }
 
-/// Proxy workload for a recipe: its `[serve].task` (or the chosen profile's `[serve].task`)
-/// mapped to a workload name; `generate` and an absent task are `llm`. A `profile` that the
-/// recipe does not define is an error so a typo never reaches a detached daemon.
+/// Proxy workload for a recipe: its `[serve].task` as the chosen profile resolves it (the
+/// recipe's default profile when none is named) mapped to a workload name; `generate` and an
+/// absent task are `llm`. A `profile` that the recipe does not define is an error so a typo
+/// never reaches a detached daemon.
+// shortcut: host-filtered profile selection is not replayed here; `ValidatedRecipe::live_for`
+// refuses recipes whose candidates disagree on `live`.
 pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<String> {
     let table: toml::Table = recipe_toml.parse().context("recipe is not valid TOML")?;
-    let task_of = |serve: Option<&toml::Value>| {
-        serve
-            .and_then(|v| v.get("task"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    };
-    let mut task = task_of(table.get("serve"));
     if let Some(name) = profile {
         let profiles = table.get("profile").and_then(|v| v.as_table());
-        let Some(selected) = profiles.and_then(|p| p.get(name)) else {
+        if !profiles.is_some_and(|p| p.contains_key(name)) {
             let defined: Vec<&str> = profiles
                 .map(|p| p.keys().map(String::as_str).collect())
                 .unwrap_or_default();
@@ -473,12 +472,12 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
                 "recipe has no profile `{name}` (defined: {})",
                 defined.join(", ")
             );
-        };
-        task = task_of(selected.get("serve")).or(task);
+        }
     }
-    match task.as_deref() {
+    let profile = profile.or(table.get("default_profile").and_then(|v| v.as_str()));
+    match effective_task(&table, profile).as_deref() {
         None | Some("generate" | "chat") => Ok("llm".to_string()),
-        Some(t @ ("embed" | "image" | "transcribe" | "diarize" | "speech" | "detect")) => {
+        Some(t @ ("embed" | "image" | "transcribe" | "diarize" | "speech" | "detect" | "live")) => {
             Ok(t.to_string())
         }
         Some(other) => bail!("unsupported `[serve].task` `{other}`"),
@@ -664,5 +663,42 @@ mod tests {
         assert!(err.contains("big") && err.contains("small"), "{err}");
         assert!(recipe_workload("name = \"m\"\n", Some("x")).is_err());
         assert!(recipe_workload("[serve]\ntask = \"tune\"\n", None).is_err());
+    }
+
+    #[test]
+    fn live_recipe_maps_to_live_workload_through_default_profile_and_unset() {
+        let live = "default_profile = \"talk\"\n[serve]\ntask = \"embed\"\n\n[profile.talk.serve]\ntask = \"live\"\n\n[profile.plain]\nunset = [\"task\"]\n";
+        assert_eq!(recipe_workload(live, None).unwrap(), "live");
+        assert_eq!(recipe_workload(live, Some("talk")).unwrap(), "live");
+        assert_eq!(recipe_workload(live, Some("plain")).unwrap(), "llm");
+        let base = "[serve]\ntask = \"live\"\n";
+        assert_eq!(recipe_workload(base, None).unwrap(), "live");
+    }
+
+    #[test]
+    fn local_realtime_proxy_is_on_only_with_a_live_instance() {
+        let instance = |id: &str, name: &str, workload: &str| LocalInstance {
+            id: id.to_string(),
+            model_name: name.to_string(),
+            recipe_source: None,
+            recipe_toml: sample_recipe(name),
+            workload: workload.to_string(),
+            profile: None,
+            budget_bytes: 0,
+            disk_bytes: 0,
+            gated: false,
+            start_seq: 1,
+            knobs: InstanceKnobs::default(),
+        };
+        let mut cfg = LocalConfig::default();
+        assert!(!cfg.to_desired_state(64 * GIB, true).settings.realtime);
+        cfg.instances.push(instance("aaaa1111bbbb", "chat", "llm"));
+        cfg.instances
+            .push(instance("cccc2222dddd", "stt", "transcribe"));
+        assert!(!cfg.to_desired_state(64 * GIB, true).settings.realtime);
+        cfg.instances.push(instance("eeee3333ffff", "talk", "live"));
+        assert!(cfg.to_desired_state(64 * GIB, true).settings.realtime);
+        cfg.remove_matching("talk").unwrap();
+        assert!(!cfg.to_desired_state(64 * GIB, true).settings.realtime);
     }
 }
