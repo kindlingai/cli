@@ -1,0 +1,84 @@
+name: Verify CLI distribution
+on:
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        required: true
+      record:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ fromJSON(inputs.record).version }}
+  PREVIOUS: ${{ fromJSON(inputs.record).previous }}
+  CHANNEL: ${{ inputs.channel }}
+
+jobs:
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download published slim assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "v$VERSION" -D dist
+      - if: runner.os == 'Linux'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ fromJSON(inputs.record).sha }}
+          path: source
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Read back all npm packages and install both launchers
+        if: runner.os == 'Linux'
+        env:
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          npm install -g npm@11.21.3
+          bash scripts/npm-channel.sh "verify-$CHANNEL" "$VERSION" "$PWD/dist" "$PWD/source"
+      - name: Install from the public tap
+        if: runner.os == 'macOS'
+        run: bash scripts/brew-channel.sh "verify-$CHANNEL" "$VERSION" "$PWD/dist"
+
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Install via shell
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--user --dir "$RUNNER_TEMP/bin" --no-modify-path)
+          if [[ $CHANNEL == canary ]]; then args+=(--channel canary); fi
+          curl -fsSL https://app.kindlingai.dev/install | sh -s -- "${args[@]}"
+          test "$("$RUNNER_TEMP/bin/kindling" --version)" = "kindling $VERSION"
+      - name: Install via PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = [scriptblock]::Create((Invoke-RestMethod https://app.kindlingai.dev/install.ps1))
+          $options = @{User=$true; NoModifyPath=$true}
+          if ($env:CHANNEL -eq 'canary') { $options.Channel = 'canary' }
+          & $installer @options
+          $installed = & "$env:LOCALAPPDATA\Kindling\current\kindling.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $installed -ne "kindling $env:VERSION") { throw "Wrong install: $installed" }

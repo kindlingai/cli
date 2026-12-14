@@ -39,7 +39,9 @@ authorize() {
         require_owner "${TRIGGERING_ACTOR:-}"
       fi
       ;;
-    workflow_dispatch) require_owner "${TRIGGERING_ACTOR:-}" ;;
+    workflow_dispatch)
+      [ "${GITHUB_ACTOR:-}" = "${TRIGGERING_ACTOR:-}" ] || die "Original owner must retry."
+      require_owner "${TRIGGERING_ACTOR:-}" ;;
     *) die "Unsupported event for release workflows: ${EVENT_NAME:-}." ;;
   esac
 }
