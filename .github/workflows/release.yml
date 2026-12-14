@@ -62,12 +62,14 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
       - name: Queue only fresh release metadata under required checks
-        if: steps.pending.outputs.count == '0' && steps.rp.outputs.pr != ''
+        if: steps.pending.outputs.count == '0' && steps.rp.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          PR: ${{ fromJSON(steps.rp.outputs.pr).number }}
+          RELEASE_PR: ${{ steps.rp.outputs.pr }}
         run: |
           set -euo pipefail
+          # Actions evaluates env even for skipped steps. Parse only after the guard passes.
+          PR=$(jq -er '.number | select(type == "number" and . > 0 and . == floor)' <<< "$RELEASE_PR")
           gh api "repos/{owner}/{repo}/pulls/$PR" > "$RUNNER_TEMP/pr.json"
           jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
             .user.id == 360750344 and .head.repo.full_name == $repo and .base.ref == "main" and
