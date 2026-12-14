@@ -1,4 +1,4 @@
-use crate::proto::{RouteBucket, UsageBucket};
+use crate::proto::{RouteBucket, UsageBucket, VoiceBucket};
 use reqwest::Client;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,62 @@ pub fn hist_index(ms: u64) -> usize {
     12
 }
 
+/// Largest integer a JSON consumer reads exactly.
+const MAX_SAFE: u64 = (1 << 53) - 1;
+
+/// Finite upper bounds in ms of the voice-to-voice histogram; the 11th cell is +Inf.
+const VOICE_BOUNDS_MS: [u64; 10] = [200, 300, 400, 500, 600, 800, 1_000, 1_500, 2_000, 3_000];
+
+const REALTIME_ROUTE: &str = "/v1/realtime";
+
+fn add_safe(a: u64, b: u64) -> u64 {
+    a.saturating_add(b).min(MAX_SAFE)
+}
+
+fn merge_voice(dst: &mut VoiceBucket, src: &VoiceBucket) {
+    for (d, s) in dst
+        .voice_to_voice_hist
+        .iter_mut()
+        .zip(src.voice_to_voice_hist)
+    {
+        *d = add_safe(*d, s);
+    }
+    dst.asr_chunks = add_safe(dst.asr_chunks, src.asr_chunks);
+    dst.asr_misses = add_safe(dst.asr_misses, src.asr_misses);
+    dst.barge_ins = add_safe(dst.barge_ins, src.barge_ins);
+    dst.sessions = add_safe(dst.sessions, src.sessions);
+}
+
+/// Voice series of one scrape. `None` means absent or malformed, which leaves the previous
+/// reading in place instead of looking like a counter reset.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct VoiceReading {
+    hist: Option<[u64; 11]>,
+    asr_chunks: Option<u64>,
+    asr_misses: Option<u64>,
+    barge_ins: Option<u64>,
+}
+
+/// Increase since `last`. A smaller value means the engine restarted, so the whole value is new.
+fn counter_delta(last: &mut Option<u64>, cur: Option<u64>) -> u64 {
+    let Some(cur) = cur else { return 0 };
+    match last.replace(cur) {
+        Some(prev) if cur >= prev => cur - prev,
+        _ => cur,
+    }
+}
+
+/// Like `counter_delta`; any cell that shrank marks a restart for the whole histogram.
+fn hist_delta(last: &mut Option<[u64; 11]>, cur: Option<[u64; 11]>) -> [u64; 11] {
+    let Some(cur) = cur else { return [0; 11] };
+    match last.replace(cur) {
+        Some(prev) if cur.iter().zip(&prev).all(|(c, p)| c >= p) => {
+            std::array::from_fn(|i| cur[i] - prev[i])
+        }
+        _ => cur,
+    }
+}
+
 pub fn bucket_start_for(epoch_secs: u64) -> u64 {
     (epoch_secs / BUCKET_SECS) * BUCKET_SECS
 }
@@ -47,6 +103,15 @@ struct ScrapeTarget {
     api_key: String,
     last_prompt_tokens: Option<u64>,
     last_generation_tokens: Option<u64>,
+    last_voice: VoiceReading,
+}
+
+/// One parsed `/metrics` scrape.
+#[derive(Debug, Default, Clone, Copy)]
+struct Scrape {
+    prompt: u64,
+    generation: u64,
+    voice: VoiceReading,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +132,7 @@ struct ActiveBucket {
     busy_intervals: Vec<(u64, u64)>,
     routes: BTreeMap<String, RouteAgg>,
     by_key: BTreeMap<String, u64>,
+    voice: VoiceBucket,
     requests: u64,
     revision: u64,
     last_acked_revision: u64,
@@ -82,6 +148,7 @@ impl ActiveBucket {
             busy_intervals: Vec::new(),
             routes: BTreeMap::new(),
             by_key: BTreeMap::new(),
+            voice: VoiceBucket::default(),
             requests: 0,
             revision: 0,
             last_acked_revision: 0,
@@ -93,6 +160,7 @@ impl ActiveBucket {
             || self.prompt_tokens > 0
             || self.generation_tokens > 0
             || self.busy_ms > 0
+            || self.voice != VoiceBucket::default()
     }
 
     fn add_busy_interval(&mut self, from_ms: u64, to_ms: u64) {
@@ -147,6 +215,7 @@ impl ActiveBucket {
             busy_ms: self.busy_ms,
             routes,
             by_key: self.by_key.clone(),
+            voice: (self.voice != VoiceBucket::default()).then_some(self.voice),
         }
     }
 
@@ -172,6 +241,7 @@ impl ActiveBucket {
             busy_ms: self.busy_ms,
             routes,
             by_key: self.by_key,
+            voice: (self.voice != VoiceBucket::default()).then_some(self.voice),
         }
     }
 }
@@ -258,14 +328,9 @@ struct MetricsInner {
     targets: HashMap<String, ScrapeTarget>,
 }
 
-fn apply_scraped_tokens(
-    inner: &mut MetricsInner,
-    id: &str,
-    prompt: u64,
-    generation: u64,
-    current_start: u64,
-) {
-    let (dp, dg) = if let Some(target) = inner.targets.get_mut(id) {
+fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_start: u64) {
+    let (prompt, generation) = (scrape.prompt, scrape.generation);
+    let (dp, dg, dv) = if let Some(target) = inner.targets.get_mut(id) {
         let dp = match target.last_prompt_tokens {
             Some(prev) if prompt >= prev => prompt - prev,
             Some(_) => prompt,
@@ -278,12 +343,19 @@ fn apply_scraped_tokens(
         };
         target.last_prompt_tokens = Some(prompt);
         target.last_generation_tokens = Some(generation);
-        (dp, dg)
+        let dv = VoiceBucket {
+            voice_to_voice_hist: hist_delta(&mut target.last_voice.hist, scrape.voice.hist),
+            asr_chunks: counter_delta(&mut target.last_voice.asr_chunks, scrape.voice.asr_chunks),
+            asr_misses: counter_delta(&mut target.last_voice.asr_misses, scrape.voice.asr_misses),
+            barge_ins: counter_delta(&mut target.last_voice.barge_ins, scrape.voice.barge_ins),
+            sessions: 0,
+        };
+        (dp, dg, dv)
     } else {
-        (0, 0)
+        (0, 0, VoiceBucket::default())
     };
 
-    if dp > 0 || dg > 0 {
+    if dp > 0 || dg > 0 || dv != VoiceBucket::default() {
         let inst = inner.instances.entry(id.to_string()).or_default();
         // Attribute scraped token deltas to `current_start` when it already has activity
         // (or when no older unsealed bucket has activity); only attribute to the latest
@@ -307,6 +379,7 @@ fn apply_scraped_tokens(
             .or_insert_with(|| ActiveBucket::new(target_start));
         bucket.prompt_tokens = bucket.prompt_tokens.saturating_add(dp);
         bucket.generation_tokens = bucket.generation_tokens.saturating_add(dg);
+        merge_voice(&mut bucket.voice, &dv);
         bucket.revision = bucket.revision.saturating_add(1);
     }
 }
@@ -333,14 +406,19 @@ impl MetricsStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    async fn scrape_target(&self, base_url: &str, api_key: &str) -> Option<(u64, u64)> {
+    async fn scrape_target(&self, base_url: &str, api_key: &str) -> Option<Scrape> {
         let url = format!("{base_url}/metrics");
         let resp = self.http.get(&url).bearer_auth(api_key).send().await.ok()?;
         if !resp.status().is_success() {
             return None;
         }
         let text = resp.text().await.ok()?;
-        Some(parse_prometheus_tokens(&text))
+        let (prompt, generation) = parse_prometheus_tokens(&text);
+        Some(Scrape {
+            prompt,
+            generation,
+            voice: parse_prometheus_voice(&text),
+        })
     }
 
     pub async fn register_scrape_target(
@@ -357,6 +435,7 @@ impl MetricsStore {
                 api_key,
                 last_prompt_tokens: None,
                 last_generation_tokens: None,
+                last_voice: VoiceReading::default(),
             },
         );
     }
@@ -387,8 +466,8 @@ impl MetricsStore {
         if let Some(inst) = inner.instances.get_mut(instance_id) {
             inst.flush_busy_to(now_ms);
         }
-        if let Some((prompt, generation)) = scraped {
-            apply_scraped_tokens(&mut inner, instance_id, prompt, generation, current_start);
+        if let Some(scrape) = scraped {
+            apply_scraped(&mut inner, instance_id, &scrape, current_start);
         }
         inner.targets.remove(instance_id);
     }
@@ -467,6 +546,10 @@ impl MetricsStore {
             route_agg.ttfb_hist[hist_index(ms)] += 1;
         }
 
+        if status == 101 && route == REALTIME_ROUTE {
+            bucket.voice.sessions = add_safe(bucket.voice.sessions, 1);
+        }
+
         if let Some(kid) = key_id {
             *bucket.by_key.entry(kid.to_string()).or_insert(0) += 1;
         }
@@ -506,10 +589,10 @@ impl MetricsStore {
                 .collect()
         };
 
-        let mut scraped: Vec<(String, u64, u64)> = Vec::new();
+        let mut scraped: Vec<(String, Scrape)> = Vec::new();
         for (id, base_url, api_key) in targets {
-            if let Some((prompt, generation)) = self.scrape_target(&base_url, &api_key).await {
-                scraped.push((id, prompt, generation));
+            if let Some(scrape) = self.scrape_target(&base_url, &api_key).await {
+                scraped.push((id, scrape));
             }
         }
 
@@ -517,8 +600,8 @@ impl MetricsStore {
         for inst in inner.instances.values_mut() {
             inst.flush_busy_to(now_ms);
         }
-        for (id, prompt, generation) in scraped {
-            apply_scraped_tokens(&mut inner, &id, prompt, generation, current_start);
+        for (id, scrape) in scraped {
+            apply_scraped(&mut inner, &id, &scrape, current_start);
         }
         for (id, inst) in inner.instances.iter_mut() {
             inst.seal_before(id, current_start);
@@ -606,6 +689,66 @@ pub fn parse_prometheus_tokens(text: &str) -> (u64, u64) {
     (prompt, generation)
 }
 
+/// Index (0..=10) of the `le` bound of a voice-to-voice bucket line; other bounds give `None`.
+fn voice_bucket_index(line: &str, name: &str) -> Option<usize> {
+    let labels = line
+        .strip_prefix(name)?
+        .strip_prefix('{')?
+        .split('}')
+        .next()?;
+    let le = labels
+        .split(',')
+        .find_map(|kv| kv.trim().strip_prefix("le=\""))?
+        .strip_suffix('"')?;
+    if le == "+Inf" {
+        return Some(VOICE_BOUNDS_MS.len());
+    }
+    let ms = (le.parse::<f64>().ok()? * 1000.0).round() as u64;
+    VOICE_BOUNDS_MS.iter().position(|&b| b == ms)
+}
+
+/// Voice counters and the voice-to-voice histogram. The engine's 3 s to 5 s cell and its overflow
+/// cell merge into the last `+Inf` cell. A histogram with a missing or shrinking cumulative cell is
+/// dropped whole.
+fn parse_prometheus_voice(text: &str) -> VoiceReading {
+    const HIST: &str = "tessera:realtime_voice_to_voice_seconds_bucket";
+    let mut out = VoiceReading::default();
+    let mut cum: [Option<u64>; 11] = [None; 11];
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        for (slot, name) in [
+            (&mut out.asr_chunks, "tessera:asr_stream_chunks_total"),
+            (
+                &mut out.asr_misses,
+                "tessera:asr_stream_chunk_deadline_misses_total",
+            ),
+            (&mut out.barge_ins, "tessera:realtime_barge_in_total"),
+        ] {
+            if let Some(v) = parse_metric_value(line, name) {
+                *slot = Some(slot.unwrap_or(0).saturating_add(v));
+            }
+        }
+        if let Some(i) = voice_bucket_index(line, HIST)
+            && let Some(v) = parse_metric_value(line, HIST)
+        {
+            cum[i] = Some(v);
+        }
+    }
+
+    if let Some(cum) = cum.into_iter().collect::<Option<Vec<u64>>>()
+        && cum.windows(2).all(|w| w[0] <= w[1])
+    {
+        out.hist = Some(std::array::from_fn(|i| {
+            cum[i] - i.checked_sub(1).map_or(0, |p| cum[p])
+        }));
+    }
+    out
+}
+
 fn parse_metric_value(line: &str, name: &str) -> Option<u64> {
     let rest = line.strip_prefix(name)?;
     let after_labels = if let Some(brace_rest) = rest.strip_prefix('{') {
@@ -682,6 +825,144 @@ mod tests {
             }
         });
         (port, handle)
+    }
+
+    /// Engine-style text; `cum` holds the cumulative cells for le 0.2 ... 3, 5, +Inf.
+    fn voice_text(cum: [u64; 12], chunks: u64, misses: u64, barge: u64) -> String {
+        let les = [
+            "0.2", "0.3", "0.4", "0.5", "0.6", "0.8", "1", "1.5", "2", "3", "5", "+Inf",
+        ];
+        let mut s = String::from("# TYPE tessera:realtime_voice_to_voice_seconds histogram\n");
+        for (le, c) in les.iter().zip(cum) {
+            s += &format!("tessera:realtime_voice_to_voice_seconds_bucket{{le=\"{le}\"}} {c}\n");
+        }
+        s += &format!(
+            "tessera:asr_stream_chunks_total {chunks}\n\
+             tessera:asr_stream_chunk_deadline_misses_total {misses}\n\
+             tessera:realtime_barge_in_total {barge}\n"
+        );
+        s
+    }
+
+    #[test]
+    fn voice_parse_merges_tail_and_drops_broken_histograms() {
+        let cum = [1, 3, 3, 6, 6, 7, 7, 8, 8, 10, 12, 15];
+        let v = parse_prometheus_voice(&voice_text(cum, 40, 2, 5));
+        // Cells 3s..5s and 5s..+Inf merge: 15 - 10.
+        assert_eq!(v.hist, Some([1, 2, 0, 3, 0, 1, 0, 1, 0, 2, 5]));
+        assert_eq!(
+            (v.asr_chunks, v.asr_misses, v.barge_ins),
+            (Some(40), Some(2), Some(5))
+        );
+
+        let full = voice_text(cum, 1, 0, 0);
+        let missing: String = full
+            .lines()
+            .filter(|l| !l.contains("le=\"0.8\""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(parse_prometheus_voice(&missing).hist, None);
+        let shrinking = voice_text([1, 3, 2, 6, 6, 7, 7, 8, 8, 10, 12, 15], 1, 0, 0);
+        assert_eq!(parse_prometheus_voice(&shrinking).hist, None);
+        assert_eq!(
+            parse_prometheus_voice("tessera:prompt_tokens_total 3\n"),
+            VoiceReading::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn voice_deltas_survive_partial_scrapes_and_resets() {
+        let body = Arc::new(Mutex::new(String::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = Arc::clone(&body);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let body = served.lock().unwrap().clone();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let store = MetricsStore::new();
+        store
+            .register_scrape_target(
+                "inst1".into(),
+                format!("http://127.0.0.1:{port}"),
+                "k".into(),
+            )
+            .await;
+        let t_ms = (bucket_start_for(1_700_001_000) + 10) * 1000;
+        let voice = |pending: &PendingSyncBuckets| pending.buckets[0].voice;
+
+        *body.lock().unwrap() = voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2], 10, 1, 3);
+        let p = store.prepare_sync_buckets(t_ms).await;
+        let v = voice(&p).unwrap();
+        assert_eq!(v.voice_to_voice_hist, [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!((v.asr_chunks, v.asr_misses, v.barge_ins), (10, 1, 3));
+        store.ack_sync_buckets(&p).await;
+
+        // Partial scrape (no voice series): nothing changes, nothing is lost.
+        *body.lock().unwrap() = "tessera:prompt_tokens_total 0\n".into();
+        assert!(
+            store
+                .prepare_sync_buckets(t_ms + 1_000)
+                .await
+                .buckets
+                .is_empty()
+        );
+
+        // Series return with larger values: only the increase is added, once.
+        *body.lock().unwrap() = voice_text([1, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4], 25, 1, 4);
+        let p = store.prepare_sync_buckets(t_ms + 2_000).await;
+        let v = voice(&p).unwrap();
+        assert_eq!(v.voice_to_voice_hist, [1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0]);
+        assert_eq!((v.asr_chunks, v.asr_misses, v.barge_ins), (25, 1, 4));
+        store.ack_sync_buckets(&p).await;
+
+        // Engine restart: smaller counters count as new activity, not a negative delta.
+        *body.lock().unwrap() = voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4, 0, 1);
+        let p = store.prepare_sync_buckets(t_ms + 3_000).await;
+        let v = voice(&p).unwrap();
+        assert_eq!(v.voice_to_voice_hist, [2, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0]);
+        assert_eq!((v.asr_chunks, v.asr_misses, v.barge_ins), (29, 1, 5));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sessions_count_only_completed_realtime_upgrades() {
+        let store = MetricsStore::new();
+        let t_ms = (bucket_start_for(1_700_001_000) + 10) * 1000;
+        for (route, status) in [
+            ("/v1/realtime", 101),
+            ("/v1/realtime", 101),
+            ("/v1/realtime", 503),
+            ("/v1/chat/completions", 200),
+        ] {
+            store
+                .end_request("i", route, status, 10, None, None, t_ms)
+                .await;
+        }
+        let p = store.prepare_sync_buckets(t_ms + 1_000).await;
+        assert_eq!(p.buckets[0].voice.unwrap().sessions, 2);
+
+        let other = MetricsStore::new();
+        other
+            .end_request("i", "/v1/chat/completions", 200, 10, None, None, t_ms)
+            .await;
+        let p = other.prepare_sync_buckets(t_ms + 1_000).await;
+        assert!(p.buckets[0].voice.is_none());
+        assert!(
+            !serde_json::to_string(&p.buckets[0])
+                .unwrap()
+                .contains("voice")
+        );
     }
 
     #[test]
