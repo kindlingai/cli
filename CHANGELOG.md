@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.7](https://github.com/kindlingai/cli/compare/v0.4.6...v0.4.7) (2026-12-14)
+
+
+### Features
+
+* pin and manage local model revisions independently of serving ([#80](https://github.com/kindlingai/cli/issues/80)) ([ac404f5](https://github.com/kindlingai/cli/commit/ac404f58df2dd2d72bc4a0e57bbaacb3e36c84be))
+
 ## [0.4.6](https://github.com/kindlingai/cli/compare/v0.4.5...v0.4.6) (2026-12-13)
 
 
