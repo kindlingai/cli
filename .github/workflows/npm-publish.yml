@@ -2,7 +2,7 @@
 # - automatically after a successful push-triggered release run on main, for the release tag
 #   whose commit is exactly that run's commit;
 # - on workflow_dispatch by a release owner, for any release tag whose commit is on main.
-# The tag is resolved once to a commit on main; staging and publishing use that exact commit.
+# Stage the exact release commit. Use this workflow's OIDC publisher even on retries of older tags.
 # Reruns need a release owner (scripts/release-guard.sh). Publishing jobs run in the
 # cli-release environment.
 name: npm-publish
@@ -150,7 +150,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 24.24.0
 
       - name: Download release tarball and verify SHA256SUMS
         env:
@@ -193,13 +193,15 @@ jobs:
             --out "$RUNNER_TEMP/npm-stage" \
             --only "$PKG"
 
+      - name: Use the current publisher for older releases
+        if: github.sha != needs.prepare.outputs.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -H 'Accept:application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/npm-publish-one.sh?ref=$GITHUB_SHA" > scripts/npm-publish-one.sh
+
       - name: Publish platform package and wait until npm serves it
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-          WAIT_SERVED: "true"
         run: sh scripts/npm-publish-one.sh "$PKG" "$RUNNER_TEMP/npm-stage/$PKG"
 
   npm-wrapper:
@@ -233,7 +235,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 24.24.0
 
       - name: Stage wrapper package
         run: |
@@ -243,11 +245,13 @@ jobs:
             --out "$RUNNER_TEMP/npm-stage" \
             --only "$PKG"
 
+      - name: Use the current publisher for older releases
+        if: github.sha != needs.prepare.outputs.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -H 'Accept:application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/scripts/npm-publish-one.sh?ref=$GITHUB_SHA" > scripts/npm-publish-one.sh
+
       - name: Publish wrapper package
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-          WAIT_SERVED: "false"
         run: sh scripts/npm-publish-one.sh "$PKG" "$RUNNER_TEMP/npm-stage/$PKG"

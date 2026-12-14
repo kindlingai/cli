@@ -1,12 +1,11 @@
 #!/bin/sh
 # Usage: scripts/npm-publish-one.sh <package> <pkg-dir>
 #
-# Publishes a single staged npm package idempotently with either NPM_TOKEN or
-# npm Trusted Publishing (OIDC). When DRY_RUN=true, runs `npm publish --dry-run`
+# Publishes one staged package with npm trusted publishing (OIDC).
+# When DRY_RUN=true, runs `npm publish --dry-run`
 # for unpublished versions or `npm pack --dry-run` if the version is already
 # published on npm (npm >= 12 rejects `npm publish --dry-run` on existing versions).
-# When WAIT_SERVED=true (and DRY_RUN!=true), polls npm until the published
-# version metadata and tarball are served.
+# For live releases, wait for the version metadata and tarball.
 set -eu
 
 if [ "$#" -ne 2 ]; then
@@ -37,49 +36,14 @@ case "$dry_run" in
     ;;
 esac
 
-wait_served="${WAIT_SERVED:-false}"
-case "$wait_served" in
-  true | false) ;;
-  *)
-    echo "::error::WAIT_SERVED must be true or false (got: $wait_served)" >&2
-    exit 1
-    ;;
-esac
-
 if [ ! -d "$pkg_dir" ] || [ ! -f "$pkg_dir/package.json" ]; then
   echo "::error::Staged package directory missing package.json: $pkg_dir" >&2
   exit 1
 fi
 
-npmrc=""
-cleanup() {
-  if [ -n "$npmrc" ]; then
-    rm -f "$npmrc"
-  fi
-}
-trap cleanup EXIT
-
-has_auth="false"
-if [ -n "${NPM_TOKEN:-}" ]; then
-  has_auth="true"
-  tmp_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-  npmrc="$tmp_dir/npm-publish-$$.npmrc"
-  (
-    umask 077
-    printf 'registry=%s/\n//registry.npmjs.org/:_authToken=%s\n' "$registry" "$NPM_TOKEN" > "$npmrc"
-  )
-  export NPM_CONFIG_USERCONFIG="$npmrc"
-elif [ "${NPM_TRUSTED_PUBLISHING:-}" = "true" ]; then
-  has_auth="true"
-fi
-
-if [ "$dry_run" != "true" ] && [ "$has_auth" != "true" ]; then
-  if [ "${EVENT_NAME:-}" = "release" ]; then
-    echo "::notice::Skipping npm publish: configure NPM_TOKEN secret or set repository variable NPM_TRUSTED_PUBLISHING=true."
-    exit 0
-  fi
-  echo "::error::npm publish requires NPM_TOKEN secret or repository variable NPM_TRUSTED_PUBLISHING=true (or run with dry_run=true)."
-  exit 1
+if [ "$dry_run" = false ]; then
+  : "${ACTIONS_ID_TOKEN_REQUEST_URL:?npm trusted publishing requires id-token: write}"
+  : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub Actions OIDC credentials}"
 fi
 
 already_published="false"
@@ -97,11 +61,6 @@ if [ "$already_published" = "true" ]; then
     echo "$pkg@$VERSION is already published on npm, skipping."
   fi
 else
-  if [ -z "${NPM_TOKEN:-}" ] && [ "${NPM_TRUSTED_PUBLISHING:-}" = "true" ]; then
-    # npm Trusted Publishing (OIDC) requires npm >= 11.5.1.
-    npm install -g npm@latest
-  fi
-
   set -- --access public --tag "$DIST_TAG"
   if [ "$dry_run" = "true" ]; then
     set -- "$@" --dry-run
@@ -110,21 +69,18 @@ else
   fi
 
   echo "Publishing $pkg@$VERSION (tag=$DIST_TAG, dry_run=$dry_run)..."
-  pub_log=$(mktemp)
-  if ! (cd "$pkg_dir" && npm publish "$@") 2>&1 | tee "$pub_log"; then
-    if grep -qiE 'E409|previously staged version|cannot publish over the previously published versions' "$pub_log"; then
-      echo "$pkg@$VERSION is already staged or published on npm; waiting for availability..."
-      rm -f "$pub_log"
-    else
-      rm -f "$pub_log"
-      exit 1
+  rc=0
+  output=$(cd "$pkg_dir" && npm publish "$@" 2>&1) || rc=$?
+  printf '%s\n' "$output"
+  if [ "$rc" -ne 0 ]; then
+    if [ "$dry_run" = true ] || ! printf '%s\n' "$output" | grep -qiE 'previously staged version|cannot publish over the previously published versions'; then
+      exit "$rc"
     fi
-  else
-    rm -f "$pub_log"
+    echo "$pkg@$VERSION is already staged or published on npm; waiting for availability..."
   fi
 fi
 
-if [ "$dry_run" = "true" ] || [ "$wait_served" != "true" ]; then
+if [ "$dry_run" = "true" ]; then
   exit 0
 fi
 
