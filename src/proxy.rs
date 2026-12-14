@@ -715,8 +715,16 @@ async fn handle_non_status_request(
 
     // A voice change must name its model unless the only default is a plain speech model.
     let voice_write = is_voice_write(&parts.method, parts.uri.path());
+    // A named voices model must match; a lone replica never absorbs an unknown name.
+    let voices_named = route_pattern == "/v1/audio/voices"
+        && parts
+            .uri
+            .query()
+            .and_then(|q| query_param(q, "model"))
+            .is_some();
     let sole = local_candidates.len() == 1
         && remote_routes.is_empty()
+        && !voices_named
         && !(voice_write && local_candidates[0].workload != "speech");
 
     let (target, forward_body): (Target, ProxyBody) = if sole {
@@ -2387,6 +2395,60 @@ mod tests {
         // Reads default to the sole live speech instance.
         let (st, body) = call(&only_live, get("/v1/audio/voices")).await;
         assert_eq!((st, &body[..4]), (StatusCode::OK, "live"));
+    }
+
+    #[tokio::test]
+    async fn voices_with_a_model_never_fall_back_to_a_lone_instance() {
+        let (tts, live) = (echo_server("tts").await, echo_server("live").await);
+        let req = |method: Method, uri: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(full_body(Bytes::new()))
+                .unwrap()
+        };
+        let speech_only = routed_ctx(
+            vec![model_ep("i-tts", "tts", "speech", None, tts)],
+            "127.0.0.1",
+        );
+        let card = Some(json!({"realtime": true, "conversation": true, "speech": true}));
+        let live_only = routed_ctx(
+            vec![model_ep("i-live", "voice", "live", card, live)],
+            "127.0.0.1",
+        );
+        for ctx in [&speech_only, &live_only] {
+            for method in [Method::GET, Method::POST, Method::DELETE] {
+                for uri in [
+                    "/v1/audio/voices?model=nope",
+                    "/v1/audio/voices/ana?model=nope",
+                ] {
+                    let (st, _) = call(ctx, req(method.clone(), uri)).await;
+                    assert_eq!(st, StatusCode::NOT_FOUND, "{method} {uri}");
+                }
+            }
+        }
+        // The right name, and no name on a plain speech model, still reach the lone instance.
+        let (st, body) = call(
+            &speech_only,
+            req(Method::POST, "/v1/audio/voices?model=tts"),
+        )
+        .await;
+        assert_eq!((st, &body[..3]), (StatusCode::OK, "tts"));
+        let (st, body) = call(&speech_only, req(Method::POST, "/v1/audio/voices")).await;
+        assert_eq!((st, &body[..3]), (StatusCode::OK, "tts"));
+        let (st, body) = call(&live_only, req(Method::GET, "/v1/audio/voices")).await;
+        assert_eq!((st, &body[..4]), (StatusCode::OK, "live"));
+
+        // A sole conversation model does not absorb an unknown realtime name either.
+        for uri in [
+            "/v1/realtime?intent=conversation&model=nope",
+            "/v1/realtime?model=nope",
+        ] {
+            let (st, _) = call(&live_only, ws_request(uri)).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let (st, _) = call(&live_only, ws_request("/v1/realtime?intent=conversation")).await;
+        assert_eq!(st, StatusCode::OK);
     }
 
     #[tokio::test]
