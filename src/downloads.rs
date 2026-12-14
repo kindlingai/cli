@@ -186,12 +186,9 @@ struct DiskRev {
     ready: bool,
 }
 
-/// A snapshot directory is complete once `tesserax` has written a `.complete*` marker in it.
+/// Single-file, width and manifest markers cover only a subset of the pinned snapshot.
 fn has_marker(rev_dir: &Path) -> bool {
-    fs::read_dir(rev_dir).is_ok_and(|rd| {
-        rd.flatten()
-            .any(|e| e.file_name().to_string_lossy().starts_with(".complete"))
-    })
+    rev_dir.join(".complete").is_file() || rev_dir.join(".complete.nodraft").is_file()
 }
 
 /// True when every `(repo, revision)` is complete in the managed cache, so a launch of it can
@@ -409,49 +406,59 @@ impl DownloadManager {
     }
 
     async fn process_removals(self: &Arc<Self>) {
-        let (removals, selected, in_use, active_key) = {
-            let st = self.lock();
-            (
-                st.removals.clone(),
-                st.pins
-                    .iter()
-                    .map(|p| (p.repo.clone(), p.revision.clone()))
-                    .collect::<BTreeSet<Key>>(),
-                st.in_use.clone(),
-                st.active.as_ref().map(|a| a.key.clone()),
-            )
-        };
+        let removals = self.lock().removals.clone();
         for rm in removals {
             let key = (rm.repo.clone(), rm.revision.clone());
-            let status = if selected.contains(&key) {
-                blocked("selected by another pin")
-            } else if in_use.contains(&key) {
-                blocked("in use by a model")
-            } else if active_key.as_ref() == Some(&key) {
-                if let Some(a) = &self.lock().active {
-                    let _ = a.cancel.send(true);
+            // A previous deletion may have taken long enough for a new desired state to arrive.
+            let manager = Arc::clone(self);
+            let request = rm.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                let st = manager.lock();
+                if !st.removals.contains(&request) {
+                    return None;
                 }
-                blocked("download stopping")
-            } else {
-                let paths = self.paths.clone();
-                let (repo, rev) = key.clone();
-                match tokio::task::spawn_blocking(move || purge_revision(&paths, &repo, &rev)).await
+                let key = (request.repo, request.revision);
+                if st
+                    .pins
+                    .iter()
+                    .any(|p| p.repo == key.0 && p.revision == key.1)
                 {
-                    Ok(Ok(_)) => RemovalStatus {
+                    return Some(blocked("selected by another pin"));
+                }
+                if st.in_use.contains(&key) {
+                    return Some(blocked("in use by a model"));
+                }
+                if let Some(a) = &st.active
+                    && a.key == key
+                {
+                    let _ = a.cancel.send(true);
+                    return Some(blocked("download stopping"));
+                }
+                drop(st);
+                Some(match purge_revision(&manager.paths, &key.0, &key.1) {
+                    Ok(_) => RemovalStatus {
                         state: LocationState::Removed,
                         error: None,
                     },
-                    Ok(Err(msg)) => RemovalStatus {
+                    Err(msg) => RemovalStatus {
                         state: LocationState::Error,
                         error: Some(msg.to_string()),
                     },
-                    Err(_) => RemovalStatus {
-                        state: LocationState::Error,
-                        error: Some("could not remove files".into()),
-                    },
-                }
+                })
+            })
+            .await;
+            let status = match status {
+                Ok(Some(status)) => status,
+                Ok(None) => continue,
+                Err(_) => RemovalStatus {
+                    state: LocationState::Error,
+                    error: Some("could not remove files".into()),
+                },
             };
             let mut st = self.lock();
+            if !st.removals.contains(&rm) {
+                continue;
+            }
             if status.state == LocationState::Removed {
                 st.jobs.remove(&key);
             }
@@ -516,7 +523,7 @@ impl DownloadManager {
                 let paths = self.paths.clone();
                 let k = key.clone();
                 let ok = tokio::task::spawn_blocking(move || {
-                    scan_disk(&paths).iter().any(|d| d.key == k && d.ready)
+                    has_marker(&paths.recipes_hf_dir().join(k.0).join(k.1))
                 })
                 .await
                 .unwrap_or(false);
@@ -632,14 +639,15 @@ impl DownloadManager {
                 }
             }
         };
-        for r in readers {
-            let _ = r.await;
-        }
-        while let Ok(line) = rx.try_recv() {
+        // Drain before joining: a final burst can fill the bounded channel after child.wait().
+        while let Some(line) = rx.recv().await {
             if tail.len() >= 20 {
                 tail.pop_front();
             }
             tail.push_back(line);
+        }
+        for r in readers {
+            let _ = r.await;
         }
         if status.is_ok_and(|s| s.success()) {
             Outcome::Done
@@ -920,6 +928,11 @@ mod tests {
         fs::write(dir.join("model.safetensors.part"), b"x").unwrap();
         let want = [("owner/name".to_string(), REV.to_string())];
         assert!(!revisions_cached(&paths, &want));
+        fs::write(dir.join(".complete.file-config"), b"").unwrap();
+        assert!(!revisions_cached(&paths, &want));
+        fs::write(dir.join(".complete.nodraft"), b"").unwrap();
+        assert!(revisions_cached(&paths, &want));
+        fs::remove_file(dir.join(".complete.nodraft")).unwrap();
         fs::write(dir.join(".complete"), b"").unwrap();
         assert!(revisions_cached(&paths, &want));
         assert!(!revisions_cached(
