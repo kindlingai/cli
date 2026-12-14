@@ -209,6 +209,21 @@ pub struct UsageBucket {
     pub busy_ms: u64,
     pub routes: Vec<RouteBucket>,
     pub by_key: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceBucket>,
+}
+
+/// Managed Live Voice aggregates for one bucket. Counts only; every value is at most 2^53 - 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceBucket {
+    /// Voice-to-voice latency counts per interval. Upper bounds in ms:
+    /// 200, 300, 400, 500, 600, 800, 1000, 1500, 2000, 3000, +Inf.
+    pub voice_to_voice_hist: [u64; 11],
+    pub asr_chunks: u64,
+    pub asr_misses: u64,
+    pub barge_ins: u64,
+    /// Completed realtime WebSocket sessions (101 upgrades, recorded on close).
+    pub sessions: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
