@@ -54,3 +54,7 @@ jobs:
 
       - name: Check Python release script syntax
         run: python3 -m py_compile scripts/r2_release.py
+
+      - name: Test release trust guard
+        if: runner.os == 'Linux'
+        run: bash scripts/release-guard-test.sh
