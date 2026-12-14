@@ -693,10 +693,11 @@ async fn handle_non_status_request(
     let (router_key, remote_routes): (Option<String>, Vec<RouterRoute>) = if is_forwarded {
         (None, Vec::new())
     } else if let Some(router) = ctx.route.router().await {
+        // A remote live model answers chat; whether it has speech is not advertised.
         let matched: Vec<RouterRoute> = router
             .routes
             .into_iter()
-            .filter(|r| r.workload == workload)
+            .filter(|r| r.workload == workload || (r.workload == "live" && workload == "llm"))
             .collect();
         (Some(router.key), matched)
     } else {
@@ -712,24 +713,37 @@ async fn handle_non_status_request(
 
     let (parts, incoming_body) = req.into_parts();
 
-    let (target, forward_body): (Target, ProxyBody) =
-        if local_candidates.len() == 1 && remote_routes.is_empty() {
-            let ep = local_candidates.into_iter().next().unwrap();
-            (local_target(&ep), incoming_body)
-        } else {
-            match select_target(
-                &parts,
-                incoming_body,
-                &local_candidates,
-                &remote_routes,
-                router_key.as_deref(),
-            )
-            .await
-            {
-                Ok((t, body)) => (t, body),
-                Err(resp) => return resp,
-            }
-        };
+    // A voice change must name its model unless the only default is a plain speech model.
+    let voice_write = is_voice_write(&parts.method, parts.uri.path());
+    // A named voices model must match; a lone replica never absorbs an unknown name.
+    let voices_named = route_pattern == "/v1/audio/voices"
+        && parts
+            .uri
+            .query()
+            .and_then(|q| query_param(q, "model"))
+            .is_some();
+    let sole = local_candidates.len() == 1
+        && remote_routes.is_empty()
+        && !voices_named
+        && !(voice_write && local_candidates[0].workload != "speech");
+
+    let (target, forward_body): (Target, ProxyBody) = if sole {
+        let ep = local_candidates.into_iter().next().unwrap();
+        (local_target(&ep), incoming_body)
+    } else {
+        match select_target(
+            &parts,
+            incoming_body,
+            &local_candidates,
+            &remote_routes,
+            router_key.as_deref(),
+        )
+        .await
+        {
+            Ok((t, body)) => (t, body),
+            Err(resp) => return resp,
+        }
+    };
 
     forward_to_upstream(ctx, target, route_pattern, key_id, parts, forward_body).await
 }
@@ -752,17 +766,41 @@ fn card_flag(ep: &Upstream, key: &str) -> bool {
         == Some(true)
 }
 
-/// Streaming transcription models with a diarizer also answer `/v1/diarize`.
-fn serves_route(ep: &Upstream, workload: &str, route_pattern: &str) -> bool {
-    match route_pattern {
-        "/v1/diarize" => {
-            ep.workload == workload
-                || (ep.workload == "transcribe"
-                    && card_flag(ep, "realtime")
-                    && card_flag(ep, "diarize"))
-        }
-        _ => ep.workload == workload,
+/// Voice uploads and deletions; reads never match.
+fn is_voice_write(method: &Method, path: &str) -> bool {
+    (path == "/v1/audio/voices" || path.starts_with("/v1/audio/voices/"))
+        && !matches!(*method, Method::GET | Method::HEAD)
+}
+
+/// Whether a realtime-capable instance runs full voice sessions. The `conversation` card flag
+/// decides; cards from engines that predate it mark only live instances with `realtime`.
+fn conversation_capable(ep: &Upstream) -> bool {
+    match ep
+        .model_card
+        .as_ref()
+        .and_then(|c| c.get("conversation"))
+        .and_then(Value::as_bool)
+    {
+        Some(flag) => flag,
+        None => ep.workload == "live" && card_flag(ep, "realtime"),
     }
+}
+
+/// Streaming transcription models with a diarizer also answer `/v1/diarize`.
+/// Live instances answer chat routes, and speech routes when their card has `speech`.
+fn serves_route(ep: &Upstream, workload: &str, route_pattern: &str) -> bool {
+    ep.workload == workload
+        || (route_pattern == "/v1/diarize" && serves_diarize(ep))
+        || (ep.workload == "live"
+            && match workload {
+                "llm" => true,
+                "speech" => card_flag(ep, "speech"),
+                _ => false,
+            })
+}
+
+fn serves_diarize(ep: &Upstream) -> bool {
+    ep.workload == "transcribe" && card_flag(ep, "realtime") && card_flag(ep, "diarize")
 }
 
 /// The replica for an explicit `model`, or, without one, for the only model name present.
@@ -815,25 +853,46 @@ async fn handle_realtime_request(
         }
     }
 
-    // 2. Select realtime-capable local endpoint.
+    // 2. Select a realtime-capable local endpoint. A conversation never lands on a
+    //    transcript-only model; a transcription may use either kind.
+    let query = req.uri().query().unwrap_or("");
+    let model = query_param(query, "model");
+    let intent = query_param(query, "intent");
+    let conversation = intent.as_deref() == Some("conversation");
     let candidates: Vec<Upstream> = ctx
         .route
         .endpoints()
         .await
         .into_iter()
-        .filter(|ep| card_flag(ep, "realtime"))
+        .filter(|ep| card_flag(ep, "realtime") && (!conversation || conversation_capable(ep)))
         .collect();
 
     if candidates.is_empty() {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            &json!({"error": "no running realtime instance"}),
-        );
+        let error = if conversation {
+            "no running conversation instance"
+        } else {
+            "no running realtime instance"
+        };
+        return json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": error }));
     }
 
-    let model = req.uri().query().and_then(extract_query_model);
-    let Some(chosen) = resolve_local(&candidates, model.as_deref()).cloned() else {
-        return model_not_found_response(&candidates, &[]);
+    // Without a model, transcription keeps defaulting to the transcript-only models that
+    // existed before live instances.
+    let transcript_only: Vec<Upstream> = candidates
+        .iter()
+        .filter(|ep| !conversation_capable(ep))
+        .cloned()
+        .collect();
+    let pool = if model.is_none()
+        && intent.as_deref() == Some("transcription")
+        && !transcript_only.is_empty()
+    {
+        &transcript_only
+    } else {
+        &candidates
+    };
+    let Some(chosen) = resolve_local(pool, model.as_deref()).cloned() else {
+        return model_not_found_response(pool, &[]);
     };
 
     // 3. Build upstream WebSocket upgrade request.
@@ -1087,7 +1146,7 @@ async fn select_target(
     // 1. Extract requested model from query string, multipart, or JSON body.
     let (maybe_model, replay_body): (Option<String>, ProxyBody) = if let Some(query) =
         parts.uri.query()
-        && let Some(model) = extract_query_model(query)
+        && let Some(model) = query_param(query, "model")
     {
         (Some(model), incoming_body)
     } else {
@@ -1155,11 +1214,15 @@ async fn select_target(
         }
     }
     // No model specified in request: unambiguous when every local candidate serves one model.
-    if let Some(ep) = resolve_local(local_candidates, None) {
+    let voice_write = is_voice_write(&parts.method, parts.uri.path());
+    if let Some(ep) = resolve_local(local_candidates, None)
+        && !(voice_write && ep.workload != "speech")
+    {
         return Ok((local_target(ep), replay_body));
     }
     if local_candidates.is_empty()
         && remote_routes.len() == 1
+        && !voice_write
         && let Some(key) = router_key
     {
         return Ok((
@@ -1681,16 +1744,12 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     )
 }
 
-fn extract_query_model(query: &str) -> Option<String> {
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == "model"
-            && !v.is_empty()
-        {
-            return Some(percent_decode(v));
-        }
-    }
-    None
+/// The first non-empty value of `key` in a query string, percent-decoded.
+fn query_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == key && !v.is_empty()).then(|| percent_decode(v))
+    })
 }
 
 fn percent_decode(input: &str) -> String {
@@ -1951,11 +2010,13 @@ mod tests {
                         buf.extend_from_slice(&chunk[..n]);
                     }
                     let body = if buf.starts_with(b"GET ") {
-                        String::from_utf8_lossy(&buf[..head_end])
-                            .lines()
-                            .next()
-                            .unwrap()
-                            .to_owned()
+                        format!(
+                            "{tag} {}",
+                            String::from_utf8_lossy(&buf[..head_end])
+                                .lines()
+                                .next()
+                                .unwrap()
+                        )
                     } else {
                         format!("{tag}:{}", buf.len() - head_end)
                     };
@@ -2163,7 +2224,248 @@ mod tests {
         let path = "/v1/realtime?model=nemotron-realtime&intent=transcription";
         let (st, body) = call(&ctx, ws(path)).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(body, format!("GET {path} HTTP/1.1"));
+        assert_eq!(body, format!("rt GET {path} HTTP/1.1"));
+    }
+
+    fn ws_request(uri: &str) -> Request<ProxyBody> {
+        Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(UPGRADE, "websocket")
+            .body(full_body(Bytes::new()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn realtime_conversation_needs_a_conversation_instance() {
+        let (asr, live) = (echo_server("asr").await, echo_server("live").await);
+        let asr_ep = model_ep("i-asr", "nemo", "transcribe", realtime_card(), asr);
+        let live_card = Some(json!({"realtime": true, "conversation": true, "speech": true}));
+        let live_ep = model_ep("i-live", "voice", "live", live_card, live);
+        let ctx = routed_ctx(vec![asr_ep.clone(), live_ep.clone()], "127.0.0.1");
+        let go = |uri: &'static str| call(&ctx, ws_request(uri));
+
+        let conv = "/v1/realtime?intent=conversation";
+        let (st, body) = go(conv).await;
+        assert_eq!(
+            (st, body),
+            (StatusCode::OK, format!("live GET {conv} HTTP/1.1"))
+        );
+
+        // A transcript-only model is never a conversation, even when named.
+        let (st, body) = go("/v1/realtime?intent=conversation&model=nemo").await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["models"],
+            json!(["voice"])
+        );
+
+        // Transcription keeps its legacy default, and may also name the live model.
+        let (st, body) = go("/v1/realtime?intent=transcription").await;
+        assert_eq!((st, &body[..3]), (StatusCode::OK, "asr"));
+        let (st, body) = go("/v1/realtime?intent=transcription&model=voice").await;
+        assert_eq!((st, &body[..4]), (StatusCode::OK, "live"));
+
+        // No intent and no model is ambiguous, not silently defaulted.
+        let (st, body) = go("/v1/realtime").await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["models"],
+            json!(["nemo", "voice"])
+        );
+
+        // Transcript-only fleets cannot start a conversation.
+        let only_asr = routed_ctx(vec![asr_ep], "127.0.0.1");
+        let (st, _) = call(&only_asr, ws_request(conv)).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+
+        // Engines that predate the `conversation` flag mark live instances with `realtime` only.
+        let mut old = live_ep.clone();
+        old.model_card = Some(json!({"realtime": true}));
+        let old_ctx = routed_ctx(vec![old.clone()], "127.0.0.1");
+        let (st, _) = call(&old_ctx, ws_request(conv)).await;
+        assert_eq!(st, StatusCode::OK);
+        // An explicit `conversation: false` wins over the live fallback.
+        old.model_card = Some(json!({"realtime": true, "conversation": false}));
+        let (st, _) = call(&routed_ctx(vec![old], "127.0.0.1"), ws_request(conv)).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn live_instances_serve_chat_and_speech_by_capability() {
+        let (tts, live, chat) = (
+            echo_server("tts").await,
+            echo_server("live").await,
+            echo_server("chat").await,
+        );
+        let live_card = Some(json!({"realtime": true, "conversation": true, "speech": true}));
+        let ctx = routed_ctx(
+            vec![
+                model_ep("i-tts", "tts", "speech", None, tts),
+                model_ep("i-live", "voice", "live", live_card, live),
+                // No TTS head: chat only.
+                model_ep(
+                    "i-chat",
+                    "quiet",
+                    "live",
+                    Some(json!({"realtime": true})),
+                    chat,
+                ),
+            ],
+            "127.0.0.1",
+        );
+        let get = |uri: &str| {
+            Request::builder()
+                .uri(uri)
+                .body(full_body(Bytes::new()))
+                .unwrap()
+        };
+        let post = |method: Method, uri: &str, json_body: &'static str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(CONTENT_TYPE, "application/json")
+                .body(full_body(Bytes::from_static(json_body.as_bytes())))
+                .unwrap()
+        };
+
+        for (model, tag) in [("tts", "tts"), ("voice", "live")] {
+            let uri = format!("/v1/audio/voices?model={model}");
+            let (st, body) = call(&ctx, get(&uri)).await;
+            assert_eq!(
+                (st, body),
+                (StatusCode::OK, format!("{tag} GET {uri} HTTP/1.1"))
+            );
+        }
+        // A chat-only live instance has no voices; no model is ambiguous.
+        let (st, body) = call(&ctx, get("/v1/audio/voices?model=quiet")).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["models"],
+            json!(["tts", "voice"])
+        );
+        let (st, _) = call(&ctx, get("/v1/audio/voices")).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // Chat reaches live instances by model.
+        let (st, body) = call(
+            &ctx,
+            post(Method::POST, "/v1/chat/completions", r#"{"model":"quiet"}"#),
+        )
+        .await;
+        assert_eq!((st, &body[..4]), (StatusCode::OK, "chat"));
+
+        // Voice changes name their model, and never default onto a live instance.
+        let (st, _) = call(&ctx, post(Method::POST, "/v1/audio/voices", "{}")).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let (st, body) = call(
+            &ctx,
+            post(Method::POST, "/v1/audio/voices?model=voice", "{}"),
+        )
+        .await;
+        assert_eq!((st, &body[..4]), (StatusCode::OK, "live"));
+        let only_live = routed_ctx(
+            vec![model_ep(
+                "i-live",
+                "voice",
+                "live",
+                Some(json!({"realtime": true, "speech": true})),
+                live,
+            )],
+            "127.0.0.1",
+        );
+        for method in [Method::POST, Method::DELETE] {
+            let uri = "/v1/audio/voices/ana";
+            let (st, _) = call(&only_live, post(method.clone(), uri, "{}")).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{method}");
+            let named = format!("{uri}?model=voice");
+            let (st, _) = call(&only_live, post(method, &named, "{}")).await;
+            assert_eq!(st, StatusCode::OK);
+        }
+        let only_tts = routed_ctx(
+            vec![model_ep("i-tts", "tts", "speech", None, tts)],
+            "127.0.0.1",
+        );
+        let (st, body) = call(
+            &only_tts,
+            post(Method::DELETE, "/v1/audio/voices/ana", "{}"),
+        )
+        .await;
+        assert_eq!((st, &body[..3]), (StatusCode::OK, "tts"));
+        // Reads default to the sole live speech instance.
+        let (st, body) = call(&only_live, get("/v1/audio/voices")).await;
+        assert_eq!((st, &body[..4]), (StatusCode::OK, "live"));
+    }
+
+    #[tokio::test]
+    async fn voices_with_a_model_never_fall_back_to_a_lone_instance() {
+        let (tts, live) = (echo_server("tts").await, echo_server("live").await);
+        let req = |method: Method, uri: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(full_body(Bytes::new()))
+                .unwrap()
+        };
+        let speech_only = routed_ctx(
+            vec![model_ep("i-tts", "tts", "speech", None, tts)],
+            "127.0.0.1",
+        );
+        let card = Some(json!({"realtime": true, "conversation": true, "speech": true}));
+        let live_only = routed_ctx(
+            vec![model_ep("i-live", "voice", "live", card, live)],
+            "127.0.0.1",
+        );
+        for ctx in [&speech_only, &live_only] {
+            for method in [Method::GET, Method::POST, Method::DELETE] {
+                for uri in [
+                    "/v1/audio/voices?model=nope",
+                    "/v1/audio/voices/ana?model=nope",
+                ] {
+                    let (st, _) = call(ctx, req(method.clone(), uri)).await;
+                    assert_eq!(st, StatusCode::NOT_FOUND, "{method} {uri}");
+                }
+            }
+        }
+        // The right name, and no name on a plain speech model, still reach the lone instance.
+        let (st, body) = call(
+            &speech_only,
+            req(Method::POST, "/v1/audio/voices?model=tts"),
+        )
+        .await;
+        assert_eq!((st, &body[..3]), (StatusCode::OK, "tts"));
+        let (st, body) = call(&speech_only, req(Method::POST, "/v1/audio/voices")).await;
+        assert_eq!((st, &body[..3]), (StatusCode::OK, "tts"));
+        let (st, body) = call(&live_only, req(Method::GET, "/v1/audio/voices")).await;
+        assert_eq!((st, &body[..4]), (StatusCode::OK, "live"));
+
+        // A sole conversation model does not absorb an unknown realtime name either.
+        for uri in [
+            "/v1/realtime?intent=conversation&model=nope",
+            "/v1/realtime?model=nope",
+        ] {
+            let (st, _) = call(&live_only, ws_request(uri)).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let (st, _) = call(&live_only, ws_request("/v1/realtime?intent=conversation")).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn conversation_and_voices_require_api_key_off_loopback() {
+        let live = echo_server("live").await;
+        let card = Some(json!({"realtime": true, "conversation": true, "speech": true}));
+        let ctx = routed_ctx(
+            vec![model_ep("i-live", "voice", "live", card, live)],
+            "0.0.0.0",
+        );
+        let (st, _) = call(&ctx, ws_request("/v1/realtime?intent=conversation")).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let voices = Request::builder()
+            .uri("/v1/audio/voices")
+            .body(full_body(Bytes::new()))
+            .unwrap();
+        assert_eq!(call(&ctx, voices).await.0, StatusCode::UNAUTHORIZED);
     }
 
     #[test]
