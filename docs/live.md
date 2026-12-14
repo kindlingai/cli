@@ -114,6 +114,8 @@ tesserax --recipe ./live-text size "${live[@]}" | jq '{fits, need, headroom}'
 
 `size` reads tensor headers only and does not download the weights. `need` and `headroom` are in bytes. When `fits` is `false`, choose smaller manifests or fewer slots before you launch. `serve` runs the same check first and refuses to start when the models do not fit.
 
+`fits` compares the buffer estimate to available memory. The process can use more while loading. Before sharing a GPU with other workloads, run `tesserax --recipe ./live-text size --boot "${live[@]}"` on an idle machine. This downloads the weights, loads all three models and tries one generation step. Check that `boot.first_step` is `generate`. Reserve at least the larger of `need` and `boot.peak_device_used` (use `boot.peak_host_used` on unified memory when the device peak is null). Leave room for other processes.
+
 ## Launch locally
 
 Create a private API key and a voice directory. The server binds to loopback by default. The key file has mode `0600`, and the server answers `401` to requests without the key.
@@ -140,6 +142,8 @@ until curl -fs http://127.0.0.1:18214/health; do sleep 5; done
 ```
 
 While models load, `/health` answers `503` and lists the open load steps.
+
+A `200` means the models loaded. The first conversation can still compile kernels. Warm up at the concurrency you plan to serve, and report cold starts separately.
 
 Every route except `/health` needs the key. Send it as `Authorization: Bearer <key>`. A browser cannot set that header on a WebSocket, so it passes the key as the second subprotocol value, `Sec-WebSocket-Protocol: realtime, openai-insecure-api-key.<key>`.
 
@@ -300,6 +304,8 @@ Each distribution has `n`, `p50`, `p95` and `max` in milliseconds, with nearest-
 | `/health` stays at `503` | The server is still loading or downloading. The response body lists the open steps. A `500` means a load failed. Read the server log. |
 | `401` from a client or `upgrade refused: HTTP/1.1 401` from the bench | The key is missing or different. Pass `--api-key-file` to the bench. A browser passes the key as a WebSocket subprotocol. |
 | `connect: Connection refused` from the bench | The server is not listening on that URL. Check `--url` and `--port`. |
+| `live sequence: no free slot` | All slots are occupied. A replay with `--first-audio-only` disconnects before the reply finishes. For back-to-back sessions, omit that flag and let each reply finish. The report still includes `first_audio_ms`. |
+| `no_final` or `no_first_audio` on a cold start | Check the server log for kernel compilation. Try `--timeout-ms 60000` on the bench or `--timeout-s 180` on the Node client. Check warm runs separately before increasing concurrency. |
 | `WAV must be PCM16 mono 16000 Hz` | Convert the file with the `afconvert` or `ffmpeg` command above. |
 | `no voiced audio found; check --voiced-db` | The clip is silent or quiet. Use a louder clip or a lower `--voiced-db`, such as `-55`. |
 | `failed_turns` above zero in the report | Read the `error` of each turn. `no_final` means the turn never got a transcript. `response_cancelled` means the answer was interrupted. |
