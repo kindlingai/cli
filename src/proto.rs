@@ -181,10 +181,26 @@ pub enum InstanceReason {
     RankExit,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// What a loading instance is doing. A closed set, so a status never carries step names.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadPhase {
+    Loading,
+    Compiling,
+    Warming,
+    Reading,
+}
+
+/// Fetch bytes, or while `Loading` the open load step's count (`total` 0 when unknown).
+/// `phase` and `elapsed_s` appear while loading only.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FetchProgress {
     pub done: u64,
     pub total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<LoadPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_s: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

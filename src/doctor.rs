@@ -8,7 +8,7 @@ use crate::machine::{
 };
 use crate::models_cli::hf_token_status;
 use crate::net::{self, to_net_inventory};
-use crate::paths::{Paths, TokenProblem, system_user_name, token_problem};
+use crate::paths::{InstallMode, Paths, TokenProblem, system_user_name, token_problem};
 use crate::proto::{GIB, LocalStatus, MachineInventory, NetInterface};
 use crate::{DAEMON_VERSION, resolve_tesserax_bin_with_override, tesserax_version};
 use reqwest::Client;
@@ -167,7 +167,7 @@ pub async fn collect_doctor_report(
         });
     }
     #[cfg(target_os = "linux")]
-    if paths.install_mode() == crate::paths::InstallMode::User
+    if paths.install_mode() == InstallMode::User
         && linux_user_unit_installed()
         && let Some((user, false)) = probe_linux_user_linger().await
     {
@@ -180,6 +180,10 @@ pub async fn collect_doctor_report(
                 "Run: loginctl enable-linger {user} (or with sudo if polkit denies it)."
             )),
         });
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(tip) = restart_backoff_tip(paths).await {
+        tips.push(tip);
     }
     if disk_free > 0 && disk_free < 10 * GIB {
         tips.push(DoctorTip {
@@ -266,17 +270,13 @@ fn token_tip(paths: &Paths, problem: TokenProblem) -> DoctorTip {
     let token = paths.token_file();
     let user = system_user_name();
     let (message, remediation) = match problem {
-        TokenProblem::WrongOwner { .. }
-            if paths.install_mode() == crate::paths::InstallMode::System =>
-        {
-            (
-                format!(
-                    "{} is not owned by {user}, so the daemon cannot read it and runs standalone.",
-                    token.display()
-                ),
-                format!("Run: sudo chown {user}:{user} {}", token.display()),
-            )
-        }
+        TokenProblem::WrongOwner { .. } if paths.install_mode() == InstallMode::System => (
+            format!(
+                "{} is not owned by {user}, so the daemon cannot read it and runs standalone.",
+                token.display()
+            ),
+            format!("Run: sudo chown {user}:{user} {}", token.display()),
+        ),
         TokenProblem::WrongOwner { .. } => (
             format!(
                 "{} is owned by another user, so the daemon cannot read it and runs standalone.",
@@ -326,23 +326,100 @@ async fn probe_python3_version() -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_user_unit_installed() -> bool {
-    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+fn user_unit_path() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join(".config"))
-        });
-    config_dir
-        .map(|d| {
-            d.join("systemd")
-                .join("user")
-                .join("kindling.service")
-                .exists()
         })
-        .unwrap_or(false)
+        .map(|d| d.join("systemd").join("user").join("kindling.service"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_user_unit_installed() -> bool {
+    user_unit_path().is_some_and(|p| p.exists())
+}
+
+/// Older installers wrote these keys even on systemd < 254 (Ubuntu 22.04 ships 249).
+#[cfg(any(target_os = "linux", test))]
+fn restart_backoff_tip_for(
+    mode: InstallMode,
+    files: &[(PathBuf, String)],
+    version_output: &str,
+) -> Option<DoctorTip> {
+    let mut fields = version_output.lines().next()?.split_whitespace();
+    let (name, major) = (fields.next()?, fields.next()?);
+    if name != "systemd" || !major.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let version = major.parse::<u32>().ok()?;
+    if version >= 254 {
+        return None;
+    }
+    let mut targets = Vec::new();
+    for (path, text) in files {
+        if text.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| matches!(key.trim(), "RestartSteps" | "RestartMaxDelaySec"))
+        }) {
+            targets.push(format!("'{}'", path.to_str()?.replace('\'', "'\\''")));
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    let (sudo, user) = match mode {
+        InstallMode::System => ("sudo ", ""),
+        InstallMode::User => ("", "--user "),
+    };
+    Some(DoctorTip {
+        severity: "info".to_string(),
+        check: "restart_backoff".to_string(),
+        message: format!(
+            "systemd {version} ignores RestartSteps and RestartMaxDelaySec in the Kindling service. They require systemd 254. To clear the warnings, back up the affected files and remove only those settings. No restart or relink is needed."
+        ),
+        remediation: Some(format!(
+            "Run: {sudo}sed -i.bak-$$ -e '/^[[:space:]]*RestartSteps[[:space:]]*=/d' -e '/^[[:space:]]*RestartMaxDelaySec[[:space:]]*=/d' {} && {sudo}systemctl {user}daemon-reload",
+            targets.join(" ")
+        )),
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn restart_backoff_tip(paths: &Paths) -> Option<DoctorTip> {
+    let mode = paths.install_mode();
+    let unit = match mode {
+        InstallMode::System => PathBuf::from(crate::uninstall::LINUX_SYSTEM_SERVICE_PATH),
+        InstallMode::User => user_unit_path()?,
+    };
+    let mut files = vec![(unit.clone(), fs::read_to_string(&unit).ok()?)];
+    if let Ok(entries) = fs::read_dir(unit.with_extension("service.d")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "conf")
+                && entry.file_type().is_ok_and(|ty| ty.is_file())
+                && let Ok(text) = fs::read_to_string(&path)
+            {
+                files.push((path, text));
+            }
+        }
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("systemctl")
+            .arg("--version")
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    restart_backoff_tip_for(mode, &files, &String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(target_os = "linux")]
@@ -602,7 +679,6 @@ pub fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paths::InstallMode;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -661,6 +737,84 @@ mod tests {
         assert!(report.tips.iter().all(|t| t.check != "token"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backoff_advice_only_for_unsupported_settings_on_old_systemd() {
+        let path = PathBuf::from("/etc/systemd/system/kindling.service");
+        let files = [(path.clone(), "[Service]\nRestartSteps=10\n".to_string())];
+        for version in [
+            "systemd 254",
+            "systemd 255",
+            "systemd abc",
+            "systemd +249",
+            "",
+        ] {
+            assert!(restart_backoff_tip_for(InstallMode::System, &files, version).is_none());
+        }
+        let version = "systemd 249 (249.11-0ubuntu3.12)\n+PAM\n";
+        let tip = restart_backoff_tip_for(InstallMode::System, &files, version).unwrap();
+        let cmd = tip.remediation.unwrap();
+        assert!(cmd.contains("sudo sed") && cmd.ends_with("sudo systemctl daemon-reload"));
+        let clean = [(
+            path,
+            "[Service]\n#RestartSteps=10\nRestartSec=2\n".to_string(),
+        )];
+        assert!(restart_backoff_tip_for(InstallMode::System, &clean, version).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backoff_repair_preserves_other_settings_and_backs_up_affected_files() {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("user's unit-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let unit = dir.join("kindling.service");
+        let dropin = dir.join("custom.conf");
+        let files = [
+            (
+                unit.clone(),
+                "[Service]\nRestartSteps=10\nRestartSec=2\n".to_string(),
+            ),
+            (
+                dropin.clone(),
+                "[Service]\n  RestartMaxDelaySec = 60\n# mine\n".to_string(),
+            ),
+        ];
+        for (path, text) in &files {
+            fs::write(path, text).unwrap();
+        }
+        let tip = restart_backoff_tip_for(InstallMode::User, &files, "systemd 249").unwrap();
+        let cmd = tip.remediation.unwrap();
+        let repair = cmd
+            .strip_prefix("Run: ")
+            .unwrap()
+            .strip_suffix(" && systemctl --user daemon-reload")
+            .unwrap();
+        assert!(!repair.contains("sudo"));
+        assert!(
+            std::process::Command::new("sh")
+                .args(["-c", repair])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            fs::read_to_string(unit).unwrap(),
+            "[Service]\nRestartSec=2\n"
+        );
+        assert_eq!(fs::read_to_string(dropin).unwrap(), "[Service]\n# mine\n");
+        for (path, original) in files {
+            let prefix = format!("{}.bak-", path.display());
+            let backup = fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|p| p.to_string_lossy().starts_with(&prefix))
+                .unwrap();
+            assert_eq!(fs::read_to_string(backup).unwrap(), original);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

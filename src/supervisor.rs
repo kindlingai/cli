@@ -17,7 +17,7 @@ use crate::paths::{Paths, create_mode, read_trimmed_secret, set_mode, write_atom
 use crate::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, DonateStatus,
     FetchProgress, HealthInstance, InstanceReason, InstanceState, InstanceStatus, LinkReport,
-    LoaderState, LoaderStatus, MentatClusterSpec, MentatStatus, RouterSpec,
+    LoadPhase, LoaderState, LoaderStatus, MentatClusterSpec, MentatStatus, RouterSpec,
 };
 use crate::recipe::{
     ValidatedRecipe, effective_model_name, is_valid_instance_id, validate_knobs,
@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
-use tokio::sync::{Mutex, RwLock, mpsc, watch};
+use tokio::sync::{Mutex, Notify, RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 
 const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
@@ -133,6 +133,8 @@ struct ManagedInstance {
     state: InstanceState,
     reason: Option<InstanceReason>,
     progress: Option<FetchProgress>,
+    /// When the current load attempt began, spawn and pre-port time included.
+    load_started: Option<Instant>,
     resident_bytes: u64,
     load_seconds: Option<f64>,
     need_bytes: Option<u64>,
@@ -152,11 +154,23 @@ impl ManagedInstance {
             start_seq: self.desired.start_seq,
             state: self.state,
             reason: self.reason,
-            progress: self.progress.clone(),
+            progress: self.progress_status(),
             resident_bytes: self.resident_bytes,
             load_seconds: self.load_seconds,
             need_bytes: self.need_bytes,
         }
+    }
+
+    /// Fetch progress as stored; load progress only while `Loading`, with the time since load start.
+    fn progress_status(&self) -> Option<FetchProgress> {
+        let p = self.progress.as_ref()?;
+        if p.phase.is_none() {
+            return Some(p.clone());
+        }
+        (self.state == InstanceState::Loading).then(|| FetchProgress {
+            elapsed_s: self.load_started.map(|t| t.elapsed().as_secs()),
+            ..p.clone()
+        })
     }
 
     fn is_active(&self) -> bool {
@@ -202,6 +216,7 @@ pub struct Supervisor {
     weights_cache: RwLock<WeightsCache>,
     downloads: Arc<DownloadManager>,
     next_start_order: AtomicU64,
+    pub(crate) sync_wake: Arc<Notify>,
     server_offset_ms: AtomicI64,
     net_probe: Mutex<LinkProbeManager>,
     router: RwLock<Option<RouterSpec>>,
@@ -308,6 +323,7 @@ impl Supervisor {
             }),
             downloads,
             next_start_order: AtomicU64::new(0),
+            sync_wake: Arc::new(Notify::new()),
             server_offset_ms: AtomicI64::new(0),
             net_probe: Mutex::new(LinkProbeManager::default()),
             router: RwLock::new(None),
@@ -1057,6 +1073,7 @@ impl Supervisor {
             let initial_progress = FetchProgress {
                 done: self.repo_bytes(&validated.repos),
                 total: inst.disk_bytes,
+                ..Default::default()
             };
 
             // Insert `Fetching` entry BEFORE spawning so `supervise_instance` always finds
@@ -1071,6 +1088,7 @@ impl Supervisor {
                         state: InstanceState::Fetching,
                         reason: None,
                         progress: Some(initial_progress),
+                        load_started: None,
                         resident_bytes: 0,
                         load_seconds: None,
                         need_bytes,
@@ -1219,6 +1237,7 @@ impl Supervisor {
                 state,
                 reason: Some(reason),
                 progress: None,
+                load_started: None,
                 resident_bytes: 0,
                 load_seconds: None,
                 need_bytes,
@@ -1280,7 +1299,12 @@ impl Supervisor {
         if let Some(inst) = map.get_mut(instance_id)
             && inst.stop_tx.is_some()
         {
+            let previous = inst.state;
             f(inst);
+            // Report readiness immediately instead of waiting for the next portal heartbeat.
+            if previous != inst.state && inst.state == InstanceState::Running {
+                self.sync_wake.notify_one();
+            }
         }
     }
 
@@ -1312,6 +1336,7 @@ impl Supervisor {
                 m.progress = Some(FetchProgress {
                     done: self.repo_bytes(&validated.repos),
                     total: inst.disk_bytes,
+                    ..Default::default()
                 });
             })
             .await;
@@ -1391,10 +1416,12 @@ impl Supervisor {
             let internal_key = generate_internal_key();
             let _ = fs::remove_file(&port_path);
 
+            let load_start = Instant::now();
             self.update_instance(&id, |m| {
                 m.state = InstanceState::Loading;
                 m.reason = None;
-                m.progress = None;
+                m.progress = Some(FetchProgress::loading());
+                m.load_started = Some(load_start);
                 m.port = None;
                 m.api_key = None;
                 m.model_card = None;
@@ -1481,6 +1508,7 @@ impl Supervisor {
             // Wait for port file and /health == 200, then wait for exit or stop.
             let mut ready = false;
             let mut bound_port: Option<u16> = None;
+            let mut trace = LoadTrace::new(load_start);
 
             loop {
                 if let Some(grace) = stop_grace(&stop_rx) {
@@ -1499,25 +1527,23 @@ impl Supervisor {
                     && p > 0
                 {
                     bound_port = Some(p);
+                    trace.port();
                 }
 
                 if let Some(port) = bound_port
                     && !ready
                 {
-                    let health_url = format!("http://127.0.0.1:{port}/health");
-                    let ok = self
-                        .local_http
-                        .get(&health_url)
-                        .bearer_auth(&internal_key)
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().as_u16() == 200);
+                    let health = self.poll_health(port, &internal_key).await;
+                    if let Health::Loading(Some(p)) = &health {
+                        self.record_loading(&id, &mut trace, p.clone()).await;
+                    }
 
-                    if ok {
+                    if health == Health::Ready {
                         let (load_seconds, resident_bytes, card) = self
                             .fetch_model_card(port, &internal_key, &model_name)
                             .await;
                         ready = true;
+                        trace.finish(&instance_dir);
                         self.update_instance(&id, |m| {
                             if m.stop_tx.is_none() {
                                 return;
@@ -1673,10 +1699,12 @@ impl Supervisor {
             return;
         }
 
+        let load_start = Instant::now();
         self.update_instance(&id, |m| {
             m.state = InstanceState::Loading;
             m.reason = None;
-            m.progress = None;
+            m.progress = Some(FetchProgress::loading());
+            m.load_started = Some(load_start);
             m.port = None;
             m.api_key = None;
             m.model_card = None;
@@ -1814,6 +1842,7 @@ impl Supervisor {
             // Rank 0: wait for port file and /health == 200, then run until exit or stop.
             let mut ready = false;
             let mut bound_port: Option<u16> = None;
+            let mut trace = LoadTrace::new(load_start);
 
             loop {
                 if let Some(grace) = stop_grace(&stop_rx) {
@@ -1832,23 +1861,21 @@ impl Supervisor {
                     && p > 0
                 {
                     bound_port = Some(p);
+                    trace.port();
                 }
 
                 if let Some(port) = bound_port
                     && !ready
                 {
-                    let health_url = format!("http://127.0.0.1:{port}/health");
-                    let ok = self
-                        .local_http
-                        .get(&health_url)
-                        .bearer_auth(key)
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().as_u16() == 200);
-                    if ok {
+                    let health = self.poll_health(port, key).await;
+                    if let Health::Loading(Some(p)) = &health {
+                        self.record_loading(&id, &mut trace, p.clone()).await;
+                    }
+                    if health == Health::Ready {
                         let (load_seconds, resident_bytes, card) =
                             self.fetch_model_card(port, key, &model_name).await;
                         ready = true;
+                        trace.finish(&instance_dir);
                         self.update_instance(&id, |m| {
                             if m.stop_tx.is_none() {
                                 return;
@@ -2039,7 +2066,7 @@ impl Supervisor {
                             let done = disk_done.max(reported_done);
                             let total = if disk_bytes > 0 { disk_bytes } else { reported_total };
                             self.update_instance(id, |m| {
-                                m.progress = Some(FetchProgress { done, total });
+                                m.progress = Some(FetchProgress { done, total, ..Default::default() });
                             })
                             .await;
                             if disk_bytes == 0 {
@@ -2074,7 +2101,7 @@ impl Supervisor {
                                 let done = disk_done.max(reported_done);
                                 let total = if disk_bytes > 0 { disk_bytes } else { reported_total };
                                 self.update_instance(id, |m| {
-                                    m.progress = Some(FetchProgress { done, total });
+                                    m.progress = Some(FetchProgress { done, total, ..Default::default() });
                                 })
                                 .await;
                                 if disk_bytes == 0 {
@@ -2112,7 +2139,7 @@ impl Supervisor {
                     let done = disk_done.max(reported_done);
                     let total = if disk_bytes > 0 { disk_bytes } else { reported_total };
                     self.update_instance(id, |m| {
-                        m.progress = Some(FetchProgress { done, total });
+                        m.progress = Some(FetchProgress { done, total, ..Default::default() });
                     })
                     .await;
                     if disk_bytes == 0 {
@@ -2213,6 +2240,35 @@ impl Supervisor {
         }
     }
 
+    async fn poll_health(&self, port: u16, api_key: &str) -> Health {
+        let url = format!("http://127.0.0.1:{port}/health");
+        let Ok(resp) = self.local_http.get(&url).bearer_auth(api_key).send().await else {
+            return Health::Down;
+        };
+        match resp.status().as_u16() {
+            200 => Health::Ready,
+            503 => Health::Loading(
+                resp.json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|body| load_progress(&body)),
+            ),
+            _ => Health::Down,
+        }
+    }
+
+    async fn record_loading(&self, id: &str, trace: &mut LoadTrace, p: FetchProgress) {
+        if let Some(phase) = p.phase {
+            trace.phase(phase);
+        }
+        self.update_instance(id, |m| {
+            if m.state == InstanceState::Loading {
+                m.progress = Some(p);
+            }
+        })
+        .await;
+    }
+
     async fn fetch_model_card(
         &self,
         port: u16,
@@ -2282,6 +2338,148 @@ pub fn version_satisfies(bundled: &str, min_required: &str) -> bool {
         return false;
     };
     cur >= req
+}
+
+/// Answer of a child's `/health`. `Loading` carries the open step when the body names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Health {
+    Ready,
+    Loading(Option<FetchProgress>),
+    Down,
+}
+
+/// Phase timings of one load, written next to the instance log for performance investigations.
+#[derive(Serialize)]
+struct LoadTrace {
+    #[serde(skip)]
+    start: Instant,
+    port_s: Option<f64>,
+    ready_s: Option<f64>,
+    phases: Vec<PhaseAt>,
+}
+
+#[derive(Serialize)]
+struct PhaseAt {
+    phase: LoadPhase,
+    at_s: f64,
+}
+
+impl LoadTrace {
+    fn new(start: Instant) -> Self {
+        Self {
+            start,
+            port_s: None,
+            ready_s: None,
+            phases: Vec::new(),
+        }
+    }
+
+    fn now(&self) -> f64 {
+        (self.start.elapsed().as_secs_f64() * 1000.0).round() / 1000.0
+    }
+
+    fn port(&mut self) {
+        self.port_s = Some(self.now());
+    }
+
+    fn phase(&mut self, phase: LoadPhase) {
+        if self.phases.last().is_none_or(|p| p.phase != phase) {
+            let at_s = self.now();
+            self.phases.push(PhaseAt { phase, at_s });
+        }
+    }
+
+    fn finish(&mut self, instance_dir: &Path) {
+        self.ready_s = Some(self.now());
+        if let Ok(bytes) = serde_json::to_vec_pretty(self) {
+            let _ = write_atomic(&instance_dir.join("load-timings.json"), &bytes, false);
+        }
+    }
+}
+
+impl FetchProgress {
+    fn loading() -> Self {
+        Self {
+            phase: Some(LoadPhase::Loading),
+            ..Self::default()
+        }
+    }
+}
+
+/// Phase of a load step, from its name's first word. A prefix match keeps model names out of it.
+fn phase_of(name: &str) -> Option<LoadPhase> {
+    let starts = |p: &str| {
+        name.get(..p.len())
+            .is_some_and(|h| h.eq_ignore_ascii_case(p))
+    };
+    if starts("warm") {
+        Some(LoadPhase::Warming)
+    } else if starts("compil") {
+        Some(LoadPhase::Compiling)
+    } else if starts("read") || starts("weights") {
+        Some(LoadPhase::Reading)
+    } else {
+        None
+    }
+}
+
+/// The step to show from a `/health` 503 body: the deepest open step with a known total, else the
+/// deepest open step with `total` 0. `None` when the body lists no usable step.
+fn load_progress(body: &Value) -> Option<FetchProgress> {
+    struct Step<'a> {
+        id: u64,
+        parent: Option<u64>,
+        name: &'a str,
+        done: u64,
+        total: u64,
+    }
+    const MAX_STEPS: usize = 256;
+    const SAFE: u64 = (1 << 53) - 1;
+    let steps: Vec<Step> = body
+        .get("progress")?
+        .as_array()?
+        .iter()
+        .take(MAX_STEPS)
+        .filter_map(|s| {
+            Some(Step {
+                id: s.get("id")?.as_u64()?,
+                parent: s.get("parent").and_then(Value::as_u64),
+                name: s.get("name").and_then(Value::as_str).unwrap_or(""),
+                done: s.get("done")?.as_u64()?.min(SAFE),
+                total: s
+                    .get("total")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(SAFE),
+            })
+        })
+        .collect();
+    let up = |i: usize| {
+        let parent = steps[i].parent?;
+        steps.iter().position(|s| s.id == parent)
+    };
+    // `take` bounds a malformed parent cycle.
+    let chain = |i: usize| std::iter::successors(Some(i), |&i| up(i)).take(steps.len());
+    let pick = |known: bool| {
+        (0..steps.len())
+            .filter(|&i| !known || steps[i].total > 0)
+            .min_by_key(|&i| (std::cmp::Reverse(chain(i).count()), steps[i].id))
+    };
+    let at = pick(true).or_else(|| pick(false))?;
+    let step = &steps[at];
+    let phase = chain(at)
+        .find_map(|i| phase_of(steps[i].name))
+        .unwrap_or(LoadPhase::Loading);
+    Some(FetchProgress {
+        done: if step.total > 0 {
+            step.done.min(step.total)
+        } else {
+            step.done
+        },
+        total: step.total,
+        phase: Some(phase),
+        elapsed_s: None,
+    })
 }
 
 async fn prepare_until_stop<T>(
@@ -2618,4 +2816,77 @@ pub fn validate_cluster_spec(cluster: &ClusterSpec, ifaces: &[Interface]) -> Res
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod load_progress_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn shown(body: Value) -> Option<(u64, u64, LoadPhase)> {
+        load_progress(&body).map(|p| (p.done, p.total, p.phase.unwrap()))
+    }
+
+    #[test]
+    fn deepest_known_total_wins_and_unknown_child_defers_to_parent() {
+        let body = json!({"progress": [
+            {"id": 1, "parent": null, "name": "load m", "done": 0, "total": null},
+            {"id": 2, "parent": 1, "name": "weights", "done": 40, "total": 100},
+            {"id": 3, "parent": 2, "name": "read", "done": 9_000_000, "total": null},
+        ]});
+        assert_eq!(shown(body), Some((40, 100, LoadPhase::Reading)));
+
+        let body = json!({"progress": [
+            {"id": 1, "parent": null, "name": "load m", "done": 0, "total": null},
+            {"id": 2, "parent": 1, "name": "warm plans", "done": 3, "total": 20},
+            {"id": 3, "parent": 2, "name": "warm decode 1", "done": 0, "total": null},
+            {"id": 4, "parent": 3, "name": "compiling kernels", "done": 5, "total": 8},
+        ]});
+        assert_eq!(shown(body), Some((5, 8, LoadPhase::Compiling)));
+    }
+
+    #[test]
+    fn unknown_total_reports_zero_and_phase_comes_from_the_step_or_its_parents() {
+        let body = json!({"progress": [
+            {"id": 1, "parent": null, "name": "load m", "done": 0, "total": null},
+            {"id": 2, "parent": 1, "name": "compile", "done": 7, "total": 0},
+        ]});
+        assert_eq!(shown(body), Some((7, 0, LoadPhase::Compiling)));
+        let body = json!({"progress": [{"id": 9, "parent": null, "name": "load thread-7b", "done": 1, "total": null}]});
+        assert_eq!(shown(body), Some((1, 0, LoadPhase::Loading)));
+    }
+
+    #[test]
+    fn bad_entries_are_skipped_and_bad_bodies_give_none() {
+        let body = json!({"progress": [
+            {"id": "x", "name": "warm plans", "done": 1, "total": 2},
+            {"id": 1, "parent": 77, "name": "warm plans", "done": 50, "total": 10},
+            {"id": 2, "parent": 3, "name": "read", "done": 1},
+            {"id": 3, "parent": 2, "name": "read", "done": 1},
+        ]});
+        assert_eq!(shown(body), Some((10, 10, LoadPhase::Warming)));
+        let cycle = json!({"progress": [
+            {"id": 2, "parent": 3, "name": "read", "done": 1},
+            {"id": 3, "parent": 2, "name": "read", "done": 2},
+        ]});
+        assert_eq!(shown(cycle), Some((1, 0, LoadPhase::Reading)));
+        for body in [
+            json!({}),
+            json!({"progress": {}}),
+            json!({"progress": []}),
+            json!([]),
+        ] {
+            assert_eq!(load_progress(&body), None);
+        }
+    }
+
+    #[test]
+    fn counts_stay_within_json_safe_integers() {
+        let body =
+            json!({"progress": [{"id": 1, "name": "x", "done": u64::MAX, "total": u64::MAX}]});
+        assert_eq!(
+            shown(body),
+            Some(((1 << 53) - 1, (1 << 53) - 1, LoadPhase::Loading))
+        );
+    }
 }
