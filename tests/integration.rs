@@ -97,6 +97,7 @@ fn fake_tesserax_bin() -> PathBuf {
 #[derive(Clone)]
 struct FakePortalState {
     generation: u64,
+    interval_s: u64,
     desired: DesiredState,
     revoked: bool,
     sync_payloads: Vec<String>,
@@ -116,6 +117,7 @@ impl FakePortal {
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(FakePortalState {
             generation: 1,
+            interval_s: 1,
             desired: initial_desired,
             revoked: false,
             sync_payloads: Vec::new(),
@@ -263,7 +265,7 @@ async fn handle_portal_req(
 
         let resp = SyncResponse {
             generation: st.generation,
-            interval_s: 1,
+            interval_s: st.interval_s,
             update: None,
             desired,
             server_time: None,
@@ -996,12 +998,28 @@ async fn offline_restart_recovers_instance_from_desired_json() {
     };
 
     let portal = FakePortal::start(desired).await;
+    portal.state.lock().await.interval_s = 60;
     let portal_url = portal.url.clone();
     let mut daemon = DaemonProc::spawn(&state_dir, &portal_url, &tesserax);
     let client = Client::builder().no_proxy().build().unwrap();
 
     wait_for_models(&client, proxy_port, &["offline-model"]).await;
     assert!(state_dir.join("desired.json").exists());
+
+    // The portal must see readiness before the next heartbeat, even without a WebSocket.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if portal.sync_payloads().await.iter().any(|body| {
+                let request: Value = serde_json::from_str(body).unwrap();
+                request["instances"][0]["state"] == "running"
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("ready status did not wake sync");
 
     // Stop daemon and kill the fake portal completely.
     daemon.stop();

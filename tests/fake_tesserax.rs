@@ -508,6 +508,16 @@ async fn handle_req(state: ServerState, mut req: Request<Incoming>) -> Response<
     let path = req.uri().path().to_string();
 
     if method == Method::GET && path == "/health" {
+        // While this file exists, answer 503 with its raw contents so tests script load progress.
+        if let Some(file) = std::env::var_os("FAKE_HEALTH_503_FILE")
+            && let Ok(body) = fs::read_to_string(file)
+        {
+            return Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Full::new(Bytes::from(body)).boxed())
+                .unwrap();
+        }
         return json_resp(StatusCode::OK, &json!({"status": "ok"}));
     }
 

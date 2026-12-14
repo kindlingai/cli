@@ -97,11 +97,11 @@ pub async fn run_control_loop_with_local(
     }
 
     let sync_url = format!("{portal_url}/api/v1/agent/sync");
-    let wake_notify = Arc::new(Notify::new());
+    let wake_notify = &supervisor.sync_wake;
     let (ws_cfg_tx, ws_cfg_rx) = watch::channel::<Option<WsConfig>>(None);
     let ws_task = tokio::spawn(run_ws_client(
         ws_cfg_rx,
-        Arc::clone(&wake_notify),
+        Arc::clone(wake_notify),
         shutdown.clone(),
     ));
 
@@ -262,7 +262,7 @@ pub async fn run_control_loop_with_local(
                     if sleep_or_shutdown_multi(
                         Duration::from_secs(interval_s),
                         &mut shutdown,
-                        &wake_notify,
+                        wake_notify,
                         &local_reload,
                     )
                     .await
@@ -293,7 +293,7 @@ pub async fn run_control_loop_with_local(
                     if sleep_or_shutdown_multi(
                         Duration::from_secs(delay),
                         &mut shutdown,
-                        &wake_notify,
+                        wake_notify,
                         &local_reload,
                     )
                     .await
@@ -316,7 +316,7 @@ pub async fn run_control_loop_with_local(
                     if sleep_or_shutdown_multi(
                         Duration::from_secs(delay),
                         &mut shutdown,
-                        &wake_notify,
+                        wake_notify,
                         &local_reload,
                     )
                     .await
@@ -331,7 +331,7 @@ pub async fn run_control_loop_with_local(
                     if sleep_or_shutdown_multi(
                         Duration::from_secs(delay),
                         &mut shutdown,
-                        &wake_notify,
+                        wake_notify,
                         &local_reload,
                     )
                     .await
