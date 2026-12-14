@@ -60,6 +60,9 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
 // - `reads` is restricted to "cached", "direct", or "mmap".
 // - `read_threads` is restricted to positive integers.
 // - `attic`, `no_host_embed` and `allow_weight_streaming` are restricted to boolean values.
+// - `bounded_kv` is restricted to Tessera bounded KV modes/budgets (see `is_valid_bounded_kv`).
+// - `bounded_kv_prefix` is restricted to non-negative multiples of 64 up to `u32::MAX`.
+// - `bounded_kv_bias_scale` is restricted to finite non-negative numbers.
 // - `classes` is restricted to a non-empty safe string or non-empty array of safe strings.
 const ALLOWED_SERVE: &[&str] = &[
     "task",
@@ -73,6 +76,9 @@ const ALLOWED_SERVE: &[&str] = &[
     "kv_keep",
     "kv_system_after",
     "kv_store",
+    "bounded_kv",
+    "bounded_kv_bias_scale",
+    "bounded_kv_prefix",
     "max_model_len",
     "slots",
     "max_batch_rows",
@@ -359,6 +365,60 @@ pub fn is_valid_moe(val: &str) -> bool {
     matches!(first, b'1'..=b'9') && bytes.all(|b| b.is_ascii_digit())
 }
 
+/// Mirrors `tessera/frontend/serve/src/task/bounded/mod.rs::parse`:
+/// `off`, `none`, `full`, `code`, or `merge|streaming|stream` with optional `:S,M,W,H`
+/// where each dimension is a non-negative base-10 integer <= `u32::MAX`, a multiple of 64,
+/// their sum fits in `u32`, `S`, `W`, `H` are non-zero, and `M` is non-zero for `merge`.
+fn is_valid_bounded_kv(spec: &str) -> bool {
+    let spec = spec.trim();
+    if matches!(spec, "off" | "none" | "full") {
+        return true;
+    }
+    let (mode, budget) = match spec.split_once(':') {
+        Some((mode, dims)) => (mode.trim(), Some(dims)),
+        None => (spec, None),
+    };
+    match mode {
+        "code" => return budget.is_none(),
+        "merge" | "streaming" | "stream" => {}
+        _ => return false,
+    }
+    let Some(dims) = budget else {
+        return true;
+    };
+    let mut parts = dims.split(',').map(str::trim);
+    let mut vals = [0u64; 4];
+    for slot in &mut vals {
+        let Some(raw) = parts.next() else {
+            return false;
+        };
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(n) = raw.parse::<u32>() else {
+            return false;
+        };
+        if !n.is_multiple_of(64) {
+            return false;
+        }
+        *slot = u64::from(n);
+    }
+    if parts.next().is_some() {
+        return false;
+    }
+    let [sinks, merged, window, slack] = vals;
+    if sinks + merged + window + slack > u64::from(u32::MAX) {
+        return false;
+    }
+    if sinks == 0 || window == 0 || slack == 0 {
+        return false;
+    }
+    if mode == "merge" && merged == 0 {
+        return false;
+    }
+    true
+}
+
 /// Checks `^[a-z0-9]{12}$`.
 pub fn is_valid_instance_id(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'))
@@ -483,6 +543,37 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
                     )));
                 }
             },
+            "bounded_kv" => match v.as_str() {
+                Some(s) if is_valid_bounded_kv(s) => {}
+                _ => {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.bounded_kv` must be \"off\", \"none\", \"full\", \"code\", or \"merge\"/\"streaming\"/\"stream\" with optional `:S,M,W,H` (multiples of 64)"
+                    )));
+                }
+            },
+            "bounded_kv_prefix" => {
+                if !v
+                    .as_integer()
+                    .is_some_and(|n| (0..=i64::from(u32::MAX)).contains(&n) && n % 64 == 0)
+                {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.bounded_kv_prefix` must be a non-negative multiple of 64 up to {}",
+                        u32::MAX
+                    )));
+                }
+            }
+            "bounded_kv_bias_scale" => {
+                let ok = match v {
+                    toml::Value::Integer(n) => *n >= 0 && (*n as f32).is_finite(),
+                    toml::Value::Float(f) => f.is_finite() && *f >= 0.0 && (*f as f32).is_finite(),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.bounded_kv_bias_scale` must be a finite non-negative number"
+                    )));
+                }
+            }
             "reads" => match v.as_str() {
                 Some("cached" | "direct" | "mmap") => {}
                 _ => {

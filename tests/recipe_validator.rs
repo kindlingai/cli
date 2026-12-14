@@ -544,6 +544,62 @@ fn reasoning_effort_knob_is_parsed_validated_and_overridable() {
 }
 
 #[test]
+fn accepts_and_rejects_bounded_kv_serve_fields() {
+    let ok = [
+        "[serve]\nbounded_kv = \"off\"\n",
+        "[serve]\nbounded_kv = \"none\"\n",
+        "[serve]\nbounded_kv = \"full\"\n",
+        "[serve]\nbounded_kv = \"code\"\n",
+        "[serve]\nbounded_kv = \"merge\"\n",
+        "[serve]\nbounded_kv = \"streaming\"\n",
+        "[serve]\nbounded_kv = \"stream\"\n",
+        "[serve]\nbounded_kv = \"merge:64,1024,512,512\"\n",
+        "[serve]\nbounded_kv = \"streaming:64,0,512,64\"\n",
+        "[serve]\nbounded_kv = \"stream: 64, 0, 512, 64\"\n",
+        "[serve]\nbounded_kv = \"code\"\nbounded_kv_prefix = 0\nbounded_kv_bias_scale = 0\n",
+        "[serve]\nbounded_kv = \"code\"\nbounded_kv_prefix = 256\nbounded_kv_bias_scale = 0.5\n",
+        "[serve]\nbounded_kv = \"merge\"\nbounded_kv_prefix = 4294967232\nbounded_kv_bias_scale = 1.0\n",
+        "[profile.alt.serve]\nbounded_kv = \"code\"\nbounded_kv_prefix = 256\nbounded_kv_bias_scale = 0.5\n",
+        "[profile.alt]\nunset = [\"bounded_kv\", \"bounded-kv-prefix\", \"bounded-kv-bias-scale\"]\n",
+    ];
+    for toml in ok {
+        assert_eq!(check(toml), Ok(()), "{toml}");
+    }
+
+    let bad = [
+        "[serve]\nbounded_kv = \"\"\n",
+        "[serve]\nbounded_kv = \"auto\"\n",
+        "[serve]\nbounded_kv = \"code:64,1024,512,512\"\n",
+        "[serve]\nbounded_kv = \"merge:64,0,512,64\"\n",
+        "[serve]\nbounded_kv = \"merge:0,1024,512,64\"\n",
+        "[serve]\nbounded_kv = \"merge:64,1024,0,64\"\n",
+        "[serve]\nbounded_kv = \"merge:64,1024,512,0\"\n",
+        "[serve]\nbounded_kv = \"merge:64,64,64\"\n",
+        "[serve]\nbounded_kv = \"merge:64,64,64,64,64\"\n",
+        "[serve]\nbounded_kv = \"merge:32,64,64,64\"\n",
+        "[serve]\nbounded_kv = \"merge:+64,64,64,64\"\n",
+        "[serve]\nbounded_kv = \"merge:4294967232,64,64,64\"\n",
+        "[serve]\nbounded_kv = \"merge:/etc/passwd\"\n",
+        "[serve]\nbounded_kv = true\n",
+        "[serve]\nbounded_kv_prefix = -64\n",
+        "[serve]\nbounded_kv_prefix = 100\n",
+        "[serve]\nbounded_kv_prefix = 4294967296\n",
+        "[serve]\nbounded_kv_prefix = 64.0\n",
+        "[serve]\nbounded_kv_prefix = \"256\"\n",
+        "[serve]\nbounded_kv_bias_scale = -0.5\n",
+        "[serve]\nbounded_kv_bias_scale = -1\n",
+        "[serve]\nbounded_kv_bias_scale = nan\n",
+        "[serve]\nbounded_kv_bias_scale = inf\n",
+        "[serve]\nbounded_kv_bias_scale = 1e300\n",
+        "[serve]\nbounded_kv_bias_scale = \"0.5\"\n",
+        "[serve]\nbounded_kv_bias_scale = true\n",
+    ];
+    for toml in bad {
+        assert!(check(toml).is_err(), "accepted {toml}");
+    }
+}
+
+#[test]
 #[ignore = "set RECIPES_DIR to a kindlingai/recipes checkout"]
 fn corpus_validates() {
     let root = std::env::var("RECIPES_DIR").expect("RECIPES_DIR");
