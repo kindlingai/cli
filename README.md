@@ -30,6 +30,8 @@ Use `/v1/realtime?model=<name>` for streaming transcription. If only one streami
 
 `POST /v1/audio/transcriptions` still accepts files on streaming models. When the request omits `model`, the proxy prefers a single file-only model if one is running.
 
+To run streaming recognition, a text model and speech synthesis in one `tesserax` process, follow [docs/live.md](docs/live.md).
+
 ## Install
 
 Install with Homebrew on macOS (Apple Silicon) or Linux:
