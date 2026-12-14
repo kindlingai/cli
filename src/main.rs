@@ -1689,6 +1689,8 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         shutdown_rx.clone(),
     ));
     let donate_task = tokio::spawn(Arc::clone(&donate).run_loop(shutdown_rx.clone()));
+    let downloads_task =
+        tokio::spawn(Arc::clone(supervisor.downloads()).run_loop(shutdown_rx.clone()));
     let watchdog_task = tokio::spawn(run_watchdog(
         Arc::clone(&supervisor),
         Arc::new(SysinfoMemoryReader),
@@ -1744,6 +1746,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
     let _ = control_sock_task.await;
     let _ = watchdog_task.await;
     let _ = donate_task.await;
+    let _ = downloads_task.await;
     let _ = update_task.await;
     let _ = metrics_task.await;
     let _ = proxy_task.await;

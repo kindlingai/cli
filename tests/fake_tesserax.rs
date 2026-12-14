@@ -69,7 +69,7 @@ fn main() {
         "--version" => println!("tesserax {} commit=test", kindling::tesserax_version()),
         "machine" => cmd_machine(),
         "size" => cmd_size(recipe_dir.as_deref()),
-        "fetch" => cmd_fetch(),
+        "fetch" => cmd_fetch(recipe_dir.as_deref()),
         "serve" => {
             let serve_args = &args[i + 1..];
             let rt = tokio::runtime::Builder::new_multi_thread()
@@ -115,7 +115,7 @@ fn cmd_machine() {
     println!("{default}");
 }
 
-fn cmd_fetch() {
+fn cmd_fetch(recipe_dir: Option<&std::path::Path>) {
     use std::io::Write;
     if let Ok(raw) = std::env::var("FAKE_FETCH_STDERR")
         && !raw.is_empty()
@@ -129,6 +129,31 @@ fn cmd_fetch() {
         && ms > 0
     {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+    if let Ok(msg) = std::env::var("FAKE_FETCH_FAIL")
+        && !msg.is_empty()
+    {
+        eprintln!("{msg}");
+        std::process::exit(1);
+    }
+    // Opt-in: mimic tesserax's `<TESSERA_RECIPES>/hf/<repo>/<commit>` snapshot with a
+    // `.complete` marker written after the files land.
+    if let Ok(bytes) = std::env::var("FAKE_FETCH_WRITE")
+        && let (Some(dir), Ok(cache)) = (recipe_dir, std::env::var("TESSERA_RECIPES"))
+        && let Ok(text) = fs::read_to_string(dir.join("recipe.toml"))
+        && let Some(spec) = text
+            .lines()
+            .find_map(|l| l.strip_prefix("hf = \"")?.strip_suffix('"'))
+        && let Some((repo, commit)) = spec.split_once('@')
+    {
+        let size: usize = bytes.trim().parse().unwrap_or(4096);
+        println!("{{\"repo\":\"{repo}\",\"done\":0,\"total\":{size}}}");
+        let snap = PathBuf::from(cache).join("hf").join(repo).join(commit);
+        fs::create_dir_all(&snap).expect("create snapshot dir");
+        let part = snap.join("model.safetensors.part");
+        fs::write(&part, vec![0u8; size]).expect("write part");
+        fs::rename(&part, snap.join("model.safetensors")).expect("rename part");
+        fs::write(snap.join(".complete"), b"").expect("write marker");
     }
 }
 

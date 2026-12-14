@@ -58,6 +58,10 @@ pub struct SyncRequest {
     pub loader: Option<LoaderStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentat: Option<MentatStatus>,
+    /// Present on every machine that supports downloads, even when empty.
+    /// Absent means the daemon predates downloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_inventory: Option<crate::downloads::DownloadInventory>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -248,6 +252,9 @@ pub struct DesiredState {
     pub instances: Vec<DesiredInstance>,
     #[serde(default)]
     pub remove_weights: Vec<String>,
+    /// Pinned downloads. Absent leaves existing pins alone; an empty list clears them.
+    #[serde(default)]
+    pub downloads: Option<Vec<crate::downloads::DownloadPin>>,
     #[serde(default)]
     pub local_network: Option<LocalNetworkSpec>,
     #[serde(default)]

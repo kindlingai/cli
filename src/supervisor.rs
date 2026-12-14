@@ -1,4 +1,5 @@
 use crate::donate::DonateManager;
+use crate::downloads::{DownloadInventory, DownloadManager, in_use_revisions, revisions_cached};
 use crate::guard::{
     DiskReader, INSTANCE_OOM_SCORE_ADJ, StatvfsDiskReader, WEIGHTS_SCAN_INTERVAL,
     append_cluster_flags, append_knob_flags, append_recipe_args, apply_linux_isolation,
@@ -198,6 +199,7 @@ pub struct Supervisor {
     decoded_keys: RwLock<Vec<DecodedApiKey>>,
     proxy_error: RwLock<Option<String>>,
     weights_cache: RwLock<WeightsCache>,
+    downloads: Arc<DownloadManager>,
     next_start_order: AtomicU64,
     server_offset_ms: AtomicI64,
     net_probe: Mutex<LinkProbeManager>,
@@ -271,6 +273,11 @@ impl Supervisor {
         let (settings_tx, _) = watch::channel(initial_settings.clone());
         let halted = load_halted(&paths);
         let initial_weights = scan_weights_dir(&paths);
+        let downloads = DownloadManager::new(
+            paths.clone(),
+            tesserax_bin.clone(),
+            Arc::clone(&disk_reader),
+        );
         let local_http = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -298,6 +305,7 @@ impl Supervisor {
                 weights: initial_weights,
                 last_scanned: Some(Instant::now()),
             }),
+            downloads,
             next_start_order: AtomicU64::new(0),
             server_offset_ms: AtomicI64::new(0),
             net_probe: Mutex::new(LinkProbeManager::default()),
@@ -364,6 +372,14 @@ impl Supervisor {
 
     async fn loader_store_for_instance(&self, inst: &DesiredInstance) -> Option<PathBuf> {
         if inst.gated {
+            return None;
+        }
+        // A fully downloaded pin in the managed cache serves the launch directly. The loader
+        // store is a separate cache, so using it here would fetch the same files again.
+        if let Ok(validated) = validate_recipe(&inst.recipe_toml)
+            && !validated.pinned_repos.is_empty()
+            && revisions_cached(&self.paths, &validated.pinned_repos)
+        {
             return None;
         }
         let mgr = self.loader.read().await.clone()?;
@@ -474,6 +490,14 @@ impl Supervisor {
             .collect()
     }
 
+    pub fn downloads(&self) -> &Arc<DownloadManager> {
+        &self.downloads
+    }
+
+    pub async fn download_inventory(&self) -> DownloadInventory {
+        self.downloads.inventory().await
+    }
+
     pub fn scan_weights(&self) -> BTreeMap<String, u64> {
         scan_weights_dir(&self.paths)
     }
@@ -532,9 +556,24 @@ impl Supervisor {
             .map(|spec| filter_router_spec(spec, &local_ifaces, cfg!(debug_assertions)));
         *self.router.write().await = filtered_router;
 
-        // Process requested weight removals (only valid, unused repos) and refresh cache immediately.
+        // Pinned downloads. Revisions used by a desired or still-running instance are
+        // protected from removal until this apply finishes.
+        let desired_in_use = in_use_revisions(&desired.instances);
+        let mut in_use = desired_in_use.clone();
+        in_use.extend(in_use_revisions(
+            self.instances.read().await.values().map(|m| &m.desired),
+        ));
+        self.downloads.apply(desired.downloads.as_deref(), in_use);
+
+        // Process requested weight removals (only valid, unused, unpinned repos) and refresh
+        // cache immediately.
         if !desired.remove_weights.is_empty()
-            && process_remove_weights(&self.paths, &desired.remove_weights, &desired.instances)
+            && process_remove_weights(
+                &self.paths,
+                &desired.remove_weights,
+                &desired.instances,
+                &self.downloads.protected_repos(),
+            )
         {
             self.refresh_weights().await;
         }
@@ -1043,6 +1082,7 @@ impl Supervisor {
                 entry.task = Some(handle);
             }
         }
+        self.downloads.set_in_use(desired_in_use);
     }
 
     /// Stops the most recently started active (`fetching|loading|running`) instance due to
@@ -1129,6 +1169,8 @@ impl Supervisor {
 
     pub async fn handle_machine_revoked(&self) {
         self.stop_all().await;
+        // Stop pinned downloads. Cached files stay on disk.
+        self.downloads.apply(Some(&[]), BTreeSet::new());
         if let Some(donate) = self.donate.read().await.clone() {
             donate.cleanup_on_revoke().await;
         }

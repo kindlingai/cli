@@ -886,44 +886,33 @@ pub fn collect_desired_repos(desired_instances: &[DesiredInstance]) -> BTreeSet<
     repos
 }
 
-/// Deletes valid, unused weight cache directories listed in `remove_weights`.
-/// Returns true if any directory was removed.
+/// Deletes valid weight cache directories listed in `remove_weights`, skipping repos that a
+/// desired instance or a `protected` pinned download uses. Symlinked cache entries are never
+/// followed. Returns true only when something was actually removed.
 pub fn process_remove_weights(
     paths: &Paths,
     remove_weights: &[String],
     desired_instances: &[DesiredInstance],
+    protected: &BTreeSet<String>,
 ) -> bool {
     if remove_weights.is_empty() {
         return false;
     }
     let in_use = collect_desired_repos(desired_instances);
-    let hf_root = paths.recipes_hf_dir();
-    let headers_root = paths.recipes_hf_headers_dir();
     let mut removed_any = false;
 
     for repo in remove_weights {
-        let Some((owner, name)) = split_valid_weight_repo(repo) else {
+        if split_valid_weight_repo(repo).is_none() {
             eprintln!("kindling: ignoring invalid remove_weights repo entry");
             continue;
-        };
-        if in_use.contains(repo) {
+        }
+        if in_use.contains(repo) || protected.contains(repo) {
             continue;
         }
 
-        let target = hf_root.join(owner).join(name);
-        if target.exists() {
-            if let Err(err) = fs::remove_dir_all(&target) {
-                eprintln!("kindling: failed to remove cached weights {owner}/{name}: {err}");
-            } else {
-                removed_any = true;
-                cleanup_empty_parent(&hf_root.join(owner));
-            }
-        }
-
-        let header_target = headers_root.join(owner).join(name);
-        if header_target.exists() {
-            let _ = fs::remove_dir_all(&header_target);
-            cleanup_empty_parent(&headers_root.join(owner));
+        match crate::downloads::purge_repo(paths, repo) {
+            Ok(existed) => removed_any |= existed,
+            Err(err) => eprintln!("kindling: failed to remove cached weights {repo}: {err}"),
         }
 
         let loader_name = loader_model_name(repo);
@@ -949,19 +938,11 @@ fn delete_loader_weights(paths: &Paths, model_name: &str) -> bool {
         }
     }
     let stale_dir = paths.loader_dir().join("models").join(model_name);
-    if stale_dir.exists() && fs::remove_dir_all(&stale_dir).is_ok() {
+    let real_dir = fs::symlink_metadata(&stale_dir).is_ok_and(|m| m.is_dir());
+    if real_dir && fs::remove_dir_all(&stale_dir).is_ok() && !stale_dir.exists() {
         removed = true;
     }
     removed
-}
-
-fn cleanup_empty_parent(dir: &Path) {
-    if fs::read_dir(dir)
-        .ok()
-        .is_some_and(|mut it| it.next().is_none())
-    {
-        let _ = fs::remove_dir(dir);
-    }
 }
 
 /// Computes the low-memory watchdog threshold for `host_available_bytes()`.

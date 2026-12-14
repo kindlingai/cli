@@ -1338,7 +1338,12 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
     assert_eq!(scanned.get("Qwen/Qwen3-0.6B"), Some(&4096));
 
     // Remove weights when not in desired_instances -> sends DELETE /requests/Qwen--Qwen3-0.6B & removes dir.
-    let removed = process_remove_weights(&paths, &["Qwen/Qwen3-0.6B".to_string()], &[]);
+    let removed = process_remove_weights(
+        &paths,
+        &["Qwen/Qwen3-0.6B".to_string()],
+        &[],
+        &Default::default(),
+    );
     assert!(removed);
     assert!(!model_dir.exists());
     let deleted_log = fs::read_to_string(paths.loader_dir().join("deleted_requests.log")).unwrap();

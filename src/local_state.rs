@@ -300,6 +300,7 @@ impl LocalConfig {
             keys: Vec::new(),
             instances,
             remove_weights: Vec::new(),
+            downloads: None,
             local_network: None,
             router: None,
             donate,
