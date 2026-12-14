@@ -231,6 +231,11 @@ impl Paths {
         self.root.join("loader")
     }
 
+    /// Scratch recipes used to fetch pinned downloads. Weights live in `recipes_hf_dir`.
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.root.join("downloads")
+    }
+
     pub fn loader_pid_file(&self) -> PathBuf {
         self.loader_dir().join("loader.pid")
     }

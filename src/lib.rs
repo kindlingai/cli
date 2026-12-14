@@ -6,6 +6,7 @@ pub mod components;
 pub mod control;
 pub mod doctor;
 pub mod donate;
+pub mod downloads;
 pub mod gpu;
 pub mod guard;
 pub mod hw_runner;
