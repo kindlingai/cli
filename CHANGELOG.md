@@ -6,6 +6,7 @@
 ### Features
 
 * **proxy:** support decide workload and /v1/systemone routing ([#95](https://github.com/kindlingai/cli/issues/95)) ([cac4537](https://github.com/kindlingai/cli/commit/cac4537b926da1681316d628120e60b3bfdc50c3))
+* **recipe:** allow bounded_kv serve flags in recipe validator ([#94](https://github.com/kindlingai/cli/issues/94)) ([fa7ba80](https://github.com/kindlingai/cli/commit/fa7ba8074d8a500ad3958906c66f004833b4d046))
 
 ## [0.4.8](https://github.com/kindlingai/cli/compare/v0.4.7...v0.4.8) (2026-12-14)
 
