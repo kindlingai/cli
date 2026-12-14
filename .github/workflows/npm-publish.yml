@@ -1,3 +1,10 @@
+# Publishes a release to npm. Runs on main only:
+# - automatically after a successful push-triggered release run on main, for the release tag
+#   whose commit is exactly that run's commit;
+# - on workflow_dispatch by a release owner, for any release tag whose commit is on main.
+# The tag is resolved once to a commit on main; staging and publishing use that exact commit.
+# Reruns need a release owner (scripts/release-guard.sh). Publishing jobs run in the
+# cli-release environment.
 name: npm-publish
 
 on:
@@ -7,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish to npm (e.g. v0.3.2)'
+        description: 'Release tag on main to publish to npm (e.g. v0.3.2)'
         required: true
         type: string
       dry_run:
@@ -22,12 +29,14 @@ permissions:
 jobs:
   prepare:
     name: Prepare release metadata
-    # Ignore the release bot's tag notification even if GitHub reports all skipped jobs as success.
+    # Only a successful push-triggered run of this repository's release workflow on main.
     if: >-
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       !(startsWith(github.event.workflow_run.head_branch, 'v') &&
-         github.event.workflow_run.actor.login == 'kindling-release-bot[bot]'))
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.path == '.github/workflows/release.yml' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -35,17 +44,32 @@ jobs:
     outputs:
       should_publish: ${{ steps.meta.outputs.should_publish }}
       tag: ${{ steps.meta.outputs.tag }}
+      sha: ${{ steps.meta.outputs.sha }}
       version: ${{ steps.meta.outputs.version }}
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
       platforms: ${{ steps.meta.outputs.platforms }}
     steps:
-      - name: Resolve release tag and version
+      # Trusted main commit: the guard script and the tag resolution come from here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require main, and a release owner for dispatch and reruns
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: scripts/release-guard.sh authorize
+
+      - name: Resolve release tag to a commit on main
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          WF_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WF_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
@@ -53,50 +77,33 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_run" ]; then
             dry_run="false"
-            tag=""
-            case "$WF_HEAD_BRANCH" in
-              v*)
-                tag="$WF_HEAD_BRANCH"
-                ;;
-              *)
-                # When release.yml ran on push to main via release-please, find the release tag pointing at head_sha.
-                tag=$(gh api "repos/${GITHUB_REPOSITORY}/tags?per_page=15" \
-                  --jq ".[] | select(.commit.sha == \"${WF_HEAD_SHA}\" and (.name | startswith(\"v\"))) | .name" \
-                  | head -n 1 || true)
-                ;;
-            esac
-            if [ -z "$tag" ] || ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              echo "No published GitHub Release for workflow_run (${WF_HEAD_BRANCH} @ ${WF_HEAD_SHA}); skipping npm publish."
+            printf '%s' "$WF_HEAD_SHA" | grep -qE '^[0-9a-f]{40}$' || { echo "::error::Bad head sha."; exit 1; }
+            # The release commit carries the version it tags; any other main push has no release.
+            cargo_ver=$(git show "${WF_HEAD_SHA}:Cargo.toml" | awk -F'"' '/^version[[:space:]]*=[[:space:]]*"/ { print $2; exit }')
+            tag="v${cargo_ver}"
+            sha=""
+            if sha=$(scripts/release-guard.sh resolve "$tag" 2>/dev/null) && [ "$sha" = "$WF_HEAD_SHA" ] \
+              && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              :
+            else
+              echo "No release for ${WF_HEAD_SHA}; skipping npm publish."
               echo "should_publish=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           else
             tag="$INPUT_TAG"
             dry_run="${INPUT_DRY_RUN:-false}"
+            sha=$(scripts/release-guard.sh resolve "$tag")
           fi
-
-          case "$tag" in
-            v*) ;;
-            *)
-              echo "::error::Release tag must start with 'v' (got: $tag)."
-              exit 1
-              ;;
-          esac
 
           ver="${tag#v}"
-          if ! printf '%s' "$ver" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9._-]+)?$'; then
-            echo "::error::Invalid release semver from tag: $tag"
-            exit 1
-          fi
-
           dist_tag="latest"
           case "$ver" in
             *-*) dist_tag="next" ;;
           esac
 
           # Retry old tags with the platforms their wrappers actually shipped.
-          platforms=$(gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/${GITHUB_REPOSITORY}/contents/npm/cli/package.json?ref=${tag}" \
+          platforms=$(git show "${sha}:npm/cli/package.json" \
             | jq -c '.optionalDependencies |
                 ["darwin-arm64","linux-x64","linux-arm64"] +
                 (if has("@kindlingai/cli-win32-x64") then ["win32-x64"] else [] end)')
@@ -104,6 +111,7 @@ jobs:
             echo "platforms=$platforms"
             echo "should_publish=true"
             echo "tag=$tag"
+            echo "sha=$sha"
             echo "version=$ver"
             echo "dist_tag=$dist_tag"
             echo "dry_run=$dry_run"
@@ -113,7 +121,8 @@ jobs:
     # One leg per platform package so legs publish in parallel and reruns retry only failed legs.
     name: npm (@kindlingai/cli-${{ matrix.platform }})
     needs: [prepare]
-    if: needs.prepare.outputs.should_publish == 'true'
+    if: needs.prepare.outputs.should_publish == 'true' && github.ref == 'refs/heads/main' && (github.run_attempt == '1' || github.triggering_actor == 'coffee-the-dev' || github.triggering_actor == 'mmastrac')
+    environment: cli-release
     strategy:
       fail-fast: false
       matrix:
@@ -135,6 +144,9 @@ jobs:
       PKG: "@kindlingai/cli-${{ matrix.platform }}"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -194,7 +206,8 @@ jobs:
     # Wrappers publish after all platform packages are live on npm.
     name: npm (${{ matrix.pkg }})
     needs: [prepare, npm-platform]
-    if: needs.prepare.outputs.should_publish == 'true'
+    if: needs.prepare.outputs.should_publish == 'true' && github.ref == 'refs/heads/main' && (github.run_attempt == '1' || github.triggering_actor == 'coffee-the-dev' || github.triggering_actor == 'mmastrac')
+    environment: cli-release
     strategy:
       fail-fast: false
       matrix:
@@ -214,6 +227,9 @@ jobs:
       PKG: ${{ matrix.pkg }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
