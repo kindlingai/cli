@@ -719,6 +719,18 @@ async fn handle_req(state: ServerState, mut req: Request<Incoming>) -> Response<
             return resp;
         }
 
+        if path == "/v1/systemone" {
+            let mut resp = json_resp(
+                StatusCode::OK,
+                &json!({
+                    "model": state.model_name,
+                    "answers": { "urgent": { "noul": 0.91 } }
+                }),
+            );
+            attach_fake_headers(&mut resp, &state, &path, saw_x_api_key);
+            return resp;
+        }
+
         if path == "/v1/detect" {
             let mut resp = json_resp(
                 StatusCode::OK,

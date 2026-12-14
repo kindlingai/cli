@@ -477,9 +477,10 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
     let profile = profile.or(table.get("default_profile").and_then(|v| v.as_str()));
     match effective_task(&table, profile).as_deref() {
         None | Some("generate" | "chat") => Ok("llm".to_string()),
-        Some(t @ ("embed" | "image" | "transcribe" | "diarize" | "speech" | "detect" | "live")) => {
-            Ok(t.to_string())
-        }
+        Some(
+            t @ ("embed" | "image" | "transcribe" | "diarize" | "speech" | "detect" | "live"
+            | "decide"),
+        ) => Ok(t.to_string()),
         Some(other) => bail!("unsupported `[serve].task` `{other}`"),
     }
 }
@@ -658,6 +659,10 @@ mod tests {
         assert_eq!(
             recipe_workload("[serve]\ntask = \"detect\"\n", None).unwrap(),
             "detect"
+        );
+        assert_eq!(
+            recipe_workload("[serve]\ntask = \"decide\"\n", None).unwrap(),
+            "decide"
         );
         let err = recipe_workload(toml, Some("nope")).unwrap_err().to_string();
         assert!(err.contains("big") && err.contains("small"), "{err}");

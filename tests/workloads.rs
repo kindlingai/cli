@@ -1137,3 +1137,106 @@ image_size = 640
     sup.stop_all().await;
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+#[tokio::test]
+async fn workloads_decide_routing_systemone() {
+    let state_dir = temp_state_dir("decide-routing");
+    let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+
+    let probe = parse_machine_json(
+        r#"{"os":"linux","arch":"x86_64","device":"CPU","backend":"host","device_arch":"cpu","driver":"","shares_host_memory":true,"device_memory_gb":32.0,"device_free_gb":16.0,"host_memory_gb":32.0,"host_available_gb":16.0}"#,
+        "decide-box".to_string(),
+    )
+    .unwrap();
+    let proxy_port = pick_free_port();
+    let metrics = MetricsStore::new();
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        fake_tesserax_bin(),
+        "0.8.0".to_string(),
+        probe.supported,
+        probe.inventory.device_memory_bytes,
+        Arc::new(MockDiskReader(100 * GIB)),
+        Arc::clone(&metrics),
+    );
+
+    let mut dec = make_instance("dec000000001", "decide", "clef-2");
+    dec.recipe_toml = r#"name = "clef-2"
+
+[weights]
+hf = "Cloudflare/clef-2@0fe0dd34811ce7402715d7f37ea48ae3147394df"
+
+[serve]
+task = "decide"
+served_model_name = "clef-2"
+"#
+    .to_string();
+
+    let desired = DesiredState {
+        settings: DesiredSettings {
+            bind: "127.0.0.1".to_string(),
+            port: proxy_port,
+            headroom_bytes: 2 * GIB,
+            auto_update: true,
+            ..Default::default()
+        },
+        keys: vec![],
+        instances: vec![dec],
+        remove_weights: vec![],
+        ..Default::default()
+    };
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let proxy_ctx = ProxyContext::new(
+        paths.clone(),
+        probe,
+        "0.8.0".to_string(),
+        Arc::clone(&sup),
+        Arc::clone(&metrics),
+        new_active_link(),
+        IdleTracker::new(),
+    );
+    let proxy_handle = tokio::spawn(run_proxy(proxy_ctx, shutdown_rx));
+    sup.apply_desired(desired).await;
+
+    wait_for_running_models(proxy_port, &["clef-2"]).await;
+
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{proxy_port}/v1/systemone");
+    let resp = client
+        .post(&url)
+        .json(&json!({
+            "model": "clef-2",
+            "state": "User asked to reset their password.",
+            "questions": { "urgent": { "type": "noul" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers()
+            .get("x-fake-model")
+            .and_then(|v| v.to_str().ok()),
+        Some("clef-2")
+    );
+    let val: Value = resp.json().await.unwrap();
+    assert_eq!(val["model"], "clef-2");
+    assert_eq!(val["answers"]["urgent"]["noul"], 0.91);
+
+    let snap = metrics.prepare_sync_buckets(now_epoch_ms()).await;
+    let route_hits: u64 = snap
+        .buckets
+        .iter()
+        .flat_map(|b| b.routes.iter())
+        .filter(|r| r.route == "/v1/systemone")
+        .map(|r| r.r2xx)
+        .sum();
+    assert_eq!(route_hits, 1);
+
+    let _ = shutdown_tx.send(true);
+    let _ = proxy_handle.await;
+    sup.stop_all().await;
+    let _ = fs::remove_dir_all(&state_dir);
+}

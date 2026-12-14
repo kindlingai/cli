@@ -516,6 +516,7 @@ pub fn match_workload_route(method: &Method, path: &str) -> Option<(&'static str
         "/v1/audio/voices" => Some(("speech", "/v1/audio/voices")),
         p if p.starts_with("/v1/audio/voices/") => Some(("speech", "/v1/audio/voices")),
         "/v1/detect" => Some(("detect", "/v1/detect")),
+        "/v1/systemone" => Some(("decide", "/v1/systemone")),
         _ => {
             let _ = method;
             None
