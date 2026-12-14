@@ -1,0 +1,7 @@
+name = "bounded-kv-invalid"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+bounded_kv = "merge:64,0,512,64"

@@ -1,0 +1,10 @@
+name = "bounded-kv-code"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+bounded_kv = "code"
+bounded_kv_prefix = 256
+bounded_kv_bias_scale = 0.5
+served_model_name = "bounded-kv-code"
