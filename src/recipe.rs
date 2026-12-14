@@ -4,6 +4,9 @@ use std::fmt;
 
 pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
 
+/// Proxy workload of a `[serve].task = "live"` recipe.
+pub const LIVE_WORKLOAD: &str = "live";
+
 const ALLOWED_TOP_LEVEL: &[&str] = &[
     "name",
     "about",
@@ -19,6 +22,8 @@ const ALLOWED_TOP_LEVEL: &[&str] = &[
 const ALLOWED_WEIGHTS: &[&str] = &["hf", "extra", "width", "file"];
 
 const ALLOWED_WEIGHTS_EXTRA: &[&str] = &[
+    "asr",
+    "tts",
     "draft",
     "vision_path",
     "codec_path",
@@ -98,6 +103,24 @@ const ALLOWED_SERVE: &[&str] = &[
     "moe",
     "sums",
     "sum_wire",
+    "asr_manifest",
+    "asr_batch",
+    "asr_priority",
+    "tts_manifest",
+    "tts_slots",
+    "tts_context",
+    "live_tts_ahead_ms",
+];
+
+/// `[serve]` keys that only mean something for a live server, which always has an ASR model.
+const LIVE_ASR_KNOBS: &[&str] = &["asr_manifest", "asr_batch", "asr_priority"];
+
+/// `[serve]` keys that only mean something for a live server with a TTS model.
+const LIVE_TTS_KNOBS: &[&str] = &[
+    "tts_manifest",
+    "tts_slots",
+    "tts_context",
+    "live_tts_ahead_ms",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +156,51 @@ pub struct ValidatedRecipe {
     pub pinned_repos: Vec<(String, String)>,
     /// Names of the `[profile.<name>]` tables the recipe defines.
     pub profiles: Vec<String>,
+    /// Profiles whose effective config (base overlaid by the profile) runs `task = "live"`.
+    pub live_profiles: Vec<String>,
+    /// Whether each config that can run when no profile is named is live: the default profile
+    /// when the recipe has one and no profile filters, otherwise the base and every profile.
+    unnamed_live: Vec<bool>,
+}
+
+impl ValidatedRecipe {
+    /// Whether `profile`, or with `None` the config tesserax picks unprompted, runs a live
+    /// server. A recipe whose candidates mix live and other tasks needs an explicit profile.
+    pub fn live_for(&self, profile: Option<&str>) -> Result<bool, RecipeError> {
+        if let Some(p) = profile {
+            return Ok(self.live_profiles.iter().any(|n| n == p));
+        }
+        let live = self.unnamed_live.iter().filter(|l| **l).count();
+        if live != 0 && live != self.unnamed_live.len() {
+            return Err(RecipeError::new(
+                "recipe mixes live and non-live profiles, choose one with `profile`",
+            ));
+        }
+        Ok(live != 0)
+    }
+
+    /// Checks that the instance's `workload` says what `profile` really runs, and that a live
+    /// recipe is not spread over a cluster. Returns whether the recipe runs live.
+    pub fn check_workload(
+        &self,
+        workload: &str,
+        profile: Option<&str>,
+        clustered: bool,
+    ) -> Result<bool, RecipeError> {
+        let live = self.live_for(profile)?;
+        if live != (workload == LIVE_WORKLOAD) {
+            return Err(RecipeError::new(format!(
+                "workload `{workload}` does not match a recipe that {} a live server",
+                if live { "runs" } else { "does not run" }
+            )));
+        }
+        if live && clustered {
+            return Err(RecipeError::new(
+                "a live recipe runs on one node, not a cluster",
+            ));
+        }
+        Ok(live)
+    }
 }
 
 /// Checks `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$`
@@ -430,9 +498,38 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
                     )));
                 }
             }
-            "attic" | "no_host_embed" | "allow_weight_streaming" => {
+            "attic" | "no_host_embed" | "allow_weight_streaming" | "asr_priority" => {
                 if !v.is_bool() {
                     return Err(RecipeError::new(format!("`{ctx}.{k}` must be a boolean")));
+                }
+            }
+            "asr_manifest" | "tts_manifest" => {
+                if !v.as_str().is_some_and(is_valid_model_name) {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.{k}` must match `^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$`"
+                    )));
+                }
+            }
+            "asr_batch" | "tts_slots" | "tts_context" => {
+                if !v
+                    .as_integer()
+                    .is_some_and(|n| (1..=i64::from(u32::MAX)).contains(&n))
+                {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.{k}` must be an integer from 1 to {}",
+                        u32::MAX
+                    )));
+                }
+            }
+            "live_tts_ahead_ms" => {
+                if !v
+                    .as_integer()
+                    .is_some_and(|n| (0..=i64::from(u32::MAX)).contains(&n))
+                {
+                    return Err(RecipeError::new(format!(
+                        "`{ctx}.live_tts_ahead_ms` must be an integer from 0 to {}",
+                        u32::MAX
+                    )));
                 }
             }
             "moe" => match v.as_str() {
@@ -483,6 +580,85 @@ fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>
         check_strings_recursive(v, &format!("{ctx}.{k}"), false)?;
     }
     Ok(served_model_name)
+}
+
+/// `[serve]` and `[weights.extra]` as tesserax resolves them for `profile`: the profile's extras
+/// override the base per key, then its `unset` keys leave `[serve]`, then its `[serve]` is applied.
+/// Expects a recipe whose tables already passed validation.
+fn effective_tables(root: &toml::Table, profile: Option<&str>) -> (toml::Table, toml::Table) {
+    let table = |v: Option<&toml::Value>| v.and_then(|v| v.as_table()).cloned().unwrap_or_default();
+    let mut serve = table(root.get("serve"));
+    let mut extra = table(root.get("weights").and_then(|w| w.get("extra")));
+    let Some(prof) = profile.and_then(|p| root.get("profile")?.get(p)) else {
+        return (serve, extra);
+    };
+    extra.extend(table(prof.get("weights").and_then(|w| w.get("extra"))));
+    for key in prof
+        .get("unset")
+        .and_then(|u| u.as_array())
+        .into_iter()
+        .flatten()
+    {
+        if let Some(key) = key.as_str() {
+            serve.remove(key);
+            serve.remove(&key.replace('-', "_"));
+        }
+    }
+    serve.extend(table(prof.get("serve")));
+    (serve, extra)
+}
+
+/// The `[serve].task` that applies for `profile`, after the profile overlay and `unset`.
+pub fn effective_task(root: &toml::Table, profile: Option<&str>) -> Option<String> {
+    let (serve, _) = effective_tables(root, profile);
+    serve.get("task")?.as_str().map(str::to_string)
+}
+
+/// Live needs an ASR model and takes TTS knobs only with a TTS model. Live-only models and
+/// knobs on any other task are refused so that a typo cannot silently drop them. Returns
+/// whether the effective config is live.
+fn check_live(serve: &toml::Table, extra: &toml::Table, ctx: &str) -> Result<bool, RecipeError> {
+    let live = serve.get("task").and_then(|t| t.as_str()) == Some("live");
+    if !live {
+        if let Some(k) = ["asr", "tts"].iter().find(|k| extra.contains_key(**k)) {
+            return Err(RecipeError::new(format!(
+                "{ctx} sets `[weights.extra].{k}` without `[serve].task = \"live\"`"
+            )));
+        }
+        if let Some(k) = LIVE_ASR_KNOBS
+            .iter()
+            .chain(LIVE_TTS_KNOBS)
+            .find(|k| serve.contains_key(**k))
+        {
+            return Err(RecipeError::new(format!(
+                "{ctx} sets `[serve].{k}` without `[serve].task = \"live\"`"
+            )));
+        }
+        return Ok(false);
+    }
+    if !extra.contains_key("asr") {
+        return Err(RecipeError::new(format!(
+            "{ctx} runs `task = \"live\"` and needs `[weights.extra].asr`"
+        )));
+    }
+    if !extra.contains_key("tts") {
+        // `voc_strides` and `codec_path` also serve the `speech` task, so only live ties them to `tts`.
+        let serve_knob = LIVE_TTS_KNOBS
+            .iter()
+            .chain(&["voc_strides"])
+            .find(|k| serve.contains_key(**k));
+        if let Some(k) = serve_knob {
+            return Err(RecipeError::new(format!(
+                "{ctx} sets `[serve].{k}` without `[weights.extra].tts`"
+            )));
+        }
+        if extra.contains_key("codec_path") {
+            return Err(RecipeError::new(format!(
+                "{ctx} sets `[weights.extra].codec_path` without `[weights.extra].tts`"
+            )));
+        }
+    }
+    Ok(true)
 }
 
 fn validate_config_table(config: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
@@ -904,11 +1080,41 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         )));
     }
 
-    let profiles = table
+    let profiles: Vec<String> = table
         .get("profile")
         .and_then(|v| v.as_table())
         .map(|p| p.keys().cloned().collect())
         .unwrap_or_default();
+
+    // Any of these can be the recipe that runs, depending on `--profile` and host filters.
+    let live_of = |profile: Option<&str>| {
+        let (serve, extra) = effective_tables(&table, profile);
+        let ctx = profile.map_or("recipe".to_string(), |p| format!("profile `{p}`"));
+        check_live(&serve, &extra, &ctx)
+    };
+    let base_live = live_of(None)?;
+    let mut live_profiles = Vec::new();
+    for p in &profiles {
+        if live_of(Some(p))? {
+            live_profiles.push(p.clone());
+        }
+    }
+    let filtered = table
+        .get("profile")
+        .and_then(|v| v.as_table())
+        .is_some_and(|ps| {
+            ps.values().any(|p| {
+                p.get("filter")
+                    .and_then(|f| f.as_table())
+                    .is_some_and(|f| !f.is_empty())
+            })
+        });
+    let unnamed_live = match default_profile {
+        Some(dp) if !filtered => vec![live_profiles.iter().any(|p| p == dp)],
+        _ => std::iter::once(base_live)
+            .chain(profiles.iter().map(|p| live_profiles.contains(p)))
+            .collect(),
+    };
 
     Ok(ValidatedRecipe {
         name,
@@ -916,6 +1122,8 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         repos: repos.into_iter().collect(),
         pinned_repos: pinned_repos.into_iter().collect(),
         profiles,
+        live_profiles,
+        unnamed_live,
     })
 }
 

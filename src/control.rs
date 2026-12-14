@@ -1,4 +1,5 @@
 use crate::DAEMON_VERSION;
+use crate::guard::{MIN_TESSERAX_LIVE_VERSION, tesserax_supports_live};
 use crate::install_origin::detect_install_origin;
 use crate::ipc;
 use crate::link::ActiveLink;
@@ -306,6 +307,24 @@ async fn handle_control_request(
                 }
             },
         };
+        match validated.check_workload(&workload, profile.as_deref(), false) {
+            Ok(true) if !tesserax_supports_live(&ctx.tesserax_version) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error": "unsupported_tesserax", "message": format!(
+                        "live recipes need tesserax {MIN_TESSERAX_LIVE_VERSION} or newer but {} is installed",
+                        ctx.tesserax_version
+                    )}),
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error": "invalid_recipe", "message": err.to_string()}),
+                );
+            }
+        }
 
         let _guard = ctx.state_lock.lock().await;
         let mut cfg = match load_or_default_local_config(&ctx.paths) {

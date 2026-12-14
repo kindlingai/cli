@@ -907,6 +907,76 @@ fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
     let _ = fs::remove_dir_all(&base);
 }
 
+fn live_recipe(name: &str) -> String {
+    format!(
+        r#"name = "{name}"
+
+[weights]
+hf = "kindlingai/{name}@0123456789abcdef0123456789abcdef01234567"
+
+[weights.extra]
+asr = "kindlingai/{name}-asr@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+task = "live"
+served_model_name = "{name}"
+"#
+    )
+}
+
+#[test]
+fn detached_live_serve_needs_engine_0_8_0_and_enables_realtime_locally() {
+    let base = temp_dir("detach-live");
+    let state_dir = base.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let log = base.join("argv.log");
+    let recipe_file = base.join("live.toml");
+    fs::write(&recipe_file, live_recipe("live-alpha")).unwrap();
+    let serve = |version: Option<&str>| {
+        let mut cmd = Command::new(kindling_bin());
+        cmd.arg("serve")
+            .arg(&recipe_file)
+            .args(["-d", "--port"])
+            .arg(pick_free_port().to_string())
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .arg("--tesserax")
+            .arg(fake_tesserax_bin())
+            .env("FAKE_DUMP_ENV", &log);
+        if let Some(v) = version {
+            cmd.env("FAKE_VERSION", v);
+        }
+        cmd.output().unwrap()
+    };
+
+    // The compiled-in engine pin is older than live, so nothing is written or started.
+    let out = serve(None);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("0.8.0"), "{err}");
+    assert!(!state_dir.join("local.toml").exists());
+
+    let out = serve(Some("0.8.0"));
+    assert!(
+        out.status.success(),
+        "serve -d failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let local = fs::read_to_string(state_dir.join("local.toml")).unwrap();
+    assert!(local.contains("workload = \"live\""), "{local}");
+    assert!(
+        wait_for_log_line(&log, " serve"),
+        "tesserax serve never started: {:?}",
+        fs::read_to_string(&log)
+    );
+
+    let _ = Command::new(kindling_bin())
+        .args(["daemon", "stop", "--state-dir"])
+        .arg(&state_dir)
+        .output();
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
 fn foreground_serve_checks_fit_before_tesserax_serve() {
     let base = temp_dir("preflight");

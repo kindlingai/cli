@@ -196,6 +196,164 @@ fn rejects_unsafe_draft_tables() {
     );
 }
 
+const ASR: &str = "kindlingai/asr@1111111111111111111111111111111111111111";
+const TTS: &str = "kindlingai/tts@2222222222222222222222222222222222222222";
+const VAD: &str = "kindlingai/vad@3333333333333333333333333333333333333333";
+
+#[test]
+fn accepts_live_recipes_per_effective_profile() {
+    let ok = [
+        format!("[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\n"),
+        format!(
+            "[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\nvad = \"{VAD}\"\n[serve]\ntask = \"live\"\n\
+             asr_manifest = \"k4\"\nasr_batch = 2\nasr_priority = true\ntts_manifest = \"bit300\"\n\
+             tts_slots = 2\ntts_context = 4096\nlive_tts_ahead_ms = 0\n"
+        ),
+        // The profile alone makes a live recipe; the base stays a plain model.
+        format!(
+            "[profile.talk.weights.extra]\nasr = \"{ASR}\"\n[profile.talk.serve]\ntask = \"live\"\nasr_batch = 2\n"
+        ),
+        // `unset` removes a TTS knob a profile has no use for.
+        format!(
+            "[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\n[serve]\ntask = \"live\"\ntts_slots = 2\n\
+             [profile.quiet]\nunset = [\"tts_slots\"]\n"
+        ),
+        format!(
+            "[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\ncodec_path = \"{VAD}\"\n[serve]\ntask = \"live\"\n\
+             voc_strides = \"1,2\"\nasr_batch = 4294967295\ntts_slots = 4294967295\ntts_context = 4294967295\n\
+             live_tts_ahead_ms = 4294967295\nasr_manifest = \"{}\"\n",
+            "a".repeat(64)
+        ),
+        // Non-live speech keeps its vocoder settings.
+        format!(
+            "[weights.extra]\ncodec_path = \"{VAD}\"\n[serve]\ntask = \"speech\"\nvoc_strides = \"1,2\"\n"
+        ),
+        // Existing non-live users of `vad` are untouched.
+        format!("[weights.extra]\nvad = \"{VAD}\"\n[serve]\ntask = \"transcribe\"\n"),
+    ];
+    for toml in &ok {
+        assert_eq!(check(toml), Ok(()), "{toml}");
+    }
+}
+
+#[test]
+fn rejects_unsafe_or_orphan_live_settings() {
+    let live =
+        format!("[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\n[serve]\ntask = \"live\"\n");
+    let bad = [
+        // Live without ASR, on the base or on a profile.
+        "[serve]\ntask = \"live\"\n".to_string(),
+        format!("[weights.extra]\ntts = \"{TTS}\"\n[serve]\ntask = \"live\"\n"),
+        format!(
+            "[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\n[profile.p.weights.extra]\nvad = \"{VAD}\"\n\
+             [profile.p]\nunset = [\"task\"]\n"
+        ),
+        "[profile.p.serve]\ntask = \"live\"\n".to_string(),
+        // ASR or TTS models and live knobs on any other task.
+        format!("[weights.extra]\nasr = \"{ASR}\"\n"),
+        format!("[weights.extra]\ntts = \"{TTS}\"\n[serve]\ntask = \"speech\"\n"),
+        "[serve]\nasr_batch = 2\n".to_string(),
+        "[serve]\ntask = \"transcribe\"\nasr_priority = true\n".to_string(),
+        "[serve]\ntask = \"generate\"\nlive_tts_ahead_ms = 10\n".to_string(),
+        format!("[profile.p.weights.extra]\nasr = \"{ASR}\"\n"),
+        // TTS knobs without a TTS model.
+        format!("[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\ntts_slots = 2\n"),
+        format!(
+            "[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\nlive_tts_ahead_ms = 0\n"
+        ),
+        // Bad values.
+        format!("{live}asr_batch = 0\n"),
+        format!("{live}asr_batch = \"2\"\n"),
+        format!("{live}asr_priority = \"yes\"\n"),
+        format!("{live}tts_slots = 0\n"),
+        format!("{live}tts_context = -1\n"),
+        format!("{live}live_tts_ahead_ms = -1\n"),
+        format!("{live}live_tts_ahead_ms = \"100\"\n"),
+        format!("{live}live_tts_ahead_ms = 1.5\n"),
+        format!("{live}live_tts_ahead_ms = 4294967296\n"),
+        format!("{live}asr_batch = 4294967296\n"),
+        format!("{live}tts_slots = 4294967296\n"),
+        format!("{live}tts_context = 4294967296\n"),
+        format!("{live}asr_manifest = \"{}\"\n", "a".repeat(65)),
+        // Vocoder settings need the TTS model on a live server.
+        format!(
+            "[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\nvoc_strides = \"1,2\"\n"
+        ),
+        format!(
+            "[weights.extra]\nasr = \"{ASR}\"\ncodec_path = \"{VAD}\"\n[serve]\ntask = \"live\"\n"
+        ),
+        format!("{live}asr_manifest = \"\"\n"),
+        format!("{live}asr_manifest = \"a/b\"\n"),
+        format!("{live}tts_manifest = \"..\"\n"),
+        format!("{live}tts_manifest = \".hidden\"\n"),
+        format!("{live}tts_manifest = 3\n"),
+        // Models stay pinned Hugging Face repos, never paths.
+        "[weights.extra]\nasr = \"/models/asr\"\n[serve]\ntask = \"live\"\n".to_string(),
+        "[weights.extra]\nasr = \"kindlingai/asr\"\n[serve]\ntask = \"live\"\n".to_string(),
+        format!("[weights.extra]\nasr = \"{ASR}\"\ntts = \"../tts\"\n[serve]\ntask = \"live\"\n"),
+        "[weights.extra]\nasr = 1\n[serve]\ntask = \"live\"\n".to_string(),
+        // Direct paths for the models and `vad` stay out of `[serve]`.
+        format!("{live}asr = \"{ASR}\"\n"),
+        format!("{live}tts = \"{TTS}\"\n"),
+        format!("{live}vad = \"{VAD}\"\n"),
+    ];
+    for toml in &bad {
+        assert!(check(toml).is_err(), "accepted {toml}");
+    }
+}
+
+#[test]
+fn live_for_answers_per_profile_and_refuses_mixed_recipes() {
+    let live = |extra: &str| validate_recipe(&format!("{BASE}\n{extra}")).unwrap();
+    let talk = format!(
+        "default_profile = \"talk\"\n[profile.talk.weights.extra]\nasr = \"{ASR}\"\n[profile.talk.serve]\ntask = \"live\"\n[profile.chat]\n"
+    );
+    // The top-level key has to precede `[weights]`, so build it by hand.
+    let with_default = validate_recipe(&format!(
+        "default_profile = \"talk\"\n{BASE}\n[profile.talk.weights.extra]\nasr = \"{ASR}\"\n\
+         [profile.talk.serve]\ntask = \"live\"\n[profile.chat]\nabout = \"plain\"\n"
+    ))
+    .unwrap();
+    assert_eq!(with_default.live_for(None), Ok(true));
+    assert_eq!(with_default.live_for(Some("chat")), Ok(false));
+    assert_eq!(with_default.live_for(Some("talk")), Ok(true));
+
+    let mixed = live(&talk.replace("default_profile = \"talk\"\n", ""));
+    assert!(mixed.live_for(None).is_err());
+    assert_eq!(mixed.live_for(Some("talk")), Ok(true));
+
+    let filtered = validate_recipe(&format!(
+        "default_profile = \"talk\"\n{BASE}\n[profile.talk.weights.extra]\nasr = \"{ASR}\"\n\
+         [profile.talk.serve]\ntask = \"live\"\n[profile.chat.filter]\nbackend = \"cuda\"\n"
+    ))
+    .unwrap();
+    assert!(
+        filtered.live_for(None).is_err(),
+        "a host filter may pick the non-live profile"
+    );
+
+    let plain = live("[serve]\ntask = \"generate\"\n");
+    assert_eq!(plain.live_for(None), Ok(false));
+    let only = live(&format!(
+        "[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\n"
+    ));
+    assert_eq!(only.live_for(None), Ok(true));
+}
+
+#[test]
+fn check_workload_ties_workload_to_live_and_one_node() {
+    let live = validate_recipe(&format!(
+        "{BASE}\n[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\n"
+    ))
+    .unwrap();
+    assert_eq!(live.check_workload("live", None, false), Ok(true));
+    assert!(live.check_workload("llm", None, false).is_err());
+    assert!(live.check_workload("live", None, true).is_err());
+    let plain = validate_recipe(BASE).unwrap();
+    assert_eq!(plain.check_workload("llm", None, true), Ok(false));
+    assert!(plain.check_workload("live", None, false).is_err());
+}
+
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

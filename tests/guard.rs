@@ -1619,3 +1619,123 @@ exec '{}' \"$@\"\n",
     sup.stop_all().await;
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+fn live_instance(id: &str, name: &str) -> DesiredInstance {
+    let mut inst = make_instance(id, name, 1, 4 * GIB, GIB, false);
+    inst.workload = "live".to_string();
+    inst.min_tesserax = None;
+    inst.recipe_toml = format!(
+        r#"name = "{name}"
+
+[weights]
+hf = "kindlingai/{name}@0123456789abcdef0123456789abcdef01234567"
+
+[weights.extra]
+asr = "kindlingai/{name}-asr@0123456789abcdef0123456789abcdef01234567"
+tts = "kindlingai/{name}-tts@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+task = "live"
+served_model_name = "{name}"
+asr_batch = 2
+tts_slots = 2
+live_tts_ahead_ms = 100
+"#
+    );
+    inst
+}
+
+async fn apply_live(engine: &str, inst: DesiredInstance) -> (Arc<Supervisor>, Paths, PathBuf) {
+    let state_dir = temp_state_dir("live");
+    let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+    let need_str = GIB.to_string();
+    let wrapper = fake_tesserax_wrapper(&state_dir, &[("FAKE_NEED", &need_str)]);
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        wrapper,
+        engine.to_string(),
+        true,
+        128 * GIB,
+        MockDiskReader::new(500 * GIB),
+        MetricsStore::new(),
+    );
+    sup.apply_desired(DesiredState {
+        settings: default_settings(8 * GIB),
+        keys: vec![],
+        instances: vec![inst],
+        remove_weights: vec![],
+        ..Default::default()
+    })
+    .await;
+    (sup, paths, state_dir)
+}
+
+#[tokio::test]
+async fn live_instance_needs_installed_engine_0_8_0_whatever_the_desired_state_says() {
+    let (sup, paths, state_dir) = apply_live("0.7.6", live_instance("eeee11110001", "talk")).await;
+
+    let statuses = sup.statuses().await;
+    assert_eq!(statuses[0].state, InstanceState::Failed);
+    assert_eq!(
+        statuses[0].reason,
+        Some(InstanceReason::UnsupportedTesserax)
+    );
+    assert!(!paths.instance_port_file("eeee11110001").exists());
+    let log = fs::read_to_string(paths.instance_log_file("eeee11110001")).unwrap();
+    assert!(
+        log.contains("unsupported_tesserax") && log.contains("0.8.0"),
+        "log: {log}"
+    );
+
+    sup.stop_all().await;
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn live_instance_is_admitted_on_engine_0_8_0() {
+    let (sup, paths, state_dir) = apply_live("0.8.0", live_instance("eeee11110002", "talk")).await;
+    wait_for_port_file(&paths, "eeee11110002").await;
+
+    let statuses = sup.statuses().await;
+    assert!(
+        matches!(
+            statuses[0].state,
+            InstanceState::Loading | InstanceState::Running
+        ),
+        "{:?}",
+        statuses[0]
+    );
+    assert_eq!(statuses[0].need_bytes, Some(GIB));
+
+    sup.stop_all().await;
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn live_instance_refuses_wrong_workload_and_cluster() {
+    let mut wrong_workload = live_instance("eeee11110003", "talk");
+    wrong_workload.workload = "llm".to_string();
+    let mut clustered = live_instance("eeee11110004", "talk2");
+    clustered.cluster = Some(kindling::proto::ClusterSpec {
+        run_id: "run".to_string(),
+        rank: 0,
+        peers: vec![],
+        verbs: vec![],
+        launch_at: None,
+        mentat: None,
+    });
+    for inst in [wrong_workload, clustered] {
+        let id = inst.instance_id.clone();
+        let (sup, paths, state_dir) = apply_live("0.8.0", inst).await;
+        let statuses = sup.statuses().await;
+        assert_eq!(
+            statuses[0].reason,
+            Some(InstanceReason::InvalidRecipe),
+            "{id}"
+        );
+        assert!(!paths.instance_port_file(&id).exists());
+        sup.stop_all().await;
+        let _ = fs::remove_dir_all(&state_dir);
+    }
+}

@@ -1,10 +1,11 @@
 use crate::donate::DonateManager;
 use crate::downloads::{DownloadInventory, DownloadManager, in_use_revisions, revisions_cached};
 use crate::guard::{
-    DiskReader, INSTANCE_OOM_SCORE_ADJ, StatvfsDiskReader, WEIGHTS_SCAN_INTERVAL,
-    append_cluster_flags, append_knob_flags, append_recipe_args, apply_linux_isolation,
-    check_admission, check_disk_space, check_live_disk_space, cleanup_linux_cgroup, dir_size_bytes,
-    parse_fetch_progress_line, process_remove_weights, scan_weights_dir, should_use_mentat_cluster,
+    DiskReader, INSTANCE_OOM_SCORE_ADJ, MIN_TESSERAX_LIVE_VERSION, StatvfsDiskReader,
+    WEIGHTS_SCAN_INTERVAL, append_cluster_flags, append_knob_flags, append_recipe_args,
+    apply_linux_isolation, check_admission, check_disk_space, check_live_disk_space,
+    cleanup_linux_cgroup, dir_size_bytes, parse_fetch_progress_line, process_remove_weights,
+    scan_weights_dir, should_use_mentat_cluster, tesserax_supports_live,
 };
 use crate::loader::LoaderManager;
 use crate::machine::instance_command;
@@ -774,18 +775,27 @@ impl Supervisor {
                 }
             };
 
+            let mut live = false;
             if let Err(err) = validate_knobs(&inst.knobs)
                 .and_then(|()| validate_profile_choice(inst.profile.as_deref(), &validated))
+                .and_then(|()| {
+                    live = validated.check_workload(
+                        &inst.workload,
+                        inst.profile.as_deref(),
+                        inst.cluster.is_some(),
+                    )?;
+                    Ok(())
+                })
             {
                 eprintln!(
-                    "kindling: rejected knobs or profile for instance {}: {}",
+                    "kindling: rejected knobs, profile or workload for instance {}: {}",
                     inst.instance_id, err
                 );
                 append_instance_refusal_log(
                     &self.paths,
                     &inst.instance_id,
                     InstanceReason::InvalidRecipe,
-                    &format!("rejected knobs or profile: {err}"),
+                    &format!("rejected knobs, profile or workload: {err}"),
                 );
                 let model_name = effective_model_name(&inst, &validated);
                 self.record_halted(
@@ -859,17 +869,27 @@ impl Supervisor {
                 continue;
             }
 
-            if let Some(ref min_ver) = inst.min_tesserax
-                && !version_satisfies(&self.tesserax_version, min_ver)
-            {
+            // A live recipe needs the installed engine to be new enough whatever the
+            // desired state says, since an older engine refuses `--task live` at launch.
+            let engine_refusal = match &inst.min_tesserax {
+                Some(min_ver) if !version_satisfies(&self.tesserax_version, min_ver) => {
+                    Some(format!(
+                        "tesserax {} does not satisfy required {}",
+                        self.tesserax_version, min_ver
+                    ))
+                }
+                _ if live && !tesserax_supports_live(&self.tesserax_version) => Some(format!(
+                    "live needs tesserax {MIN_TESSERAX_LIVE_VERSION} or newer, installed {}",
+                    self.tesserax_version
+                )),
+                _ => None,
+            };
+            if let Some(detail) = engine_refusal {
                 append_instance_refusal_log(
                     &self.paths,
                     &inst.instance_id,
                     InstanceReason::UnsupportedTesserax,
-                    &format!(
-                        "tesserax {} does not satisfy required {}",
-                        self.tesserax_version, min_ver
-                    ),
+                    &detail,
                 );
                 self.record_halted(
                     &inst.instance_id,
