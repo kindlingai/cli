@@ -380,6 +380,56 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
         "expected Portal guidance on linked serve -d, got: {stderr}"
     );
 
+    // `kindling models hf-token set|status|clear` works via control.sock even when linked,
+    // and piped stdin stays silent (no interactive prompt on stderr).
+    let mut hf_set = Command::new(kindling_bin())
+        .args(["models", "hf-token", "set", "--state-dir"])
+        .arg(&state_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    hf_set
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"hf_daemon_routed_token_555\n")
+        .unwrap();
+    let hf_set_out = hf_set.wait_with_output().unwrap();
+    assert!(
+        hf_set_out.status.success(),
+        "hf-token set via daemon failed: {}",
+        String::from_utf8_lossy(&hf_set_out.stderr)
+    );
+    assert!(
+        hf_set_out.stderr.is_empty(),
+        "piped hf-token set should not emit an interactive prompt: {}",
+        String::from_utf8_lossy(&hf_set_out.stderr)
+    );
+    assert_eq!(
+        fs::read(state_dir.join("hf_token")).unwrap(),
+        b"hf_daemon_routed_token_555\n"
+    );
+
+    let hf_status = Command::new(kindling_bin())
+        .args(["models", "hf-token", "status", "--json", "--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    assert!(hf_status.status.success());
+    let hf_status_json: Value = serde_json::from_slice(&hf_status.stdout).unwrap();
+    assert_eq!(hf_status_json["configured"], true);
+    assert!(!String::from_utf8_lossy(&hf_status.stdout).contains("555"));
+
+    let hf_clear = Command::new(kindling_bin())
+        .args(["models", "hf-token", "clear", "--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    assert!(hf_clear.status.success());
+    assert!(!state_dir.join("hf_token").exists());
+
     // `kindling daemon stop` shuts down the daemon cleanly.
     let daemon_stop = Command::new(kindling_bin())
         .args(["daemon", "stop", "--state-dir"])

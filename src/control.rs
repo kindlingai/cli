@@ -8,6 +8,7 @@ use crate::local_state::{
     save_local_config, validate_standalone_bind,
 };
 use crate::machine::MachineProbe;
+use crate::models_cli::HfTokenStatus;
 use crate::paths::{InstallMode, Paths};
 use crate::proto::{
     DesiredSettings, FetchProgress, InstanceKnobs, InstanceReason, InstanceState, LinkPrompt,
@@ -28,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::convert::Infallible;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -116,6 +117,32 @@ pub struct StopAllResponse {
     pub stopped: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetHfTokenRequest {
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClearHfTokenResponse {
+    pub removed: bool,
+    pub path: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum ControlHfTokenError {
+    /// Daemon is running and explicitly rejected our peer credentials (HTTP 403).
+    Forbidden(String),
+    /// Connected daemon does not implement `/hf-token` yet (HTTP 404).
+    Unsupported,
+    /// Could not connect to `control.sock` (daemon stopped or OS denied socket access).
+    Unreachable {
+        permission_denied: bool,
+        message: String,
+    },
+    /// Daemon accepted the connection but returned another error.
+    Failed(anyhow::Error),
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct ControlErrorBody {
     pub error: String,
@@ -173,7 +200,10 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
     }
 
     let mode = match ctx.paths.install_mode() {
-        InstallMode::System => 0o660,
+        // System installs enforce kernel-verified peer credentials on accept so local
+        // administrators and service-group members can talk to the daemon without sudo,
+        // while unauthorized local users receive HTTP 403.
+        InstallMode::System => 0o666,
         InstallMode::User => 0o600,
     };
     let mut listener = match ipc::Listener::bind(&sock_path, mode) {
@@ -196,12 +226,17 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
                 let Ok(stream) = accept_res else {
                     continue;
                 };
+                let peer_authorized = is_stream_peer_authorized(&stream, ctx.paths.install_mode());
                 let ctx_conn = ctx.clone();
                 tokio::spawn(async move {
                     let io = TokioIo::new(stream);
                     let svc = service_fn(move |req| {
                         let c = ctx_conn.clone();
-                        async move { Ok::<_, Infallible>(handle_control_request(c, req).await) }
+                        async move {
+                            Ok::<_, Infallible>(
+                                handle_control_request(c, req, peer_authorized).await,
+                            )
+                        }
                     });
                     let _ = server_http1::Builder::new()
                         .serve_connection(io, svc)
@@ -220,10 +255,167 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
     let _ = fs::remove_file(&sock_path);
 }
 
+#[cfg(unix)]
+fn allowed_system_group_names() -> Vec<&'static str> {
+    let svc = crate::paths::system_user_name();
+    #[cfg(target_os = "macos")]
+    {
+        vec![svc, "admin"]
+    }
+    #[cfg(target_os = "linux")]
+    {
+        vec![svc, "sudo", "wheel"]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        vec![svc, "wheel"]
+    }
+}
+
+#[cfg(unix)]
+fn is_peer_authorized_system(
+    peer_uid: u32,
+    peer_gid: u32,
+    daemon_uid: u32,
+    peer_name: Option<&str>,
+    peer_gids: &[u32],
+    allowed_gids: &[u32],
+    allowed_members: &[String],
+) -> bool {
+    if peer_uid == 0 || peer_uid == daemon_uid {
+        return true;
+    }
+    if allowed_gids.contains(&peer_gid) {
+        return true;
+    }
+    if peer_gids.iter().any(|g| allowed_gids.contains(g)) {
+        return true;
+    }
+    if let Some(name) = peer_name
+        && allowed_members.iter().any(|m| m == name)
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(unix)]
+fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
+    use std::ffi::CString;
+
+    #[cfg(target_os = "macos")]
+    type GidElem = libc::c_int;
+    #[cfg(not(target_os = "macos"))]
+    type GidElem = libc::gid_t;
+
+    #[cfg(target_os = "macos")]
+    fn gid_elem_from_u32(gid: u32) -> GidElem {
+        gid as libc::c_int
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn gid_elem_from_u32(gid: u32) -> GidElem {
+        gid
+    }
+
+    #[cfg(target_os = "macos")]
+    fn gid_elem_to_u32(gid: GidElem) -> u32 {
+        gid as u32
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn gid_elem_to_u32(gid: GidElem) -> u32 {
+        gid
+    }
+
+    let Ok(cname) = CString::new(user.name.as_str()) else {
+        return Vec::new();
+    };
+    let base_gid = gid_elem_from_u32(user.gid.as_raw());
+    let mut ngroups: libc::c_int = 64;
+    for _ in 0..4 {
+        let cap = ngroups as usize;
+        let mut buf: Vec<GidElem> = vec![0; cap];
+        // SAFETY: `cname` is NUL-terminated, `buf` holds `ngroups` elements, and
+        // `getgrouplist` writes at most `ngroups` elements and updates `ngroups`.
+        let rc =
+            unsafe { libc::getgrouplist(cname.as_ptr(), base_gid, buf.as_mut_ptr(), &mut ngroups) };
+        if rc >= 0 {
+            let count = (ngroups.max(0) as usize).min(buf.len());
+            return buf[..count].iter().copied().map(gid_elem_to_u32).collect();
+        }
+        let next = ngroups.max((cap as libc::c_int).saturating_mul(2));
+        if next <= 0 || next > 65_536 {
+            break;
+        }
+        ngroups = next;
+    }
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn is_stream_peer_authorized(stream: &ipc::ServerStream, mode: InstallMode) -> bool {
+    use nix::unistd::{Group, Uid, User, geteuid};
+
+    let Ok(cred) = stream.peer_cred() else {
+        return false;
+    };
+    let peer_uid = cred.uid();
+    let peer_gid = cred.gid();
+    let daemon_uid = geteuid().as_raw();
+
+    if mode == InstallMode::User {
+        return peer_uid == daemon_uid || peer_uid == 0;
+    }
+    if peer_uid == 0 || peer_uid == daemon_uid {
+        return true;
+    }
+
+    let mut allowed_gids = Vec::new();
+    let mut allowed_members = Vec::new();
+    for group_name in allowed_system_group_names() {
+        if let Ok(Some(group)) = Group::from_name(group_name) {
+            allowed_gids.push(group.gid.as_raw());
+            allowed_members.extend(group.mem);
+        }
+    }
+
+    let user = User::from_uid(Uid::from_raw(peer_uid)).ok().flatten();
+    let peer_name = user.as_ref().map(|u| u.name.as_str());
+    let peer_gids = user.as_ref().map(user_group_ids).unwrap_or_default();
+
+    is_peer_authorized_system(
+        peer_uid,
+        peer_gid,
+        daemon_uid,
+        peer_name,
+        &peer_gids,
+        &allowed_gids,
+        &allowed_members,
+    )
+}
+
+#[cfg(not(unix))]
+fn is_stream_peer_authorized(_stream: &ipc::ServerStream, _mode: InstallMode) -> bool {
+    true
+}
+
 async fn handle_control_request(
     ctx: ControlContext,
     req: Request<Incoming>,
+    peer_authorized: bool,
 ) -> Response<Full<Bytes>> {
+    if !peer_authorized {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({
+                "error": "forbidden",
+                "message": format!(
+                    "permission denied connecting to kindling control socket; add your user to the {} group or run as a local administrator",
+                    crate::paths::system_user_name()
+                ),
+            }),
+        );
+    }
+
     let method = req.method().clone();
     let path = req.uri().path().to_string();
 
@@ -508,6 +700,82 @@ async fn handle_control_request(
         return json_response(StatusCode::OK, &StopAllResponse { stopped });
     }
 
+    if method == Method::GET && path == "/hf-token" {
+        let status = crate::models_cli::hf_token_status(&ctx.paths);
+        return json_response(StatusCode::OK, &status);
+    }
+
+    if method == Method::PUT && path == "/hf-token" {
+        let body = match Limited::new(req.into_body(), 64 * 1024).collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(_) => {
+                return json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    &json!({"error": "payload_too_large", "message": "request body exceeds 64 KiB limit"}),
+                );
+            }
+        };
+        let set_req: SetHfTokenRequest = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(err) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error": "invalid_json", "message": err.to_string()}),
+                );
+            }
+        };
+        if set_req.token.trim().is_empty() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error": "invalid_token", "message": "Hugging Face token must not be empty"}),
+            );
+        }
+        let _guard = ctx.state_lock.lock().await;
+        if let Err(err) = crate::models_cli::set_hf_token(&ctx.paths, &set_req.token) {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": "hf_token_write_failed", "message": err.to_string()}),
+            );
+        }
+        let status = crate::models_cli::hf_token_status(&ctx.paths);
+        drop(_guard);
+        if is_linked(&ctx.paths) {
+            if let Some(persisted) = crate::sync::load_persisted_desired(&ctx.paths) {
+                ctx.supervisor.apply_desired(persisted.desired).await;
+            }
+        } else if let Ok(cfg) = load_or_default_local_config(&ctx.paths) {
+            let desired = cfg.to_desired_state(
+                ctx.probe.inventory.device_memory_bytes,
+                ctx.probe.inventory.shares_host_memory,
+            );
+            ctx.supervisor.apply_desired(desired).await;
+        }
+        ctx.local_reload.notify_one();
+        return json_response(StatusCode::OK, &status);
+    }
+
+    if method == Method::DELETE && path == "/hf-token" {
+        let _guard = ctx.state_lock.lock().await;
+        let removed = match crate::models_cli::clear_hf_token(&ctx.paths) {
+            Ok(r) => r,
+            Err(err) => {
+                return json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &json!({"error": "hf_token_clear_failed", "message": err.to_string()}),
+                );
+            }
+        };
+        drop(_guard);
+        ctx.local_reload.notify_one();
+        return json_response(
+            StatusCode::OK,
+            &ClearHfTokenResponse {
+                removed,
+                path: ctx.paths.hf_token_file(),
+            },
+        );
+    }
+
     if method == Method::POST && path == "/reload" {
         ctx.local_reload.notify_one();
         return json_response(StatusCode::OK, &json!({"ok": true}));
@@ -760,6 +1028,109 @@ pub async fn client_reload(sock_path: &Path) -> Result<()> {
         return Err(format_control_error(status, &body));
     }
     Ok(())
+}
+
+async fn send_hf_token_request(
+    sock_path: &Path,
+    method: Method,
+    body: Option<Bytes>,
+) -> std::result::Result<(StatusCode, Bytes), ControlHfTokenError> {
+    let stream = match ipc::connect(sock_path).await {
+        Ok(s) => s,
+        Err(err) => {
+            return Err(ControlHfTokenError::Unreachable {
+                permission_denied: err.kind() == std::io::ErrorKind::PermissionDenied,
+                message: format!(
+                    "cannot connect to kindling control socket {}: {err}",
+                    sock_path.display()
+                ),
+            });
+        }
+    };
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .context("control socket HTTP handshake failed")
+        .map_err(ControlHfTokenError::Failed)?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let mut builder = Request::builder()
+        .method(method)
+        .uri("/hf-token")
+        .header(http::header::HOST, "localhost");
+    if body.is_some() {
+        builder = builder.header(CONTENT_TYPE, "application/json");
+    }
+    let req = builder
+        .body(Full::new(body.unwrap_or_default()))
+        .context("failed to build control socket HTTP request")
+        .map_err(ControlHfTokenError::Failed)?;
+
+    let resp = sender
+        .send_request(req)
+        .await
+        .context("control socket HTTP request failed")
+        .map_err(ControlHfTokenError::Failed)?;
+    let status = resp.status();
+    let resp_bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .context("failed to read control socket response body")
+        .map_err(ControlHfTokenError::Failed)?
+        .to_bytes();
+
+    if status == StatusCode::FORBIDDEN {
+        return Err(ControlHfTokenError::Forbidden(
+            format_control_error(status, &resp_bytes).to_string(),
+        ));
+    }
+    if status == StatusCode::NOT_FOUND {
+        return Err(ControlHfTokenError::Unsupported);
+    }
+    if !status.is_success() {
+        return Err(ControlHfTokenError::Failed(format_control_error(
+            status,
+            &resp_bytes,
+        )));
+    }
+    Ok((status, resp_bytes))
+}
+
+pub async fn client_get_hf_token_status(
+    sock_path: &Path,
+) -> std::result::Result<HfTokenStatus, ControlHfTokenError> {
+    let (_, body) = send_hf_token_request(sock_path, Method::GET, None).await?;
+    serde_json::from_slice(&body)
+        .context("failed to decode control socket GET /hf-token JSON")
+        .map_err(ControlHfTokenError::Failed)
+}
+
+pub async fn client_set_hf_token(
+    sock_path: &Path,
+    token: &str,
+) -> std::result::Result<HfTokenStatus, ControlHfTokenError> {
+    let payload = serde_json::to_vec(&SetHfTokenRequest {
+        token: token.to_string(),
+    })
+    .context("failed to encode PUT /hf-token request")
+    .map_err(ControlHfTokenError::Failed)?;
+    let (_, body) =
+        send_hf_token_request(sock_path, Method::PUT, Some(Bytes::from(payload))).await?;
+    serde_json::from_slice(&body)
+        .context("failed to decode control socket PUT /hf-token JSON")
+        .map_err(ControlHfTokenError::Failed)
+}
+
+pub async fn client_clear_hf_token(
+    sock_path: &Path,
+) -> std::result::Result<ClearHfTokenResponse, ControlHfTokenError> {
+    let (_, body) = send_hf_token_request(sock_path, Method::DELETE, None).await?;
+    serde_json::from_slice(&body)
+        .context("failed to decode control socket DELETE /hf-token JSON")
+        .map_err(ControlHfTokenError::Failed)
 }
 
 /// Ensures `target` is rejected cleanly if empty.
@@ -1019,6 +1390,29 @@ mod tests {
             "expected Portal error, got: {err}"
         );
 
+        // GET/PUT/DELETE /hf-token round-trip through the daemon (works even when linked).
+        let hf0 = client_get_hf_token_status(&sock).await.unwrap();
+        assert!(!hf0.configured);
+        let hf_set = client_set_hf_token(&sock, "hf_control_secret_9876543210")
+            .await
+            .unwrap();
+        assert!(hf_set.configured);
+        assert_eq!(hf_set.path, paths.hf_token_file());
+        assert!(
+            !hf_set
+                .preview
+                .as_deref()
+                .unwrap_or("")
+                .contains("9876543210")
+        );
+        let hf1 = client_get_hf_token_status(&sock).await.unwrap();
+        assert!(hf1.configured);
+        let hf_cleared = client_clear_hf_token(&sock).await.unwrap();
+        assert!(hf_cleared.removed);
+        let hf_cleared_again = client_clear_hf_token(&sock).await.unwrap();
+        assert!(!hf_cleared_again.removed);
+        assert!(!client_get_hf_token_status(&sock).await.unwrap().configured);
+
         let _ = shutdown_tx.send(true);
         let _ = server.await;
         assert!(
@@ -1030,7 +1424,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn system_mode_socket_is_group_readable() {
+    async fn system_mode_socket_uses_peer_cred_auth_and_0666_mode() {
         let (dir, paths) = temp_paths("sysperm", InstallMode::System);
         let probe = dummy_probe();
         let supervisor = Supervisor::new(
@@ -1064,11 +1458,82 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o660);
+            assert_eq!(mode, 0o666);
         }
+
+        // Current process matches daemon UID, so peer-cred authorization allows requests.
+        let hf = client_get_hf_token_status(&sock).await.unwrap();
+        assert!(!hf.configured);
 
         let _ = shutdown_tx.send(true);
         let _ = server.await;
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn peer_cred_system_authorization_rules() {
+        let allowed_gids = [350, 80]; // e.g., _kindling and admin
+        let allowed_members = vec!["alice".to_string()];
+
+        // Root and daemon user are always authorized.
+        assert!(is_peer_authorized_system(
+            0,
+            0,
+            350,
+            Some("root"),
+            &[0],
+            &allowed_gids,
+            &allowed_members
+        ));
+        assert!(is_peer_authorized_system(
+            350,
+            350,
+            350,
+            Some("_kindling"),
+            &[350],
+            &allowed_gids,
+            &allowed_members
+        ));
+        // Primary GID match.
+        assert!(is_peer_authorized_system(
+            501,
+            350,
+            350,
+            Some("bob"),
+            &[350],
+            &allowed_gids,
+            &allowed_members
+        ));
+        // Supplementary GID match (e.g. admin / sudo / wheel / kindling).
+        assert!(is_peer_authorized_system(
+            501,
+            20,
+            350,
+            Some("bob"),
+            &[20, 80],
+            &allowed_gids,
+            &allowed_members
+        ));
+        // Group member name match.
+        assert!(is_peer_authorized_system(
+            502,
+            20,
+            350,
+            Some("alice"),
+            &[20],
+            &allowed_gids,
+            &allowed_members
+        ));
+        // Unprivileged user not in any allowed group is rejected.
+        assert!(!is_peer_authorized_system(
+            503,
+            20,
+            350,
+            Some("guest"),
+            &[20, 12],
+            &allowed_gids,
+            &allowed_members
+        ));
     }
 }

@@ -1,5 +1,5 @@
 use crate::components::{ComponentStatus, components_status};
-use crate::control::{client_get_status, is_socket_reachable};
+use crate::control::{client_get_hf_token_status, client_get_status, is_socket_reachable};
 use crate::install_origin::detect_install_origin;
 use crate::local_state::is_linked;
 use crate::machine::{
@@ -121,7 +121,10 @@ pub async fn collect_doctor_report(
 
     let components = components_status(paths);
     let python3_version = probe_python3_version().await;
-    let hf_configured = hf_token_status(paths).configured;
+    let hf_configured = match client_get_hf_token_status(&paths.control_sock_file()).await {
+        Ok(st) => st.configured,
+        Err(_) => hf_token_status(paths).configured,
+    };
     let daemon = probe_daemon_status(paths).await;
 
     let effective_backend = probe

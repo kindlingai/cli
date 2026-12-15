@@ -18,7 +18,7 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 | `kindling auth logout` | Sign out and remove CLI credentials. Add `--machine` or `--all` to also unlink this machine. |
 | `kindling status` | Show the running daemon status and active model instances. |
 | `kindling logs [target] [-n N] [-f]` | Show or follow daemon and model instance logs. |
-| `kindling models hf-token set` | Store a Hugging Face token from stdin at mode `0600`. |
+| `kindling models hf-token set` | Store a Hugging Face token (masked interactive prompt or piped stdin) at mode `0600`. |
 | `kindling recipes check <path>` | Validate a recipe TOML file or directory against the daemon allowlist. |
 | `kindling uninstall [--purge]` | Stop and remove the OS service, binary symlink, and optional state directory. |
 | `kindling version` | Print the `kindling` and bundled `tesserax` versions. |
