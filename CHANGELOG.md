@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.1](https://github.com/kindlingai/cli/compare/v0.6.0...v0.6.1) (2026-12-15)
+
+
+### Features
+
+* **cli:** mask interactive hf-token input and route via control.sock ([#110](https://github.com/kindlingai/cli/issues/110)) ([d9b6dbf](https://github.com/kindlingai/cli/commit/d9b6dbfab80d275f63fa200c5dd49ea41adbebaa))
+
+
+### Bug Fixes
+
+* **ci:** simplify CLI canary release and promote workflows ([#108](https://github.com/kindlingai/cli/issues/108)) ([75dc371](https://github.com/kindlingai/cli/commit/75dc37188c3e6ce12d96dd2e3ecf015ef2f70bb5))
+
 ## [0.6.0](https://github.com/kindlingai/cli/compare/v0.5.0...v0.6.0) (2026-12-15)
 
 
