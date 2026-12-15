@@ -318,9 +318,8 @@ fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
         let mut buf: Vec<GidElem> = vec![0; cap];
         // SAFETY: `cname` is NUL-terminated, `buf` holds `ngroups` elements, and
         // `getgrouplist` writes at most `ngroups` elements and updates `ngroups`.
-        let rc = unsafe {
-            libc::getgrouplist(cname.as_ptr(), base_gid, buf.as_mut_ptr(), &mut ngroups)
-        };
+        let rc =
+            unsafe { libc::getgrouplist(cname.as_ptr(), base_gid, buf.as_mut_ptr(), &mut ngroups) };
         if rc >= 0 {
             let count = (ngroups.max(0) as usize).min(buf.len());
             return buf[..count].iter().map(|&g| g as u32).collect();
@@ -1381,7 +1380,13 @@ mod tests {
             .unwrap();
         assert!(hf_set.configured);
         assert_eq!(hf_set.path, paths.hf_token_file());
-        assert!(!hf_set.preview.as_deref().unwrap_or("").contains("9876543210"));
+        assert!(
+            !hf_set
+                .preview
+                .as_deref()
+                .unwrap_or("")
+                .contains("9876543210")
+        );
         let hf1 = client_get_hf_token_status(&sock).await.unwrap();
         assert!(hf1.configured);
         let hf_cleared = client_clear_hf_token(&sock).await.unwrap();
