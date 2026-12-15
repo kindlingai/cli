@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0](https://github.com/kindlingai/cli/compare/v0.4.11...v0.5.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** group login, logout and whoami under auth ([#103](https://github.com/kindlingai/cli/issues/103))
+
+### Features
+
+* **cli:** group login, logout and whoami under auth ([#103](https://github.com/kindlingai/cli/issues/103)) ([2a44c61](https://github.com/kindlingai/cli/commit/2a44c61d0858fa3279ca5baf186501a6e087dea0))
+
 ## [0.4.11](https://github.com/kindlingai/cli/compare/v0.4.10...v0.4.11) (2026-12-15)
 
 
