@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.2](https://github.com/kindlingai/cli/compare/v0.6.1...v0.6.2) (2026-12-15)
+
+
+### Features
+
+* **daemon:** run Portal-dispatched tesserax tune with live WS streaming and optional GPU quiescing ([#107](https://github.com/kindlingai/cli/issues/107)) ([1f1e554](https://github.com/kindlingai/cli/commit/1f1e55429e190c415df63cfe3cf02b0f9ae0ccba))
+* **proxy:** accept open workloads and route dynamically via model card routes ([#111](https://github.com/kindlingai/cli/issues/111)) ([e05f16f](https://github.com/kindlingai/cli/commit/e05f16ff1af75954aa212e204b8d450c6832b2ef))
+
 ## [0.6.1](https://github.com/kindlingai/cli/compare/v0.6.0...v0.6.1) (2026-12-15)
 
 
