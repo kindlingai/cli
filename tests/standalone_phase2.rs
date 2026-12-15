@@ -932,9 +932,9 @@ fn detached_live_serve_needs_engine_0_8_0_and_enables_realtime_locally() {
     let log = base.join("argv.log");
     let recipe_file = base.join("live.toml");
     fs::write(&recipe_file, live_recipe("live-alpha")).unwrap();
-    let serve = |version: Option<&str>| {
-        let mut cmd = Command::new(kindling_bin());
-        cmd.arg("serve")
+    let serve = |version: &str| {
+        Command::new(kindling_bin())
+            .arg("serve")
             .arg(&recipe_file)
             .args(["-d", "--port"])
             .arg(pick_free_port().to_string())
@@ -942,21 +942,20 @@ fn detached_live_serve_needs_engine_0_8_0_and_enables_realtime_locally() {
             .arg(&state_dir)
             .arg("--tesserax")
             .arg(fake_tesserax_bin())
-            .env("FAKE_DUMP_ENV", &log);
-        if let Some(v) = version {
-            cmd.env("FAKE_VERSION", v);
-        }
-        cmd.output().unwrap()
+            .env("FAKE_DUMP_ENV", &log)
+            .env("FAKE_VERSION", version)
+            .output()
+            .unwrap()
     };
 
-    // The compiled-in engine pin is older than live, so nothing is written or started.
-    let out = serve(None);
+    // An older installed engine must be refused even when the compiled-in pin supports live.
+    let out = serve("0.7.7");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("0.8.0"), "{err}");
     assert!(!state_dir.join("local.toml").exists());
 
-    let out = serve(Some("0.8.0"));
+    let out = serve("0.8.0");
     assert!(
         out.status.success(),
         "serve -d failed: {}",
