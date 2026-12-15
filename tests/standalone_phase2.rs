@@ -710,23 +710,25 @@ fn models_cli_ls_pull_rm_and_hf_token_and_doctor_json() {
     assert!(clr_out.status.success());
     assert!(!state_dir.join("hf_token").exists());
 
-    // Legacy `kindling hf-token` alias reading from stdin still works.
-    let mut legacy_child = Command::new(kindling_bin())
-        .args(["hf-token", "--state-dir"])
+    // Without --token, set reads the token from stdin.
+    let mut child = Command::new(kindling_bin())
+        .args(["models", "hf-token", "set", "--state-dir"])
         .arg(&state_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    legacy_child
+    child
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(b"hf_legacy_stdin_token\n")
+        .write_all(b"hf_stdin_token\n")
         .unwrap();
-    let legacy_res = legacy_child.wait_with_output().unwrap();
-    assert!(legacy_res.status.success());
-    assert!(state_dir.join("hf_token").is_file());
+    assert!(child.wait_with_output().unwrap().status.success());
+    assert_eq!(
+        fs::read(state_dir.join("hf_token")).unwrap(),
+        b"hf_stdin_token\n"
+    );
 
     // 5. `kindling doctor --json` and `kindling hw --json`
     for subcmd in ["doctor", "hw"] {

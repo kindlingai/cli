@@ -328,17 +328,6 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Store a Hugging Face token on this machine (read from stdin; alias for `models hf-token set`).
-    HfToken {
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-    },
-    /// Validate a recipe TOML file against the daemon allowlist (alias for `recipes check`).
-    CheckRecipe {
-        /// Path to the recipe TOML file.
-        file: PathBuf,
-    },
     /// Stop and remove the Kindling service, binary symlink, and optionally state directory.
     Uninstall {
         /// Delete the state directory (credentials, logs, cached weights, and versions).
@@ -1282,8 +1271,6 @@ async fn main() -> Result<()> {
             tesserax,
         } => cmd_link(adopt, replace, name, code, portal, state_dir, tesserax).await,
         Commands::Unlink { state_dir } => cmd_unlink(state_dir).await,
-        Commands::HfToken { state_dir } => cmd_hf_token(state_dir),
-        Commands::CheckRecipe { file } => cmd_check_recipe(file),
         Commands::Uninstall {
             purge,
             system,
@@ -3509,16 +3496,6 @@ async fn cmd_logs(
             logs::stream_log_file(&resolved.log_path, lines, follow).await
         }
     }
-}
-
-fn cmd_hf_token(state_dir: Option<PathBuf>) -> Result<()> {
-    let paths = Paths::resolve(state_dir)?;
-    let token_path = set_hf_token_from_stdin(&paths)?;
-    println!(
-        "Stored Hugging Face token at {} (mode 0600).",
-        token_path.display()
-    );
-    Ok(())
 }
 
 fn cmd_check_recipe(file: PathBuf) -> Result<()> {
