@@ -300,6 +300,7 @@ fn is_peer_authorized_system(
 }
 
 #[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
 fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
     use std::ffi::CString;
 
