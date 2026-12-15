@@ -63,6 +63,15 @@ impl Paths {
         ))
     }
 
+    /// Paths for commands that run `tesserax` as the invoking user (foreground `serve`, `run`).
+    /// A fallback to the daemon's system state dir stays only while this user can write its
+    /// recipe cache; otherwise weights and headers go to the user's own state dir instead of
+    /// failing on files owned by the service user.
+    pub fn for_local_run(self) -> Result<Self> {
+        let user_dir = default_state_dir(InstallMode::User)?;
+        Ok(local_run_paths(self, detect_install_mode(), user_dir))
+    }
+
     pub fn with_root(root: PathBuf, install_mode: InstallMode) -> Self {
         Self { root, install_mode }
     }
@@ -541,6 +550,30 @@ pub fn resolve_client_paths(
     Paths::with_root(user_dir, InstallMode::User)
 }
 
+fn local_run_paths(paths: Paths, detected_mode: InstallMode, user_dir: PathBuf) -> Paths {
+    if paths.install_mode != InstallMode::System
+        || detected_mode == InstallMode::System
+        || dir_writable(&paths.recipes_dir())
+    {
+        return paths;
+    }
+    Paths::with_root(user_dir, InstallMode::User)
+}
+
+fn dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".kindling-write-probe-{}", std::process::id()));
+    let ok = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
+}
+
 /// True when a root process writes into a directory owned by someone else (a system state dir
 /// owned by the service user), where the files it creates must be handed to that owner.
 pub fn root_in_foreign_dir(euid: u32, dir_uid: u32) -> bool {
@@ -687,6 +720,54 @@ mod tests {
         assert_eq!(fs::read_to_string(link.join("id")).unwrap(), "2");
         assert!(fs::read_link(&link).unwrap().ends_with("2"));
         assert!(base.join("versions/1/id").is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_run_uses_user_dir_when_system_recipe_cache_is_not_writable() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_dir("local-run");
+        let user_dir = base.join("user");
+        let system_dir = base.join("system");
+        fs::create_dir_all(system_dir.join("recipes")).unwrap();
+        fs::set_permissions(
+            system_dir.join("recipes"),
+            fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        let read_only = !dir_writable(&system_dir.join("recipes"));
+
+        let fallback = Paths::with_root(system_dir.clone(), InstallMode::System);
+        let resolved = local_run_paths(fallback, InstallMode::User, user_dir.clone());
+        // Root ignores mode bits; the fallback only applies when the cache really is read-only.
+        if read_only {
+            assert_eq!(resolved.root(), user_dir.as_path());
+            assert_eq!(resolved.install_mode(), InstallMode::User);
+        }
+
+        // The service user itself and explicit user paths keep their dirs.
+        let service = Paths::with_root(system_dir.clone(), InstallMode::System);
+        assert_eq!(
+            local_run_paths(service, InstallMode::System, user_dir.clone()).root(),
+            system_dir.as_path()
+        );
+        let explicit = Paths::with_root(system_dir.clone(), InstallMode::User);
+        assert_eq!(
+            local_run_paths(explicit, InstallMode::User, user_dir.clone()).root(),
+            system_dir.as_path()
+        );
+
+        fs::set_permissions(
+            system_dir.join("recipes"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let shared = Paths::with_root(system_dir.clone(), InstallMode::System);
+        assert_eq!(
+            local_run_paths(shared, InstallMode::User, user_dir).root(),
+            system_dir.as_path()
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

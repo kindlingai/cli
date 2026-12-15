@@ -1923,7 +1923,7 @@ async fn cmd_run_model(
     state_dir: Option<PathBuf>,
     tesserax: Option<PathBuf>,
 ) -> Result<()> {
-    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    let paths = Paths::resolve_cli_state_dir(state_dir)?.for_local_run()?;
     paths.ensure_layout()?;
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     let resolved = resolve_recipe_target(
@@ -2188,6 +2188,12 @@ async fn cmd_serve(
     tesserax: Option<PathBuf>,
 ) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
+    // Detached serving talks to the daemon; foreground serving runs tesserax as this user.
+    let paths = if detach {
+        paths
+    } else {
+        paths.for_local_run()?
+    };
     paths.ensure_layout()?;
 
     let profile = profile.filter(|p| !p.trim().is_empty());
