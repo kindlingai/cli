@@ -62,6 +62,14 @@ pub struct SyncRequest {
     /// Absent means the daemon predates downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_inventory: Option<crate::downloads::DownloadInventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tune: Option<TuneReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TuneReport {
+    pub run_id: String,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -296,6 +304,35 @@ pub struct DesiredState {
     pub model_loader: Option<DesiredModelLoader>,
     #[serde(default)]
     pub mentat: Option<DesiredMentat>,
+    #[serde(default)]
+    pub tune: Option<DesiredTuneJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredTuneJob {
+    pub run_id: String,
+    pub catalog_id: String,
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    pub recipe_toml: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knobs: Option<InstanceKnobs>,
+    pub preset: String,
+    #[serde(default)]
+    pub regimes: Vec<String>,
+    #[serde(default)]
+    pub stages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_trials: Option<usize>,
+    #[serde(default)]
+    pub allow_lossy: bool,
+    #[serde(default)]
+    pub pause_running: bool,
+    pub ws_path: String,
+    pub finish_path: String,
 }
 
 fn default_mentat_port() -> u16 {

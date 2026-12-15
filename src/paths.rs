@@ -245,6 +245,30 @@ impl Paths {
         self.root.join("downloads")
     }
 
+    pub fn tune_dir(&self) -> PathBuf {
+        self.root.join("tune")
+    }
+
+    pub fn tune_run_dir(&self, run_id: &str) -> PathBuf {
+        self.tune_dir().join(run_id)
+    }
+
+    pub fn tune_recipe_file(&self, run_id: &str) -> PathBuf {
+        self.tune_run_dir(run_id).join("recipe.toml")
+    }
+
+    pub fn tune_overlay_file(&self, run_id: &str) -> PathBuf {
+        self.tune_run_dir(run_id).join("overlay.toml")
+    }
+
+    pub fn tune_journal_file(&self, run_id: &str) -> PathBuf {
+        self.tune_run_dir(run_id).join("journal.jsonl")
+    }
+
+    pub fn tune_log_file(&self, run_id: &str) -> PathBuf {
+        self.tune_run_dir(run_id).join("tune.log")
+    }
+
     pub fn loader_pid_file(&self) -> PathBuf {
         self.loader_dir().join("loader.pid")
     }

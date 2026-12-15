@@ -96,6 +96,17 @@ pub async fn run_control_loop_with_local(
         supervisor.apply_desired(persisted.desired).await;
     }
 
+    // Attach the tune runner after offline desired.json replay so stale persisted tune jobs
+    // never auto-run before Portal confirms active desired state.
+    if supervisor.tune_manager().await.is_none() {
+        let tune = crate::tune::TuneManager::new(
+            Arc::clone(&supervisor),
+            client.clone(),
+            portal_url.clone(),
+        );
+        supervisor.attach_tune(tune).await;
+    }
+
     let sync_url = format!("{portal_url}/api/v1/agent/sync");
     let wake_notify = &supervisor.sync_wake;
     let (ws_cfg_tx, ws_cfg_rx) = watch::channel::<Option<WsConfig>>(None);
@@ -118,6 +129,9 @@ pub async fn run_control_loop_with_local(
             None => {
                 // Standalone mode: reconcile <state>/local.toml without contacting Portal.
                 let _ = ws_cfg_tx.send(None);
+                if let Some(tune) = supervisor.tune_manager().await {
+                    tune.stop().await;
+                }
                 *active_link.write().await = None;
                 let mut last_applied: Option<LocalConfig> = None;
 
@@ -163,6 +177,9 @@ pub async fn run_control_loop_with_local(
             }
             if read_trimmed_secret(&paths.token_file()).is_none() {
                 let _ = ws_cfg_tx.send(None);
+                if let Some(tune) = supervisor.tune_manager().await {
+                    tune.stop().await;
+                }
                 applied_generation = 0;
                 break;
             }
@@ -200,6 +217,7 @@ pub async fn run_control_loop_with_local(
                 loader: supervisor.loader_status().await,
                 mentat: supervisor.mentat_status().await,
                 download_inventory: Some(supervisor.download_inventory().await),
+                tune: supervisor.tune_report().await,
             };
 
             let resp_res = client

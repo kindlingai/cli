@@ -17,12 +17,13 @@ use crate::paths::{Paths, create_mode, read_trimmed_secret, set_mode, write_atom
 use crate::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, DonateStatus,
     FetchProgress, HealthInstance, InstanceReason, InstanceState, InstanceStatus, LinkReport,
-    LoadPhase, LoaderState, LoaderStatus, MentatClusterSpec, MentatStatus, RouterSpec,
+    LoadPhase, LoaderState, LoaderStatus, MentatClusterSpec, MentatStatus, RouterSpec, TuneReport,
 };
 use crate::recipe::{
     ValidatedRecipe, effective_model_name, is_valid_instance_id, validate_knobs,
     validate_profile_choice, validate_recipe,
 };
+use crate::tune::TuneManager;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
@@ -36,16 +37,18 @@ use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
-use tokio::sync::{Mutex, Notify, RwLock, mpsc, watch};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 
 const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 const STOP_GRACE_PERIOD: Duration = Duration::from_secs(30);
 const CLUSTER_STOP_GRACE_PERIOD: Duration = Duration::from_secs(10);
+const TUNE_QUIESCE_STOP_GRACE: Duration = Duration::from_secs(10);
+const TUNE_QUIESCE_SETTLE: Duration = Duration::from_millis(250);
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
 const CRASH_BACKOFF_SECS: [u64; 5] = [2, 4, 8, 16, 32];
 const MAX_CRASHES_IN_WINDOW: usize = 6;
@@ -223,6 +226,45 @@ pub struct Supervisor {
     donate: RwLock<Option<Arc<DonateManager>>>,
     loader: RwLock<Option<Arc<LoaderManager>>>,
     mentat: RwLock<Option<Arc<MentatManager>>>,
+    tune: RwLock<Option<Arc<TuneManager>>>,
+    tune_quiesced: AtomicBool,
+    tune_quiesce_lock: Arc<Mutex<()>>,
+    last_desired: RwLock<Option<DesiredState>>,
+}
+
+/// RAII GPU quiesce lock held while a `pause_running = true` tune job executes.
+/// Stops active serving instances on acquisition, prevents new instances from starting
+/// while held, and automatically reconciles the last desired state on release or drop.
+pub struct TuneQuiesceGuard {
+    supervisor: Arc<Supervisor>,
+    _lock: Option<OwnedMutexGuard<()>>,
+    released: AtomicBool,
+}
+
+impl TuneQuiesceGuard {
+    pub async fn release(mut self) {
+        if !self.released.swap(true, Ordering::SeqCst) {
+            self.supervisor.tune_quiesced.store(false, Ordering::SeqCst);
+            self._lock.take();
+            self.supervisor.reconcile_last_desired().await;
+        }
+    }
+}
+
+impl Drop for TuneQuiesceGuard {
+    fn drop(&mut self) {
+        if !self.released.swap(true, Ordering::SeqCst) {
+            self.supervisor.tune_quiesced.store(false, Ordering::SeqCst);
+            self._lock.take();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let sup = Arc::clone(&self.supervisor);
+                handle.spawn(async move {
+                    sup.reconcile_last_desired().await;
+                    sup.sync_wake.notify_one();
+                });
+            }
+        }
+    }
 }
 
 impl Supervisor {
@@ -330,6 +372,10 @@ impl Supervisor {
             donate: RwLock::new(None),
             loader: RwLock::new(None),
             mentat: RwLock::new(None),
+            tune: RwLock::new(None),
+            tune_quiesced: AtomicBool::new(false),
+            tune_quiesce_lock: Arc::new(Mutex::new(())),
+            last_desired: RwLock::new(None),
         })
     }
 
@@ -343,6 +389,82 @@ impl Supervisor {
 
     pub async fn attach_mentat(&self, mentat: Arc<MentatManager>) {
         *self.mentat.write().await = Some(mentat);
+    }
+
+    pub async fn attach_tune(&self, tune: Arc<TuneManager>) {
+        *self.tune.write().await = Some(tune);
+    }
+
+    pub async fn tune_manager(&self) -> Option<Arc<TuneManager>> {
+        self.tune.read().await.clone()
+    }
+
+    pub async fn tune_report(&self) -> Option<TuneReport> {
+        let mgr = self.tune.read().await.clone()?;
+        mgr.report().await
+    }
+
+    pub fn is_tune_quiesced(&self) -> bool {
+        self.tune_quiesced.load(Ordering::SeqCst)
+    }
+
+    /// Acquires the exclusive GPU quiesce lock for a tune run: gracefully stops all
+    /// currently active serving instances (preserving `last_desired` and `halted`),
+    /// waits briefly for VRAM teardown, and blocks starting new instances until the
+    /// returned `TuneQuiesceGuard` is released or dropped.
+    pub async fn acquire_tune_quiesce(self: &Arc<Self>) -> TuneQuiesceGuard {
+        let lock_guard = Arc::clone(&self.tune_quiesce_lock).lock_owned().await;
+        let stopped_any = {
+            let _reconcile = self.reconcile_lock.lock().await;
+            self.tune_quiesced.store(true, Ordering::SeqCst);
+
+            let handles = {
+                let mut map = self.instances.write().await;
+                let active_ids: Vec<String> = map
+                    .iter()
+                    .filter(|(_, m)| m.is_active())
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                let mut handles = Vec::with_capacity(active_ids.len());
+                for id in active_ids {
+                    if let Some(mut inst) = map.remove(&id) {
+                        if let Some(tx) = inst.stop_tx.take() {
+                            let _ = tx.send(Some(TUNE_QUIESCE_STOP_GRACE));
+                        }
+                        if let Some(h) = inst.task.take() {
+                            handles.push(h);
+                        }
+                    }
+                }
+                handles
+            };
+
+            let had_active = !handles.is_empty();
+            for h in handles {
+                let _ = h.await;
+            }
+            had_active
+        };
+
+        if stopped_any {
+            tokio::time::sleep(TUNE_QUIESCE_SETTLE).await;
+        }
+
+        TuneQuiesceGuard {
+            supervisor: Arc::clone(self),
+            _lock: Some(lock_guard),
+            released: AtomicBool::new(false),
+        }
+    }
+
+    pub async fn reconcile_last_desired(self: &Arc<Self>) {
+        if self.tune_quiesced.load(Ordering::SeqCst) {
+            return;
+        }
+        let snapshot = self.last_desired.read().await.clone();
+        if let Some(desired) = snapshot {
+            self.apply_desired_core(desired).await;
+        }
     }
 
     pub async fn donate_status(&self) -> Option<DonateStatus> {
@@ -378,6 +500,14 @@ impl Supervisor {
     }
 
     pub async fn has_blocking_instance_for_donate(&self) -> bool {
+        if self.tune_quiesced.load(Ordering::SeqCst) {
+            return true;
+        }
+        if let Some(tune) = self.tune.read().await.clone()
+            && tune.is_active().await
+        {
+            return true;
+        }
         let map = self.instances.read().await;
         map.values().any(|m| {
             matches!(
@@ -541,586 +671,615 @@ impl Supervisor {
     }
 
     pub async fn apply_desired(self: &Arc<Self>, desired: DesiredState) {
-        // The control socket and local.toml watcher can apply the same change concurrently.
-        // Serialize through admission and task registration without blocking status readers.
-        let _guard = self.reconcile_lock.lock().await;
+        let desired_tune = desired.tune.clone();
+        self.apply_desired_core(desired).await;
 
-        // Update settings and notify proxy listener if bind or port changed.
-        // Use `send_replace` so the channel updates even before `run_proxy` subscribes.
+        // Reconcile optional Portal-dispatched tune job outside `reconcile_lock` so
+        // acquiring/releasing the GPU quiesce lock never deadlocks with `apply_desired`.
+        if let Some(tune) = self.tune.read().await.clone() {
+            tune.apply_desired(desired_tune).await;
+        }
+    }
+
+    async fn apply_desired_core(self: &Arc<Self>, desired: DesiredState) {
         {
-            let mut cur = self.settings.write().await;
-            let changed = *cur != desired.settings;
-            *cur = desired.settings.clone();
-            if changed {
-                let _ = self.settings_tx.send_replace(desired.settings.clone());
+            // The control socket and local.toml watcher can apply the same change concurrently.
+            // Serialize through admission and task registration without blocking status readers.
+            let _guard = self.reconcile_lock.lock().await;
+            *self.last_desired.write().await = Some(desired.clone());
+
+            // Update settings and notify proxy listener if bind or port changed.
+            // Use `send_replace` so the channel updates even before `run_proxy` subscribes.
+            {
+                let mut cur = self.settings.write().await;
+                let changed = *cur != desired.settings;
+                *cur = desired.settings.clone();
+                if changed {
+                    let _ = self.settings_tx.send_replace(desired.settings.clone());
+                }
             }
-        }
-        let decoded = decode_api_keys(&desired.keys);
-        *self.keys.write().await = desired.keys;
-        *self.decoded_keys.write().await = decoded;
+            let decoded = decode_api_keys(&desired.keys);
+            *self.keys.write().await = desired.keys;
+            *self.decoded_keys.write().await = decoded;
 
-        // Manage UDP link probe responder and prober.
-        self.net_probe
-            .lock()
-            .await
-            .apply(desired.local_network)
-            .await;
-
-        // Filter and store LAN router routes (local interface networks only; loopback allowed in debug builds).
-        let local_ifaces = interfaces();
-        let filtered_router = desired
-            .router
-            .map(|spec| filter_router_spec(spec, &local_ifaces, cfg!(debug_assertions)));
-        *self.router.write().await = filtered_router;
-
-        // Pinned downloads. Revisions used by a desired or still-running instance are
-        // protected from removal until this apply finishes.
-        let desired_in_use = in_use_revisions(&desired.instances);
-        let mut in_use = desired_in_use.clone();
-        in_use.extend(in_use_revisions(
-            self.instances.read().await.values().map(|m| &m.desired),
-        ));
-        self.downloads.apply(desired.downloads.as_deref(), in_use);
-
-        // Process requested weight removals (only valid, unused, unpinned repos) and refresh
-        // cache immediately.
-        if !desired.remove_weights.is_empty()
-            && process_remove_weights(
-                &self.paths,
-                &desired.remove_weights,
-                &desired.instances,
-                &self.downloads.protected_repos(),
-            )
-        {
-            self.refresh_weights().await;
-        }
-
-        // Update optional managed mentat mesh before loader and cluster instances so
-        // model-loader and tesserax ranks can immediately use its endpoint.
-        if let Some(mentat) = self.mentat.read().await.clone() {
-            mentat.apply_desired(desired.mentat.clone()).await;
-        }
-
-        // Update optional model-loader (Phase 10) before launching instances so non-gated instances
-        // can immediately see the updated catalog/state.
-        if let Some(loader) = self.loader.read().await.clone() {
-            loader
-                .apply_desired(desired.model_loader.clone(), &desired.instances)
+            // Manage UDP link probe responder and prober.
+            self.net_probe
+                .lock()
+                .await
+                .apply(desired.local_network)
                 .await;
-        }
 
-        // Update optional idle-time donation (Phase 8.4).
-        if let Some(donate) = self.donate.read().await.clone() {
-            donate.apply_desired(desired.donate.clone()).await;
-        }
+            // Filter and store LAN router routes (local interface networks only; loopback allowed in debug builds).
+            let local_ifaces = interfaces();
+            let filtered_router = desired
+                .router
+                .map(|spec| filter_router_spec(spec, &local_ifaces, cfg!(debug_assertions)));
+            *self.router.write().await = filtered_router;
 
-        let desired_ids: BTreeSet<String> = desired
-            .instances
-            .iter()
-            .map(|i| i.instance_id.clone())
-            .collect();
+            // Pinned downloads. Revisions used by a desired or still-running instance are
+            // protected from removal until this apply finishes.
+            let desired_in_use = in_use_revisions(&desired.instances);
+            let mut in_use = desired_in_use.clone();
+            in_use.extend(in_use_revisions(
+                self.instances.read().await.values().map(|m| &m.desired),
+            ));
+            self.downloads.apply(desired.downloads.as_deref(), in_use);
 
-        // Stop instances removed from desired.
-        let removed_handles = {
-            let mut map = self.instances.write().await;
-            let to_remove: Vec<String> = map
-                .keys()
-                .filter(|id| !desired_ids.contains(*id))
-                .cloned()
+            // Process requested weight removals (only valid, unused, unpinned repos) and refresh
+            // cache immediately.
+            if !desired.remove_weights.is_empty()
+                && process_remove_weights(
+                    &self.paths,
+                    &desired.remove_weights,
+                    &desired.instances,
+                    &self.downloads.protected_repos(),
+                )
+            {
+                self.refresh_weights().await;
+            }
+
+            // Update optional managed mentat mesh before loader and cluster instances so
+            // model-loader and tesserax ranks can immediately use its endpoint.
+            if let Some(mentat) = self.mentat.read().await.clone() {
+                mentat.apply_desired(desired.mentat.clone()).await;
+            }
+
+            // Update optional model-loader (Phase 10) before launching instances so non-gated instances
+            // can immediately see the updated catalog/state.
+            if let Some(loader) = self.loader.read().await.clone() {
+                loader
+                    .apply_desired(desired.model_loader.clone(), &desired.instances)
+                    .await;
+            }
+
+            // Update optional idle-time donation (Phase 8.4).
+            if let Some(donate) = self.donate.read().await.clone() {
+                donate.apply_desired(desired.donate.clone()).await;
+            }
+
+            let desired_ids: BTreeSet<String> = desired
+                .instances
+                .iter()
+                .map(|i| i.instance_id.clone())
                 .collect();
-            let mut handles = Vec::new();
-            for id in to_remove {
-                if let Some(mut inst) = map.remove(&id) {
-                    if let Some(tx) = inst.stop_tx.take() {
-                        let grace = if inst.desired.cluster.is_some() {
-                            CLUSTER_STOP_GRACE_PERIOD
-                        } else {
-                            STOP_GRACE_PERIOD
-                        };
-                        let _ = tx.send(Some(grace));
-                    }
-                    if let Some(h) = inst.task.take() {
-                        handles.push(h);
-                    }
-                }
-            }
-            handles
-        };
-        for h in removed_handles {
-            let _ = h.await;
-        }
 
-        let headroom_bytes = self.settings.read().await.headroom_bytes;
-
-        // Track served model name uniqueness among desired instances.
-        let mut seen_names: BTreeSet<String> = BTreeSet::new();
-
-        for inst in desired.instances {
-            if !is_valid_instance_id(&inst.instance_id) {
-                eprintln!("kindling: ignoring instance with invalid id");
-                continue;
-            }
-
-            // Check if already running/tracked with identical spec, or differing only in cluster.launch_at.
-            // Re-evaluate `hf_token_missing` if the user has since added an HF token.
-            let handled_existing = {
+            // Stop instances removed from desired.
+            let removed_handles = {
                 let mut map = self.instances.write().await;
-                if let Some(existing) = map.get_mut(&inst.instance_id) {
-                    let hf_recheck = existing.state == InstanceState::Failed
-                        && existing.reason == Some(InstanceReason::HfTokenMissing)
-                        && read_trimmed_secret(&self.paths.hf_token_file()).is_some();
-                    if existing.desired == inst && !hf_recheck {
-                        Some(existing.model_name.clone())
-                    } else if differs_only_in_launch_at(&existing.desired, &inst) {
-                        let new_launch_at = inst.cluster.as_ref().and_then(|c| c.launch_at);
-                        existing.desired = inst.clone();
-                        if let Some(ref tx) = existing.launch_tx {
-                            let _ = tx.send(new_launch_at);
+                let to_remove: Vec<String> = map
+                    .keys()
+                    .filter(|id| !desired_ids.contains(*id))
+                    .cloned()
+                    .collect();
+                let mut handles = Vec::new();
+                for id in to_remove {
+                    if let Some(mut inst) = map.remove(&id) {
+                        if let Some(tx) = inst.stop_tx.take() {
+                            let grace = if inst.desired.cluster.is_some() {
+                                CLUSTER_STOP_GRACE_PERIOD
+                            } else {
+                                STOP_GRACE_PERIOD
+                            };
+                            let _ = tx.send(Some(grace));
                         }
-                        Some(existing.model_name.clone())
-                    } else {
-                        None
+                        if let Some(h) = inst.task.take() {
+                            handles.push(h);
+                        }
                     }
-                } else {
-                    None
                 }
+                handles
             };
-            if let Some(name) = handled_existing {
-                seen_names.insert(name);
-                continue;
-            }
-
-            // Stop previous runner for this instance_id if config or start_seq changed.
-            let prev_handle = {
-                let mut map = self.instances.write().await;
-                if let Some(mut old) = map.remove(&inst.instance_id) {
-                    if let Some(tx) = old.stop_tx.take() {
-                        let grace = if old.desired.cluster.is_some() {
-                            CLUSTER_STOP_GRACE_PERIOD
-                        } else {
-                            STOP_GRACE_PERIOD
-                        };
-                        let _ = tx.send(Some(grace));
-                    }
-                    old.task.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(h) = prev_handle {
+            for h in removed_handles {
                 let _ = h.await;
             }
 
-            // If previously halted by the daemon at this start_seq (or higher), do not restart.
-            let halted_rec = self.halted.read().await.get(&inst.instance_id).cloned();
-            if let Some(rec) = halted_rec {
-                if inst.start_seq <= rec.start_seq {
-                    let model_name = inst
-                        .knobs
-                        .served_model_name
-                        .clone()
-                        .unwrap_or_else(|| inst.catalog_id.clone());
-                    seen_names.insert(model_name.clone());
-                    self.insert_terminal(inst, model_name, rec.state, rec.reason, rec.need_bytes)
+            // While an exclusive GPU tune lock is held, keep `last_desired` updated but
+            // defer starting or restarting any serving instances until the lock releases.
+            if self.tune_quiesced.load(Ordering::SeqCst) {
+                self.downloads.set_in_use(desired_in_use);
+            } else {
+                let headroom_bytes = self.settings.read().await.headroom_bytes;
+
+                // Track served model name uniqueness among desired instances.
+                let mut seen_names: BTreeSet<String> = BTreeSet::new();
+
+                for inst in desired.instances {
+                    if !is_valid_instance_id(&inst.instance_id) {
+                        eprintln!("kindling: ignoring instance with invalid id");
+                        continue;
+                    }
+
+                    // Check if already running/tracked with identical spec, or differing only in cluster.launch_at.
+                    // Re-evaluate `hf_token_missing` if the user has since added an HF token.
+                    let handled_existing = {
+                        let mut map = self.instances.write().await;
+                        if let Some(existing) = map.get_mut(&inst.instance_id) {
+                            let hf_recheck = existing.state == InstanceState::Failed
+                                && existing.reason == Some(InstanceReason::HfTokenMissing)
+                                && read_trimmed_secret(&self.paths.hf_token_file()).is_some();
+                            if existing.desired == inst && !hf_recheck {
+                                Some(existing.model_name.clone())
+                            } else if differs_only_in_launch_at(&existing.desired, &inst) {
+                                let new_launch_at = inst.cluster.as_ref().and_then(|c| c.launch_at);
+                                existing.desired = inst.clone();
+                                if let Some(ref tx) = existing.launch_tx {
+                                    let _ = tx.send(new_launch_at);
+                                }
+                                Some(existing.model_name.clone())
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(name) = handled_existing {
+                        seen_names.insert(name);
+                        continue;
+                    }
+
+                    // Stop previous runner for this instance_id if config or start_seq changed.
+                    let prev_handle = {
+                        let mut map = self.instances.write().await;
+                        if let Some(mut old) = map.remove(&inst.instance_id) {
+                            if let Some(tx) = old.stop_tx.take() {
+                                let grace = if old.desired.cluster.is_some() {
+                                    CLUSTER_STOP_GRACE_PERIOD
+                                } else {
+                                    STOP_GRACE_PERIOD
+                                };
+                                let _ = tx.send(Some(grace));
+                            }
+                            old.task.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(h) = prev_handle {
+                        let _ = h.await;
+                    }
+
+                    // If previously halted by the daemon at this start_seq (or higher), do not restart.
+                    let halted_rec = self.halted.read().await.get(&inst.instance_id).cloned();
+                    if let Some(rec) = halted_rec {
+                        if inst.start_seq <= rec.start_seq {
+                            let model_name = inst
+                                .knobs
+                                .served_model_name
+                                .clone()
+                                .unwrap_or_else(|| inst.catalog_id.clone());
+                            seen_names.insert(model_name.clone());
+                            self.insert_terminal(
+                                inst,
+                                model_name,
+                                rec.state,
+                                rec.reason,
+                                rec.need_bytes,
+                            )
+                            .await;
+                            continue;
+                        }
+                        // `start_seq` rose above the halted sequence: clear old halted marker.
+                        self.clear_halted(&inst.instance_id).await;
+                    }
+
+                    if !self.hardware_supported {
+                        let model_name = inst
+                            .knobs
+                            .served_model_name
+                            .clone()
+                            .unwrap_or_else(|| inst.catalog_id.clone());
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::NoFit,
+                            "unsupported hardware backend",
+                        );
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::NoFit,
+                            None,
+                        )
                         .await;
-                    continue;
-                }
-                // `start_seq` rose above the halted sequence: clear old halted marker.
-                self.clear_halted(&inst.instance_id).await;
-            }
+                        continue;
+                    }
 
-            if !self.hardware_supported {
-                let model_name = inst
-                    .knobs
-                    .served_model_name
-                    .clone()
-                    .unwrap_or_else(|| inst.catalog_id.clone());
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::NoFit,
-                    "unsupported hardware backend",
-                );
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::NoFit,
-                    None,
-                )
-                .await;
-                continue;
-            }
+                    // Validate recipe, knobs, and cluster spec before touching disk or spawning anything.
+                    let validated = match validate_recipe(&inst.recipe_toml) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            eprintln!(
+                                "kindling: rejected recipe for instance {}: {}",
+                                inst.instance_id, err
+                            );
+                            append_instance_refusal_log(
+                                &self.paths,
+                                &inst.instance_id,
+                                InstanceReason::InvalidRecipe,
+                                &format!("rejected recipe: {err}"),
+                            );
+                            let model_name = inst
+                                .knobs
+                                .served_model_name
+                                .clone()
+                                .unwrap_or_else(|| inst.catalog_id.clone());
+                            self.record_halted(
+                                &inst.instance_id,
+                                inst.start_seq,
+                                InstanceState::Failed,
+                                InstanceReason::InvalidRecipe,
+                                None,
+                            )
+                            .await;
+                            self.insert_terminal(
+                                inst,
+                                model_name,
+                                InstanceState::Failed,
+                                InstanceReason::InvalidRecipe,
+                                None,
+                            )
+                            .await;
+                            continue;
+                        }
+                    };
 
-            // Validate recipe, knobs, and cluster spec before touching disk or spawning anything.
-            let validated = match validate_recipe(&inst.recipe_toml) {
-                Ok(v) => v,
-                Err(err) => {
-                    eprintln!(
-                        "kindling: rejected recipe for instance {}: {}",
-                        inst.instance_id, err
-                    );
-                    append_instance_refusal_log(
+                    let mut live = false;
+                    if let Err(err) = validate_knobs(&inst.knobs)
+                        .and_then(|()| validate_profile_choice(inst.profile.as_deref(), &validated))
+                        .and_then(|()| {
+                            live = validated.check_workload(
+                                &inst.workload,
+                                inst.profile.as_deref(),
+                                inst.cluster.is_some(),
+                            )?;
+                            Ok(())
+                        })
+                    {
+                        eprintln!(
+                            "kindling: rejected knobs, profile or workload for instance {}: {}",
+                            inst.instance_id, err
+                        );
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::InvalidRecipe,
+                            &format!("rejected knobs, profile or workload: {err}"),
+                        );
+                        let model_name = effective_model_name(&inst, &validated);
+                        self.record_halted(
+                            &inst.instance_id,
+                            inst.start_seq,
+                            InstanceState::Failed,
+                            InstanceReason::InvalidRecipe,
+                            None,
+                        )
+                        .await;
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::InvalidRecipe,
+                            None,
+                        )
+                        .await;
+                        continue;
+                    }
+
+                    if let Some(ref cluster) = inst.cluster
+                        && let Err(err) = validate_cluster_spec(cluster, &local_ifaces)
+                    {
+                        eprintln!(
+                            "kindling: rejected cluster spec for instance {}: {}",
+                            inst.instance_id, err
+                        );
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::InvalidRecipe,
+                            &format!("rejected cluster spec: {err}"),
+                        );
+                        let model_name = effective_model_name(&inst, &validated);
+                        self.record_halted(
+                            &inst.instance_id,
+                            inst.start_seq,
+                            InstanceState::Failed,
+                            InstanceReason::InvalidRecipe,
+                            None,
+                        )
+                        .await;
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::InvalidRecipe,
+                            None,
+                        )
+                        .await;
+                        continue;
+                    }
+
+                    let model_name = effective_model_name(&inst, &validated);
+                    if !seen_names.insert(model_name.clone()) {
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::NameConflict,
+                            &format!("duplicate served model name `{model_name}`"),
+                        );
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::NameConflict,
+                            None,
+                        )
+                        .await;
+                        continue;
+                    }
+
+                    // A live recipe needs the installed engine to be new enough whatever the
+                    // desired state says, since an older engine refuses `--task live` at launch.
+                    let engine_refusal = match &inst.min_tesserax {
+                        Some(min_ver) if !version_satisfies(&self.tesserax_version, min_ver) => {
+                            Some(format!(
+                                "tesserax {} does not satisfy required {}",
+                                self.tesserax_version, min_ver
+                            ))
+                        }
+                        _ if live && !tesserax_supports_live(&self.tesserax_version) => {
+                            Some(format!(
+                                "live needs tesserax {MIN_TESSERAX_LIVE_VERSION} or newer, installed {}",
+                                self.tesserax_version
+                            ))
+                        }
+                        _ => None,
+                    };
+                    if let Some(detail) = engine_refusal {
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::UnsupportedTesserax,
+                            &detail,
+                        );
+                        self.record_halted(
+                            &inst.instance_id,
+                            inst.start_seq,
+                            InstanceState::Failed,
+                            InstanceReason::UnsupportedTesserax,
+                            None,
+                        )
+                        .await;
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::UnsupportedTesserax,
+                            None,
+                        )
+                        .await;
+                        continue;
+                    }
+
+                    // Gated check (before `fetch`): require non-empty hf_token.
+                    if inst.gated && read_trimmed_secret(&self.paths.hf_token_file()).is_none() {
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::HfTokenMissing,
+                            "gated recipe requires Hugging Face token",
+                        );
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::HfTokenMissing,
+                            None,
+                        )
+                        .await;
+                        continue;
+                    }
+
+                    // Write validated recipe.toml atomically (needed by `tesserax size`, `fetch`, `serve`).
+                    let recipe_path = self.paths.instance_recipe_file(&inst.instance_id);
+                    if let Err(err) = write_atomic(&recipe_path, inst.recipe_toml.as_bytes(), false)
+                    {
+                        eprintln!(
+                            "kindling: failed to write recipe for {}: {}",
+                            inst.instance_id, err
+                        );
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::InvalidRecipe,
+                            &format!("failed to write recipe.toml: {err}"),
+                        );
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::InvalidRecipe,
+                            None,
+                        )
+                        .await;
+                        continue;
+                    }
+
+                    // Admission checks (a), (b), (c) before `fetch`.
+                    let active_budget_sum: u64 = {
+                        let map = self.instances.read().await;
+                        map.values()
+                            .filter(|m| m.is_active())
+                            .map(ManagedInstance::effective_budget_bytes)
+                            .fold(0u64, u64::saturating_add)
+                    };
+                    let instance_dir = self.paths.instance_dir(&inst.instance_id);
+                    let mentat_addr = self.mentat_control_addr().await;
+                    let need_bytes = match check_admission(
+                        &self.tesserax_bin,
                         &self.paths,
-                        &inst.instance_id,
-                        InstanceReason::InvalidRecipe,
-                        &format!("rejected recipe: {err}"),
-                    );
-                    let model_name = inst
-                        .knobs
-                        .served_model_name
-                        .clone()
-                        .unwrap_or_else(|| inst.catalog_id.clone());
-                    self.record_halted(
-                        &inst.instance_id,
-                        inst.start_seq,
-                        InstanceState::Failed,
-                        InstanceReason::InvalidRecipe,
-                        None,
-                    )
-                    .await;
-                    self.insert_terminal(
-                        inst,
-                        model_name,
-                        InstanceState::Failed,
-                        InstanceReason::InvalidRecipe,
-                        None,
-                    )
-                    .await;
-                    continue;
-                }
-            };
-
-            let mut live = false;
-            if let Err(err) = validate_knobs(&inst.knobs)
-                .and_then(|()| validate_profile_choice(inst.profile.as_deref(), &validated))
-                .and_then(|()| {
-                    live = validated.check_workload(
-                        &inst.workload,
+                        &instance_dir,
                         inst.profile.as_deref(),
-                        inst.cluster.is_some(),
-                    )?;
-                    Ok(())
-                })
-            {
-                eprintln!(
-                    "kindling: rejected knobs, profile or workload for instance {}: {}",
-                    inst.instance_id, err
-                );
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::InvalidRecipe,
-                    &format!("rejected knobs, profile or workload: {err}"),
-                );
-                let model_name = effective_model_name(&inst, &validated);
-                self.record_halted(
-                    &inst.instance_id,
-                    inst.start_seq,
-                    InstanceState::Failed,
-                    InstanceReason::InvalidRecipe,
-                    None,
-                )
-                .await;
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::InvalidRecipe,
-                    None,
-                )
-                .await;
-                continue;
-            }
+                        &inst.knobs,
+                        inst.cluster.as_ref(),
+                        mentat_addr.as_deref(),
+                        &self.tesserax_version,
+                        inst.budget_bytes,
+                        active_budget_sum,
+                        headroom_bytes,
+                        self.total_memory_bytes,
+                    )
+                    .await
+                    {
+                        Ok(need) => need,
+                        Err(fail) => {
+                            eprintln!(
+                                "kindling: admission refused for {}: {}",
+                                inst.instance_id, fail
+                            );
+                            append_instance_refusal_log(
+                                &self.paths,
+                                &inst.instance_id,
+                                fail.reason,
+                                &fail.detail,
+                            );
+                            self.record_halted(
+                                &inst.instance_id,
+                                inst.start_seq,
+                                InstanceState::Failed,
+                                fail.reason,
+                                fail.need_bytes,
+                            )
+                            .await;
+                            self.insert_terminal(
+                                inst,
+                                model_name,
+                                InstanceState::Failed,
+                                fail.reason,
+                                fail.need_bytes,
+                            )
+                            .await;
+                            continue;
+                        }
+                    };
 
-            if let Some(ref cluster) = inst.cluster
-                && let Err(err) = validate_cluster_spec(cluster, &local_ifaces)
-            {
-                eprintln!(
-                    "kindling: rejected cluster spec for instance {}: {}",
-                    inst.instance_id, err
-                );
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::InvalidRecipe,
-                    &format!("rejected cluster spec: {err}"),
-                );
-                let model_name = effective_model_name(&inst, &validated);
-                self.record_halted(
-                    &inst.instance_id,
-                    inst.start_seq,
-                    InstanceState::Failed,
-                    InstanceReason::InvalidRecipe,
-                    None,
-                )
-                .await;
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::InvalidRecipe,
-                    None,
-                )
-                .await;
-                continue;
-            }
-
-            let model_name = effective_model_name(&inst, &validated);
-            if !seen_names.insert(model_name.clone()) {
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::NameConflict,
-                    &format!("duplicate served model name `{model_name}`"),
-                );
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::NameConflict,
-                    None,
-                )
-                .await;
-                continue;
-            }
-
-            // A live recipe needs the installed engine to be new enough whatever the
-            // desired state says, since an older engine refuses `--task live` at launch.
-            let engine_refusal = match &inst.min_tesserax {
-                Some(min_ver) if !version_satisfies(&self.tesserax_version, min_ver) => {
-                    Some(format!(
-                        "tesserax {} does not satisfy required {}",
-                        self.tesserax_version, min_ver
-                    ))
-                }
-                _ if live && !tesserax_supports_live(&self.tesserax_version) => Some(format!(
-                    "live needs tesserax {MIN_TESSERAX_LIVE_VERSION} or newer, installed {}",
-                    self.tesserax_version
-                )),
-                _ => None,
-            };
-            if let Some(detail) = engine_refusal {
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::UnsupportedTesserax,
-                    &detail,
-                );
-                self.record_halted(
-                    &inst.instance_id,
-                    inst.start_seq,
-                    InstanceState::Failed,
-                    InstanceReason::UnsupportedTesserax,
-                    None,
-                )
-                .await;
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::UnsupportedTesserax,
-                    None,
-                )
-                .await;
-                continue;
-            }
-
-            // Gated check (before `fetch`): require non-empty hf_token.
-            if inst.gated && read_trimmed_secret(&self.paths.hf_token_file()).is_none() {
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::HfTokenMissing,
-                    "gated recipe requires Hugging Face token",
-                );
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::HfTokenMissing,
-                    None,
-                )
-                .await;
-                continue;
-            }
-
-            // Write validated recipe.toml atomically (needed by `tesserax size`, `fetch`, `serve`).
-            let recipe_path = self.paths.instance_recipe_file(&inst.instance_id);
-            if let Err(err) = write_atomic(&recipe_path, inst.recipe_toml.as_bytes(), false) {
-                eprintln!(
-                    "kindling: failed to write recipe for {}: {}",
-                    inst.instance_id, err
-                );
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::InvalidRecipe,
-                    &format!("failed to write recipe.toml: {err}"),
-                );
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::InvalidRecipe,
-                    None,
-                )
-                .await;
-                continue;
-            }
-
-            // Admission checks (a), (b), (c) before `fetch`.
-            let active_budget_sum: u64 = {
-                let map = self.instances.read().await;
-                map.values()
-                    .filter(|m| m.is_active())
-                    .map(ManagedInstance::effective_budget_bytes)
-                    .fold(0u64, u64::saturating_add)
-            };
-            let instance_dir = self.paths.instance_dir(&inst.instance_id);
-            let mentat_addr = self.mentat_control_addr().await;
-            let need_bytes = match check_admission(
-                &self.tesserax_bin,
-                &self.paths,
-                &instance_dir,
-                inst.profile.as_deref(),
-                &inst.knobs,
-                inst.cluster.as_ref(),
-                mentat_addr.as_deref(),
-                &self.tesserax_version,
-                inst.budget_bytes,
-                active_budget_sum,
-                headroom_bytes,
-                self.total_memory_bytes,
-            )
-            .await
-            {
-                Ok(need) => need,
-                Err(fail) => {
-                    eprintln!(
-                        "kindling: admission refused for {}: {}",
-                        inst.instance_id, fail
-                    );
-                    append_instance_refusal_log(
+                    // Disk space check before `fetch`: require disk_bytes + 5 GiB if uncached.
+                    if let Err(detail) = check_disk_space(
                         &self.paths,
-                        &inst.instance_id,
-                        fail.reason,
-                        &fail.detail,
-                    );
-                    self.record_halted(
-                        &inst.instance_id,
-                        inst.start_seq,
-                        InstanceState::Failed,
-                        fail.reason,
-                        fail.need_bytes,
-                    )
-                    .await;
-                    self.insert_terminal(
-                        inst,
-                        model_name,
-                        InstanceState::Failed,
-                        fail.reason,
-                        fail.need_bytes,
-                    )
-                    .await;
-                    continue;
+                        &validated.repos,
+                        inst.disk_bytes,
+                        self.disk_reader.as_ref(),
+                    ) {
+                        eprintln!(
+                            "kindling: disk check failed for {}: {}",
+                            inst.instance_id, detail
+                        );
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::DiskFull,
+                            &detail,
+                        );
+                        self.record_halted(
+                            &inst.instance_id,
+                            inst.start_seq,
+                            InstanceState::Failed,
+                            InstanceReason::DiskFull,
+                            need_bytes,
+                        )
+                        .await;
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::DiskFull,
+                            need_bytes,
+                        )
+                        .await;
+                        continue;
+                    }
+
+                    let started_order = self.next_start_order.fetch_add(1, Ordering::Relaxed) + 1;
+                    let (stop_tx, stop_rx) = watch::channel(None);
+                    let initial_launch_at = inst.cluster.as_ref().and_then(|c| c.launch_at);
+                    let (launch_tx, launch_rx) = watch::channel(initial_launch_at);
+                    let sup = Arc::clone(self);
+                    let inst_clone = inst.clone();
+                    let model_clone = model_name.clone();
+                    let initial_progress = FetchProgress {
+                        done: self.repo_bytes(&validated.repos),
+                        total: inst.disk_bytes,
+                        ..Default::default()
+                    };
+
+                    // Insert `Fetching` entry BEFORE spawning so `supervise_instance` always finds
+                    // its entry and subsequent instances in this batch count its budget.
+                    {
+                        let mut map = self.instances.write().await;
+                        map.insert(
+                            inst.instance_id.clone(),
+                            ManagedInstance {
+                                desired: inst.clone(),
+                                model_name,
+                                state: InstanceState::Fetching,
+                                reason: None,
+                                progress: Some(initial_progress),
+                                load_started: None,
+                                resident_bytes: 0,
+                                load_seconds: None,
+                                need_bytes,
+                                port: None,
+                                api_key: None,
+                                model_card: None,
+                                started_order,
+                                stop_tx: Some(stop_tx),
+                                launch_tx: Some(launch_tx),
+                                task: None,
+                            },
+                        );
+                    }
+
+                    let inst_id = inst.instance_id.clone();
+                    let handle = tokio::spawn(async move {
+                        sup.supervise_instance(
+                            inst_clone,
+                            validated,
+                            model_clone,
+                            need_bytes,
+                            stop_rx,
+                            launch_rx,
+                        )
+                        .await;
+                    });
+
+                    if let Some(entry) = self.instances.write().await.get_mut(&inst_id) {
+                        entry.task = Some(handle);
+                    }
                 }
-            };
-
-            // Disk space check before `fetch`: require disk_bytes + 5 GiB if uncached.
-            if let Err(detail) = check_disk_space(
-                &self.paths,
-                &validated.repos,
-                inst.disk_bytes,
-                self.disk_reader.as_ref(),
-            ) {
-                eprintln!(
-                    "kindling: disk check failed for {}: {}",
-                    inst.instance_id, detail
-                );
-                append_instance_refusal_log(
-                    &self.paths,
-                    &inst.instance_id,
-                    InstanceReason::DiskFull,
-                    &detail,
-                );
-                self.record_halted(
-                    &inst.instance_id,
-                    inst.start_seq,
-                    InstanceState::Failed,
-                    InstanceReason::DiskFull,
-                    need_bytes,
-                )
-                .await;
-                self.insert_terminal(
-                    inst,
-                    model_name,
-                    InstanceState::Failed,
-                    InstanceReason::DiskFull,
-                    need_bytes,
-                )
-                .await;
-                continue;
-            }
-
-            let started_order = self.next_start_order.fetch_add(1, Ordering::Relaxed) + 1;
-            let (stop_tx, stop_rx) = watch::channel(None);
-            let initial_launch_at = inst.cluster.as_ref().and_then(|c| c.launch_at);
-            let (launch_tx, launch_rx) = watch::channel(initial_launch_at);
-            let sup = Arc::clone(self);
-            let inst_clone = inst.clone();
-            let model_clone = model_name.clone();
-            let initial_progress = FetchProgress {
-                done: self.repo_bytes(&validated.repos),
-                total: inst.disk_bytes,
-                ..Default::default()
-            };
-
-            // Insert `Fetching` entry BEFORE spawning so `supervise_instance` always finds
-            // its entry and subsequent instances in this batch count its budget.
-            {
-                let mut map = self.instances.write().await;
-                map.insert(
-                    inst.instance_id.clone(),
-                    ManagedInstance {
-                        desired: inst.clone(),
-                        model_name,
-                        state: InstanceState::Fetching,
-                        reason: None,
-                        progress: Some(initial_progress),
-                        load_started: None,
-                        resident_bytes: 0,
-                        load_seconds: None,
-                        need_bytes,
-                        port: None,
-                        api_key: None,
-                        model_card: None,
-                        started_order,
-                        stop_tx: Some(stop_tx),
-                        launch_tx: Some(launch_tx),
-                        task: None,
-                    },
-                );
-            }
-
-            let inst_id = inst.instance_id.clone();
-            let handle = tokio::spawn(async move {
-                sup.supervise_instance(
-                    inst_clone,
-                    validated,
-                    model_clone,
-                    need_bytes,
-                    stop_rx,
-                    launch_rx,
-                )
-                .await;
-            });
-
-            if let Some(entry) = self.instances.write().await.get_mut(&inst_id) {
-                entry.task = Some(handle);
+                self.downloads.set_in_use(desired_in_use);
             }
         }
-        self.downloads.set_in_use(desired_in_use);
     }
 
     /// Stops the most recently started active (`fetching|loading|running`) instance due to
@@ -1170,6 +1329,12 @@ impl Supervisor {
     }
 
     pub async fn stop_all(&self) {
+        // Clear `last_desired` before stopping any active tune job so releasing its
+        // quiesce guard during shutdown never restarts serving instances.
+        *self.last_desired.write().await = None;
+        if let Some(tune) = self.tune.read().await.clone() {
+            tune.stop().await;
+        }
         let handles = {
             let mut map = self.instances.write().await;
             let mut handles = Vec::new();
