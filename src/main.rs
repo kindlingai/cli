@@ -19,9 +19,10 @@ use kindling::components::{
     resolve_component_channel_or_fallback, verify_components,
 };
 use kindling::control::{
-    AddInstanceRequest, ControlContext, ControlStatusResponse, PORTAL_MANAGED_MESSAGE,
-    client_add_instance, client_delete_instance, client_get_status, client_reload, client_shutdown,
-    client_stop_all, is_socket_reachable, run_control_server,
+    AddInstanceRequest, ControlContext, ControlHfTokenError, ControlStatusResponse,
+    PORTAL_MANAGED_MESSAGE, client_add_instance, client_clear_hf_token, client_delete_instance,
+    client_get_hf_token_status, client_get_status, client_reload, client_set_hf_token,
+    client_shutdown, client_stop_all, is_socket_reachable, run_control_server,
 };
 use kindling::doctor::{collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
@@ -61,9 +62,9 @@ use kindling::mentat::{
 };
 use kindling::metrics::{MetricsStore, run_metrics_flusher};
 use kindling::models_cli::{
-    clear_hf_token, clear_weights_dir, hf_token_status, list_cached_models, pull_model,
-    remove_cached_model, set_hf_token, set_hf_token_from_stdin, set_weights_dir,
-    weights_dir_status,
+    check_hf_token_writable, clear_hf_token, clear_weights_dir, hf_token_status,
+    list_cached_models, pull_model, read_hf_token_from_stdin, remove_cached_model, set_hf_token,
+    set_weights_dir, weights_dir_status,
 };
 use kindling::net::interfaces;
 use kindling::osproc;
@@ -971,9 +972,9 @@ enum WeightsDirCommands {
 
 #[derive(Subcommand)]
 enum HfTokenCommands {
-    /// Store a Hugging Face token (from `--token` or stdin) with mode 0600.
+    /// Store a Hugging Face token (prompted interactively with masked input, piped from stdin, or via `--token`) with mode 0600.
     Set {
-        /// Token value (if omitted, reads one line from stdin).
+        /// Token value (if omitted, prompts with masked input on a TTY or reads one line from piped stdin).
         #[arg(long)]
         token: Option<String>,
         /// Override the state directory path.
@@ -2961,13 +2962,62 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
         ModelCommands::HfToken { action } => match action {
             HfTokenCommands::Set { token, state_dir } => {
                 let paths = Paths::resolve_cli_state_dir(state_dir)?;
-                let path = match token {
-                    Some(t) => set_hf_token(&paths, &t)?,
-                    None => set_hf_token_from_stdin(&paths)?,
+                let sock = paths.control_sock_file();
+                let (use_daemon, replacing, socket_perm_denied) =
+                    match client_get_hf_token_status(&sock).await {
+                        Ok(st) => (true, st.configured, false),
+                        Err(ControlHfTokenError::Forbidden(msg)) => bail!("{msg}"),
+                        Err(ControlHfTokenError::Unreachable {
+                            permission_denied, ..
+                        }) => (false, hf_token_status(&paths).configured, permission_denied),
+                        Err(ControlHfTokenError::Unsupported | ControlHfTokenError::Failed(_)) => {
+                            (false, hf_token_status(&paths).configured, false)
+                        }
+                    };
+                if !use_daemon && token.is_none() && io::stdin().is_terminal() {
+                    check_hf_token_writable(&paths, socket_perm_denied)?;
+                }
+                let raw_token = match token {
+                    Some(t) => t,
+                    None => read_hf_token_from_stdin(replacing)?,
+                };
+                let status = if use_daemon {
+                    match client_set_hf_token(&sock, &raw_token).await {
+                        Ok(st) => st,
+                        Err(ControlHfTokenError::Forbidden(msg)) => bail!("{msg}"),
+                        Err(ControlHfTokenError::Failed(err)) => return Err(err),
+                        Err(
+                            ControlHfTokenError::Unsupported
+                            | ControlHfTokenError::Unreachable { .. },
+                        ) => {
+                            let path = set_hf_token(&paths, &raw_token)?;
+                            if is_socket_reachable(&sock).await {
+                                let _ = client_reload(&sock).await;
+                            }
+                            let mut st = hf_token_status(&paths);
+                            st.path = path;
+                            st
+                        }
+                    }
+                } else {
+                    let path = match set_hf_token(&paths, &raw_token) {
+                        Ok(p) => p,
+                        Err(err) if socket_perm_denied && !raw_token.trim().is_empty() => {
+                            check_hf_token_writable(&paths, true)?;
+                            return Err(err);
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    if is_socket_reachable(&sock).await {
+                        let _ = client_reload(&sock).await;
+                    }
+                    let mut st = hf_token_status(&paths);
+                    st.path = path;
+                    st
                 };
                 println!(
                     "Stored Hugging Face token at {} (mode 0600).",
-                    path.display()
+                    status.path.display()
                 );
                 Ok(())
             }
@@ -2976,7 +3026,12 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
                 state_dir,
             } => {
                 let paths = Paths::resolve_cli_state_dir(state_dir)?;
-                let st = hf_token_status(&paths);
+                let sock = paths.control_sock_file();
+                let st = match client_get_hf_token_status(&sock).await {
+                    Ok(st) => st,
+                    Err(ControlHfTokenError::Forbidden(msg)) => bail!("{msg}"),
+                    Err(_) => hf_token_status(&paths),
+                };
                 if json_out {
                     println!("{}", serde_json::to_string_pretty(&st)?);
                 } else if st.configured {
@@ -2993,7 +3048,22 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
             }
             HfTokenCommands::Clear { state_dir } => {
                 let paths = Paths::resolve_cli_state_dir(state_dir)?;
-                if clear_hf_token(&paths)? {
+                let sock = paths.control_sock_file();
+                let removed = match client_clear_hf_token(&sock).await {
+                    Ok(resp) => resp.removed,
+                    Err(ControlHfTokenError::Forbidden(msg)) => bail!("{msg}"),
+                    Err(ControlHfTokenError::Failed(err)) => return Err(err),
+                    Err(
+                        ControlHfTokenError::Unsupported | ControlHfTokenError::Unreachable { .. },
+                    ) => {
+                        let r = clear_hf_token(&paths)?;
+                        if is_socket_reachable(&sock).await {
+                            let _ = client_reload(&sock).await;
+                        }
+                        r
+                    }
+                };
+                if removed {
                     println!("Removed Hugging Face token.");
                 } else {
                     println!("No Hugging Face token was stored.");
