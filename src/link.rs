@@ -144,7 +144,9 @@ pub async fn link_machine_with_user_token(
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         if status.as_u16() == 401 {
-            bail!("Portal rejected CLI credentials (HTTP 401). Run `kindling login` and retry.");
+            bail!(
+                "Portal rejected CLI credentials (HTTP 401). Run `kindling auth login` and retry."
+            );
         }
         let detail = serde_json::from_str::<serde_json::Value>(&body)
             .ok()

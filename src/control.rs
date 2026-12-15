@@ -34,7 +34,7 @@ use tokio::sync::{Mutex, Notify, watch};
 
 const MAX_CONTROL_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-pub const PORTAL_MANAGED_MESSAGE: &str = "This machine is linked to Kindling Portal. Run `kindling login` to manage Portal instances from the CLI, manage them in the Portal web UI, or run `kindling serve <model>` in the foreground without `-d` for an unmanaged local session.";
+pub const PORTAL_MANAGED_MESSAGE: &str = "This machine is linked to Kindling Portal. Run `kindling auth login` to manage Portal instances from the CLI, manage them in the Portal web UI, or run `kindling serve <model>` in the foreground without `-d` for an unmanaged local session.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlInstanceView {

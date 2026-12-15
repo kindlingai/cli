@@ -201,7 +201,7 @@ pub async fn resolve_campfire_key(
     }
 
     bail!(
-        "Campfire authentication required. Sign in with `kindling login`, pass `--key-file <path>`, or set `CAMPFIRE_KEY` / `EXLR8ENC_KEY`."
+        "Campfire authentication required. Sign in with `kindling auth login`, pass `--key-file <path>`, or set `CAMPFIRE_KEY` / `EXLR8ENC_KEY`."
     )
 }
 
@@ -222,7 +222,9 @@ pub async fn exchange_cli_token_for_campfire_key(
 
     let status = resp.status();
     if status.as_u16() == 401 {
-        bail!("Kindling CLI token was rejected (HTTP 401). Run `kindling login` to sign in again.");
+        bail!(
+            "Kindling CLI token was rejected (HTTP 401). Run `kindling auth login` to sign in again."
+        );
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
@@ -738,7 +740,7 @@ pub async fn configure_local_donate_on(
         }
         Err(_) => {
             warning = Some(
-                "Saved local donation config, but no Campfire key is configured yet. Run `kindling login` or pass `--key-file <path>` so the daemon can authenticate with Campfire."
+                "Saved local donation config, but no Campfire key is configured yet. Run `kindling auth login` or pass `--key-file <path>` so the daemon can authenticate with Campfire."
                     .to_string(),
             );
         }
@@ -978,7 +980,7 @@ pub fn format_campfire_status(report: &CampfireStatusReport) -> String {
         ));
     } else {
         lines.push(
-            "Contributor: not authenticated (run `kindling login` or set `CAMPFIRE_KEY`)"
+            "Contributor: not authenticated (run `kindling auth login` or set `CAMPFIRE_KEY`)"
                 .to_string(),
         );
     }

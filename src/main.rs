@@ -270,17 +270,10 @@ enum Commands {
         #[command(subcommand)]
         action: DaemonCommands,
     },
-    /// Sign in to your Kindling account (stores CLI credentials separately from machine link).
-    Login {
-        /// Use the RFC 8628 device code flow instead of opening a local browser callback.
-        #[arg(long, alias = "no-browser")]
-        device: bool,
-        /// Authenticate non-interactively with a `kdu_*` CLI token (or set KINDLING_CLI_TOKEN).
-        #[arg(long)]
-        token: Option<String>,
-        /// Override the Portal base URL.
-        #[arg(long)]
-        portal: Option<String>,
+    /// Manage your Kindling account credentials.
+    Auth {
+        #[command(subcommand)]
+        action: AuthCommands,
     },
     /// Show the running daemon's local status.
     Status {
@@ -301,33 +294,6 @@ enum Commands {
         /// Stream newly appended log lines.
         #[arg(short = 'f', long = "follow")]
         follow: bool,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-    },
-    /// Revoke user CLI credentials and remove credentials.json.
-    Logout {
-        /// Also unlink this machine from Kindling Portal (equivalent to `kindling unlink`).
-        #[arg(long)]
-        machine: bool,
-        /// Revoke CLI credentials and unlink this machine.
-        #[arg(long)]
-        all: bool,
-        /// Override the Portal base URL.
-        #[arg(long)]
-        portal: Option<String>,
-        /// Override the state directory path (used with --machine or --all).
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-    },
-    /// Show the signed-in Kindling user, Campfire handle, and machine link status.
-    Whoami {
-        /// Output machine-readable JSON.
-        #[arg(long)]
-        json: bool,
-        /// Override the Portal base URL.
-        #[arg(long)]
-        portal: Option<String>,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -420,6 +386,49 @@ enum Commands {
         action: Option<CampfireCommands>,
         #[command(flatten)]
         encode: Box<EncodeArgs>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuthCommands {
+    /// Sign in to your Kindling account (stores CLI credentials separately from machine link).
+    Login {
+        /// Use the RFC 8628 device code flow instead of opening a local browser callback.
+        #[arg(long, alias = "no-browser")]
+        device: bool,
+        /// Authenticate non-interactively with a `kdu_*` CLI token (or set KINDLING_CLI_TOKEN).
+        #[arg(long)]
+        token: Option<String>,
+        /// Override the Portal base URL.
+        #[arg(long)]
+        portal: Option<String>,
+    },
+    /// Revoke user CLI credentials and remove credentials.json.
+    Logout {
+        /// Also unlink this machine from Kindling Portal (equivalent to `kindling unlink`).
+        #[arg(long)]
+        machine: bool,
+        /// Revoke CLI credentials and unlink this machine.
+        #[arg(long)]
+        all: bool,
+        /// Override the Portal base URL.
+        #[arg(long)]
+        portal: Option<String>,
+        /// Override the state directory path (used with --machine or --all).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show the signed-in Kindling user, Campfire handle, and machine link status.
+    Whoami {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the Portal base URL.
+        #[arg(long)]
+        portal: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
 }
 
@@ -1238,11 +1247,24 @@ async fn main() -> Result<()> {
         Commands::Mesh { action } => cmd_mesh(action).await,
         Commands::Loader { action } => cmd_loader(action).await,
         Commands::Daemon { action } => cmd_daemon(action).await,
-        Commands::Login {
-            device,
-            token,
-            portal,
-        } => cmd_login(device, token, portal).await,
+        Commands::Auth { action } => match action {
+            AuthCommands::Login {
+                device,
+                token,
+                portal,
+            } => cmd_login(device, token, portal).await,
+            AuthCommands::Logout {
+                machine,
+                all,
+                portal,
+                state_dir,
+            } => cmd_logout(machine, all, portal, state_dir).await,
+            AuthCommands::Whoami {
+                json,
+                portal,
+                state_dir,
+            } => cmd_whoami(json, portal, state_dir).await,
+        },
         Commands::Status { json, state_dir } => cmd_status(json, state_dir).await,
         Commands::Logs {
             target,
@@ -1250,17 +1272,6 @@ async fn main() -> Result<()> {
             follow,
             state_dir,
         } => cmd_logs(target, lines, follow, state_dir).await,
-        Commands::Logout {
-            machine,
-            all,
-            portal,
-            state_dir,
-        } => cmd_logout(machine, all, portal, state_dir).await,
-        Commands::Whoami {
-            json,
-            portal,
-            state_dir,
-        } => cmd_whoami(json, portal, state_dir).await,
         Commands::Link {
             adopt,
             replace,
@@ -3265,7 +3276,7 @@ async fn cmd_whoami(
             println!("Portal check: {err}");
         }
     } else {
-        println!("User: not logged in (run `kindling login`)");
+        println!("User: not logged in (run `kindling auth login`)");
     }
 
     if report.machine_linked {
@@ -4969,8 +4980,13 @@ mod tests {
             }
         ));
 
+        for command in ["login", "logout", "whoami", "auth"] {
+            assert!(Cli::try_parse_from(["kindling", command]).is_err());
+        }
+
         let cli = Cli::try_parse_from([
             "kindling",
+            "auth",
             "login",
             "--device",
             "--portal",
@@ -4979,18 +4995,30 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Login {
-                device: true,
-                token: None,
-                ..
+            Commands::Auth {
+                action: AuthCommands::Login {
+                    device: true,
+                    token: None,
+                    ..
+                }
             }
         ));
 
-        let cli = Cli::try_parse_from(["kindling", "whoami", "--json"]).unwrap();
-        assert!(matches!(cli.command, Commands::Whoami { json: true, .. }));
+        let cli = Cli::try_parse_from(["kindling", "auth", "whoami", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Auth {
+                action: AuthCommands::Whoami { json: true, .. }
+            }
+        ));
 
-        let cli = Cli::try_parse_from(["kindling", "logout", "--all"]).unwrap();
-        assert!(matches!(cli.command, Commands::Logout { all: true, .. }));
+        let cli = Cli::try_parse_from(["kindling", "auth", "logout", "--all"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Auth {
+                action: AuthCommands::Logout { all: true, .. }
+            }
+        ));
 
         let cli = Cli::try_parse_from([
             "kindling",

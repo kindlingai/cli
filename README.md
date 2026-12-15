@@ -13,10 +13,11 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 | `kindling campfire encode --job JOB` | Encode available slots for one job, then exit. Add `--watch` to stay online. |
 | `kindling campfire status` | Show contributor and runner status. |
 | `kindling campfire donate on` | Enable idle donation on a standalone daemon. Use `off` to stop. |
-| `kindling login` | Sign in with your Kindling account. |
+| `kindling auth login` | Sign in to your Kindling account. Use `--device` for a device code. |
+| `kindling auth whoami` | Show the signed-in user, Campfire handle, and machine link status. Use `--json` for scripts. |
+| `kindling auth logout` | Sign out and remove CLI credentials. Add `--machine` or `--all` to also unlink this machine. |
 | `kindling status` | Show the running daemon status and active model instances. |
 | `kindling logs [target] [-n N] [-f]` | Show or follow daemon and model instance logs. |
-| `kindling logout` | Remove local machine credentials and desired state. |
 | `kindling hf-token` | Store a Hugging Face token from stdin at mode `0600`. |
 | `kindling check-recipe <file>` | Validate a recipe TOML file against the daemon allowlist. |
 | `kindling uninstall [--purge]` | Stop and remove the OS service, binary symlink, and optional state directory. |
@@ -67,7 +68,7 @@ The registries cannot switch atomically. If promotion stops, pause new releases 
 On Linux with a supported GPU or an Apple Silicon Mac, run:
 
 ```sh
-kindling login
+kindling auth login
 kindling campfire
 ```
 

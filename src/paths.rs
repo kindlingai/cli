@@ -36,7 +36,7 @@ impl Paths {
     }
 
     /// Resolves state dir for CLI commands that inspect a running or installed daemon
-    /// (`status`, `login`, `logs`): respects explicit `--state-dir`, otherwise checks the
+    /// (`status`, `auth whoami`, `logs`): respects explicit `--state-dir`, otherwise checks the
     /// user state dir (`port`, `daemon.log`, or non-empty `instances/`) first and falls
     /// back to the system state dir when `<system>/port` or `<system>/daemon.log` exists.
     pub fn resolve_cli_state_dir(explicit: Option<PathBuf>) -> Result<Self> {
