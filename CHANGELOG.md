@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.11](https://github.com/kindlingai/cli/compare/v0.4.10...v0.4.11) (2026-12-15)
+
+
+### Bug Fixes
+
+* **serve:** run foreground models from a writable state dir ([#101](https://github.com/kindlingai/cli/issues/101)) ([31ee197](https://github.com/kindlingai/cli/commit/31ee1977ea9f542adb3f93dccf70c5a8b42c7d15))
+
 ## [0.4.10](https://github.com/kindlingai/cli/compare/v0.4.9...v0.4.10) (2026-12-15)
 
 
