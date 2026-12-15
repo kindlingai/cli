@@ -30,6 +30,7 @@ pub mod recipe;
 pub mod recipes_cli;
 pub mod supervisor;
 pub mod sync;
+pub mod tune;
 pub mod uninstall;
 pub mod update;
 pub mod ws;

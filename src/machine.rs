@@ -294,6 +294,10 @@ pub fn apply_tesserax_env(
         "FAKE_JOIN_MS",
         "FAKE_REALTIME",
         "FAKE_DUMP_ENV",
+        "FAKE_TUNE_MODE",
+        "FAKE_TUNE_DELAY_MS",
+        "FAKE_TUNE_VERDICT",
+        "FAKE_TUNE_LOG",
     ] {
         if let Ok(val) = std::env::var(var) {
             cmd.env(var, val);

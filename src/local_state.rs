@@ -309,6 +309,7 @@ impl LocalConfig {
             donate,
             model_loader: None,
             mentat: None,
+            tune: None,
         }
     }
 
