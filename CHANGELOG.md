@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0](https://github.com/kindlingai/cli/compare/v0.5.0...v0.6.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** remove top-level check-recipe and hf-token aliases ([#105](https://github.com/kindlingai/cli/issues/105))
+
+### Features
+
+* **cli:** remove top-level check-recipe and hf-token aliases ([#105](https://github.com/kindlingai/cli/issues/105)) ([b5687f0](https://github.com/kindlingai/cli/commit/b5687f01e348bafb9874e767ab7a6ed17ac3e8a0))
+
 ## [0.5.0](https://github.com/kindlingai/cli/compare/v0.4.11...v0.5.0) (2026-12-15)
 
 
