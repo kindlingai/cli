@@ -678,18 +678,34 @@ async fn handle_non_status_request(
         return handle_realtime_request(ctx, key_id, req).await;
     }
 
-    // 6. Workload-mapped inference endpoints (local + LAN router).
-    let Some((workload, route_pattern)) = match_workload_route(&method, &path) else {
-        return json_response(StatusCode::NOT_FOUND, &json!({"error": "not found"}));
-    };
-
-    let local_candidates: Vec<Upstream> = ctx
-        .route
-        .endpoints()
-        .await
-        .into_iter()
-        .filter(|ep| serves_route(ep, workload, route_pattern))
-        .collect();
+    // 6. Workload-mapped inference endpoints (local + LAN router), plus dynamic routes
+    // advertised by running engines on their `/v1/models` card (`"routes": ["/v1/..."]`).
+    let all_endpoints = ctx.route.endpoints().await;
+    let (workload, route_pattern, local_candidates): (String, String, Vec<Upstream>) =
+        if let Some((w, pat)) = match_workload_route(&method, &path) {
+            let candidates = all_endpoints
+                .into_iter()
+                .filter(|ep| serves_route(ep, w, pat) || advertised_route(ep, &path).is_some())
+                .collect();
+            (w.to_string(), pat.to_string(), candidates)
+        } else {
+            let mut matched_route: Option<String> = None;
+            let mut matched_workload: Option<String> = None;
+            let mut candidates = Vec::new();
+            for ep in all_endpoints {
+                if let Some(pat) = advertised_route(&ep, &path) {
+                    if matched_route.is_none() {
+                        matched_route = Some(pat);
+                        matched_workload = Some(ep.workload.clone());
+                    }
+                    candidates.push(ep);
+                }
+            }
+            let (Some(w), Some(pat)) = (matched_workload, matched_route) else {
+                return json_response(StatusCode::NOT_FOUND, &json!({"error": "not found"}));
+            };
+            (w, pat, candidates)
+        };
 
     let (router_key, remote_routes): (Option<String>, Vec<RouterRoute>) = if is_forwarded {
         (None, Vec::new())
@@ -802,6 +818,45 @@ fn serves_route(ep: &Upstream, workload: &str, route_pattern: &str) -> bool {
 
 fn serves_diarize(ep: &Upstream) -> bool {
     ep.workload == "transcribe" && card_flag(ep, "realtime") && card_flag(ep, "diarize")
+}
+
+/// Checks if an endpoint advertises `path` in its `/v1/models` card's `"routes"` array.
+/// Matches exact path or a sub-path separated by `'/'`, while never allowing reserved proxy
+/// control paths to be overridden.
+fn advertised_route(ep: &Upstream, path: &str) -> Option<String> {
+    let routes = ep.model_card.as_ref()?.get("routes")?.as_array()?;
+    for entry in routes {
+        let Some(raw) = entry.as_str() else {
+            continue;
+        };
+        let route = raw.trim_end_matches('/');
+        if !is_safe_advertised_route(route) {
+            continue;
+        }
+        if path == route
+            || path
+                .strip_prefix(route)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return Some(route.to_string());
+        }
+    }
+    None
+}
+
+fn is_safe_advertised_route(route: &str) -> bool {
+    if !route.starts_with('/')
+        || route.len() < 2
+        || route.len() > 128
+        || route.contains("..")
+        || route.bytes().any(|b| !b.is_ascii_graphic())
+    {
+        return false;
+    }
+    !matches!(
+        route,
+        "/health" | "/metrics" | "/v1/models" | "/v1/realtime"
+    ) && !route.starts_with("/v1/models/")
 }
 
 /// The replica for an explicit `model`, or, without one, for the only model name present.
@@ -1037,7 +1092,7 @@ async fn handle_realtime_request(
             metrics: Arc::clone(&ctx.metrics),
             meter: chosen.meter,
             instance_id: chosen.instance_id,
-            route: "/v1/realtime",
+            route: "/v1/realtime".to_string(),
             key_id,
             status: status.as_u16(),
             started_at: start_instant,
@@ -1298,7 +1353,7 @@ fn model_not_found_response(
 async fn forward_to_upstream(
     ctx: ProxyContext,
     target: Target,
-    route_pattern: &'static str,
+    route_pattern: String,
     key_id: Option<String>,
     parts: http::request::Parts,
     body: ProxyBody,
@@ -1394,7 +1449,7 @@ async fn forward_to_upstream(
                 ctx.metrics
                     .end_request(
                         &instance_id,
-                        route_pattern,
+                        &route_pattern,
                         502,
                         elapsed,
                         None,
@@ -1414,7 +1469,7 @@ async fn forward_to_upstream(
     let status_u16 = status.as_u16();
     let (resp_parts, resp_body) = upstream_resp.into_parts();
     let is_streaming = is_sse_content_type(&resp_parts.headers);
-    let is_gen_2xx = is_generation_route(route_pattern) && (200..=299).contains(&status_u16);
+    let is_gen_2xx = is_generation_route(&route_pattern) && (200..=299).contains(&status_u16);
 
     if meter && is_gen_2xx && !is_streaming {
         let headers_epoch_ms =
@@ -1532,7 +1587,7 @@ struct MetricsTrackingBody {
     metrics: Arc<MetricsStore>,
     meter: bool,
     instance_id: String,
-    route: &'static str,
+    route: String,
     key_id: Option<String>,
     status: u16,
     started_at: Instant,
@@ -1554,7 +1609,7 @@ impl MetricsTrackingBody {
                     .trim_end_matches('\r');
                 let found = line
                     .strip_prefix("data:")
-                    .is_some_and(|payload| sse_data_has_token(self.route, payload));
+                    .is_some_and(|payload| sse_data_has_token(&self.route, payload));
                 self.sse_pending.clear();
                 if found {
                     return true;
@@ -1594,7 +1649,7 @@ impl MetricsTrackingBody {
         };
         self.metrics.end_request_sync(
             &self.instance_id,
-            self.route,
+            &self.route,
             self.status,
             total_ms,
             ttfb_ms,
@@ -1882,7 +1937,15 @@ mod tests {
             in_flight: None,
             meter: true,
         };
-        let resp = forward_to_upstream(ctx.clone(), target, route_pattern, None, parts, body).await;
+        let resp = forward_to_upstream(
+            ctx.clone(),
+            target,
+            route_pattern.to_string(),
+            None,
+            parts,
+            body,
+        )
+        .await;
         let (status, _) = drain_response(resp).await;
         status
     }
@@ -2792,6 +2855,120 @@ mod tests {
             );
             assert_eq!(p.buckets[0].routes[0].ttfb_hist.iter().sum::<u64>(), 1);
         }
+
+        server.abort();
+    }
+
+    #[test]
+    fn advertised_route_matches_exact_and_subpath_and_blocks_reserved() {
+        let ep = Upstream {
+            instance_id: "inst-rerank".into(),
+            model_name: "bge-reranker".into(),
+            workload: "rerank".into(),
+            authority: "127.0.0.1:9999".parse().unwrap(),
+            bearer: "tok".into(),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            model_card: Some(json!({
+                "routes": ["/v1/rerank", "/health", "/v1/models", "/v1/realtime", "/bad/../path"]
+            })),
+            meter: true,
+        };
+        assert_eq!(
+            advertised_route(&ep, "/v1/rerank").as_deref(),
+            Some("/v1/rerank")
+        );
+        assert_eq!(
+            advertised_route(&ep, "/v1/rerank/batch").as_deref(),
+            Some("/v1/rerank")
+        );
+        assert_eq!(advertised_route(&ep, "/v1/reranker"), None);
+        assert_eq!(advertised_route(&ep, "/health"), None);
+        assert_eq!(advertised_route(&ep, "/v1/models"), None);
+        assert_eq!(advertised_route(&ep, "/v1/realtime"), None);
+        assert_eq!(advertised_route(&ep, "/bad/../path"), None);
+    }
+
+    #[tokio::test]
+    async fn proxy_routes_dynamic_workload_via_advertised_model_card_routes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            let body = r#"{"scores":[0.95]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        struct DynamicRouteTable(SocketAddr);
+        impl RouteTable for DynamicRouteTable {
+            fn settings(&self) -> BoxFuture<'_, DesiredSettings> {
+                Box::pin(async { DesiredSettings::default() })
+            }
+            fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings> {
+                watch::channel(DesiredSettings::default()).1
+            }
+            fn decoded_api_keys(&self) -> BoxFuture<'_, Vec<DecodedApiKey>> {
+                Box::pin(async { vec![] })
+            }
+            fn endpoints(&self) -> BoxFuture<'_, Vec<Upstream>> {
+                let authority = self.0;
+                Box::pin(async move {
+                    vec![Upstream {
+                        instance_id: "inst-rerank".into(),
+                        model_name: "bge-reranker".into(),
+                        workload: "rerank".into(),
+                        authority: authority.to_string(),
+                        bearer: "secret".into(),
+                        in_flight: Arc::new(AtomicUsize::new(0)),
+                        model_card: Some(json!({"routes": ["/v1/rerank"]})),
+                        meter: true,
+                    }]
+                })
+            }
+            fn router(&self) -> BoxFuture<'_, Option<RouterSpec>> {
+                Box::pin(async { None })
+            }
+            fn health_instances(&self) -> BoxFuture<'_, Vec<HealthInstance>> {
+                Box::pin(async { vec![] })
+            }
+            fn set_proxy_error(&self, _: Option<String>) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let metrics = MetricsStore::new();
+        let mut ctx = test_proxy_context(Arc::clone(&metrics));
+        ctx.route = Arc::new(DynamicRouteTable(addr));
+
+        // Unknown unadvertised path still returns 404.
+        let req_404 = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/does-not-exist")
+            .body(full_body(Bytes::from_static(b"{}")))
+            .unwrap();
+        let resp_404 =
+            handle_request(ctx.clone(), "127.0.0.1:12345".parse().unwrap(), req_404).await;
+        assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
+
+        // Advertised `/v1/rerank` routes to the upstream without any static match_workload_route entry.
+        let req_ok = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/rerank")
+            .header(CONTENT_TYPE, "application/json")
+            .body(full_body(Bytes::from_static(
+                br#"{"model":"bge-reranker"}"#,
+            )))
+            .unwrap();
+        let resp_ok = handle_request(ctx, "127.0.0.1:12345".parse().unwrap(), req_ok).await;
+        let (status, _) = drain_response(resp_ok).await;
+        assert_eq!(status, StatusCode::OK);
+        let prepared = metrics.prepare_sync_buckets(now_epoch_ms()).await;
+        assert_eq!(prepared.buckets[0].routes[0].route, "/v1/rerank");
 
         server.abort();
     }

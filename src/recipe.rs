@@ -7,6 +7,16 @@ pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
 /// Proxy workload of a `[serve].task = "live"` recipe.
 pub const LIVE_WORKLOAD: &str = "live";
 
+/// Checks whether a workload / `[serve].task` identifier matches `^[a-z][a-z0-9_-]{0,31}$`.
+pub fn is_valid_workload(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    (1..=32).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
 const ALLOWED_TOP_LEVEL: &[&str] = &[
     "name",
     "about",

@@ -4,7 +4,8 @@ use crate::proto::{
     default_headroom_bytes,
 };
 use crate::recipe::{
-    LIVE_WORKLOAD, effective_task, is_valid_instance_id, is_valid_model_name, parse_pinned_hf_parts,
+    LIVE_WORKLOAD, effective_task, is_valid_instance_id, is_valid_model_name, is_valid_workload,
+    parse_pinned_hf_parts,
 };
 use anyhow::{Context, Result, bail};
 use rand::RngCore;
@@ -477,11 +478,8 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
     let profile = profile.or(table.get("default_profile").and_then(|v| v.as_str()));
     match effective_task(&table, profile).as_deref() {
         None | Some("generate" | "chat") => Ok("llm".to_string()),
-        Some(
-            t @ ("embed" | "image" | "transcribe" | "diarize" | "speech" | "detect" | "live"
-            | "decide"),
-        ) => Ok(t.to_string()),
-        Some(other) => bail!("unsupported `[serve].task` `{other}`"),
+        Some(t) if is_valid_workload(t) => Ok(t.to_string()),
+        Some(other) => bail!("invalid `[serve].task` `{other}`"),
     }
 }
 
@@ -664,10 +662,20 @@ mod tests {
             recipe_workload("[serve]\ntask = \"decide\"\n", None).unwrap(),
             "decide"
         );
+        // Any valid lowercase task identifier passes through without a hardcoded allowlist.
+        assert_eq!(
+            recipe_workload("[serve]\ntask = \"rerank\"\n", None).unwrap(),
+            "rerank"
+        );
+        assert_eq!(
+            recipe_workload("[serve]\ntask = \"ocr_v2\"\n", None).unwrap(),
+            "ocr_v2"
+        );
         let err = recipe_workload(toml, Some("nope")).unwrap_err().to_string();
         assert!(err.contains("big") && err.contains("small"), "{err}");
         assert!(recipe_workload("name = \"m\"\n", Some("x")).is_err());
-        assert!(recipe_workload("[serve]\ntask = \"tune\"\n", None).is_err());
+        assert!(recipe_workload("[serve]\ntask = \"Bad Task\"\n", None).is_err());
+        assert!(recipe_workload("[serve]\ntask = \"\"\n", None).is_err());
     }
 
     #[test]
