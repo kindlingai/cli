@@ -652,6 +652,23 @@ impl TuneManager {
 
         let duration_s = started_at.elapsed().as_secs();
         let is_cancelled = cancelled || *cancel_rx.borrow() || collector.saw_cancelled;
+        if is_cancelled && !collector.saw_cancelled {
+            seq += 1;
+            let frame = json!({
+                "type": "event",
+                "seq": seq,
+                "ts_ms": now_epoch_ms(),
+                "kind": "cancelled",
+                "data": {
+                    "evaluated": collector.evaluated_trials,
+                    "skipped": collector.skipped_trials,
+                    "verdict": "cancelled",
+                    "final_verdict": "cancelled",
+                },
+            })
+            .to_string();
+            let _ = ws_tx.send(WsOutCmd::Frame(frame));
+        }
         let payload = if is_cancelled {
             cancelled_payload(started_at, &collector)
         } else if exit_status.is_some_and(|s| s.success()) {

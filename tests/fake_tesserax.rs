@@ -869,6 +869,7 @@ async fn cmd_tune(recipe_dir: Option<&std::path::Path>, args: &[String]) {
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
 
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut sleep_or_cancel = async |ms: u64| -> bool {
         if ms == 0 {
             return false;

@@ -507,6 +507,10 @@ impl DaemonProc {
                 nix::sys::signal::Signal::SIGTERM,
             );
         }
+        #[cfg(not(unix))]
+        {
+            let _ = self.child.kill();
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
