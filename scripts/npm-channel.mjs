@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // Moves the six kindling npm packages through the canary and stable channels.
 //
-// Every mode stages the packages from DIST with SOURCE's own staging script, packs them, and
-// compares the packed bytes with what npm serves. A write only ever publishes or tags those
-// exact bytes. Run via scripts/npm-channel.sh.
+// Preflight packs once from the tagged source. Each canary job publishes one of those
+// exact tarballs. Verification and promotion independently reproduce the candidate bytes.
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -29,7 +28,9 @@ const WRAPPERS = [
 ];
 const ALL = [...PLATFORMS.map((p) => p.pkg), ...WRAPPERS.map((w) => w.pkg)];
 
-const [mode, VERSION, DIST, SOURCE] = process.argv.slice(2);
+const [mode, VERSION, DIST, sourceOrPackage, packDir] = process.argv.slice(2);
+const SOURCE = mode === "canary" ? undefined : sourceOrPackage;
+const packageName = mode === "canary" ? sourceOrPackage : undefined;
 const PREVIOUS = process.env.PREVIOUS || "";
 const dryRun = mode === "dry-run";
 
@@ -72,12 +73,14 @@ function waitFor(what, probe) {
 function checkArgs() {
   if (!MODES.includes(mode)) fail(`MODE must be one of ${MODES.join(", ")} (got: ${mode})`);
   parse(VERSION ?? "");
-  for (const [label, dir] of [["DIST", DIST], ["SOURCE", SOURCE]]) {
+  if (mode === "canary" && !ALL.includes(packageName)) fail(`unknown canary package: ${packageName}`);
+  const dirs = mode === "canary" ? [["PACK_DIR", DIST]] : [["DIST", DIST], ["SOURCE", SOURCE]];
+  for (const [label, dir] of dirs) {
     if (!dir || !path.isAbsolute(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
       fail(`${label} must be an absolute existing directory (got: ${dir})`);
     }
   }
-  if (!fs.existsSync(path.join(SOURCE, "scripts", "npm-stage.mjs"))) {
+  if (mode !== "canary" && !fs.existsSync(path.join(SOURCE, "scripts", "npm-stage.mjs"))) {
     fail(`SOURCE has no scripts/npm-stage.mjs: ${SOURCE}`);
   }
   if (!dryRun && !mode.startsWith("verify-") && !PREVIOUS) fail("PREVIOUS (the prior stable version) is required");
@@ -211,6 +214,8 @@ function stageAndPack() {
   if (r.status !== 0) fail(`staging failed:\n${r.stdout}${r.stderr}`);
 
   const pkgs = [];
+  const packs = packDir ?? path.join(work, "packs");
+  fs.mkdirSync(packs, { recursive: true });
   for (const name of ALL) {
     const dir = path.join(out, name);
     if (!fs.existsSync(dir)) continue;
@@ -219,12 +224,9 @@ function stageAndPack() {
     for (const [dep, v] of Object.entries(meta.optionalDependencies ?? {})) {
       if (v !== VERSION) fail(`${name} depends on ${dep}@${v}, expected ${VERSION}`);
     }
-    const packs = path.join(work, "packs");
-    fs.mkdirSync(packs, { recursive: true });
     const packed = JSON.parse(npmOk(["pack", "--json", "--ignore-scripts", "--pack-destination", packs], dir));
     const tgz = path.join(packs, packed[0].filename);
-    const integrity = `sha512-${crypto.createHash("sha512").update(fs.readFileSync(tgz)).digest("base64")}`;
-    pkgs.push({ name, tgz, integrity });
+    pkgs.push({ name, tgz, integrity: integrityOf(tgz) });
   }
   if (!dryRun && pkgs.length !== ALL.length) {
     fail(`staged ${pkgs.map((p) => p.name).join(", ")}; expected all of ${ALL.join(", ")}`);
@@ -309,18 +311,31 @@ function setTag(p, name) {
 
 // ---- modes -----------------------------------------------------------------------------
 
-function canary(pkgs) {
-  const plans = planAll(pkgs, canaryPlan);
-  const latestBefore = plans.map(({ s }) => s.tags.latest);
-  for (const { p, plan } of plans) {
-    if (plan === "publish") publish(p);
-    else if (plan === "tag") setTag(p, "canary");
-    else log(`${p.name}: canary already at ${VERSION}`);
-  }
-  pkgs.forEach((p, i) => {
-    const l = state(p.name).tags.latest;
-    if (l !== latestBefore[i]) fail(`${p.name}: latest moved from ${latestBefore[i]} to ${l} during canary`);
-  });
+function integrityOf(file) {
+  return `sha512-${crypto.createHash("sha512").update(fs.readFileSync(file)).digest("base64")}`;
+}
+
+function preflight(pkgs) {
+  planAll(pkgs, canaryPlan);
+  if (!packDir) return;
+  const packages = Object.fromEntries(pkgs.map(({ name, tgz, integrity }) =>
+    [name, { filename: path.basename(tgz), integrity }]));
+  fs.writeFileSync(path.join(packDir, "packages.json"), JSON.stringify(packages));
+}
+
+function canary() {
+  const { filename, integrity } = JSON.parse(process.env.PACK || "null") ?? {};
+  const expected = `${packageName.replace("@", "").replace("/", "-")}-${VERSION}.tgz`;
+  if (filename !== expected) fail(`missing or wrong preflight entry for ${packageName}@${VERSION}`);
+  const tgz = path.join(DIST, filename);
+  if (integrityOf(tgz) !== integrity) fail(`${filename} differs from preflight`);
+  const p = { name: packageName, tgz, integrity };
+  const plan = canaryPlan(p, state(p.name));
+  if (plan === "publish") publish(p);
+  else if (plan === "tag") setTag(p, "canary");
+  else log(`${p.name}: canary already at ${VERSION}`);
+  readback(p);
+  if (state(p.name).tags.latest !== PREVIOUS) fail(`${p.name}: latest moved during canary`);
 }
 
 function stable(pkgs) {
@@ -363,11 +378,19 @@ function installCheck(spec, expected) {
 
 function readback(p) {
   const dir = fs.mkdtempSync(path.join(work, "readback-"));
-  const [remote] = JSON.parse(npmOk(["pack", `${p.name}@${VERSION}`, "--ignore-scripts", "--json", "--pack-destination", dir]));
-  const bytes = fs.readFileSync(path.join(dir, remote.filename));
-  if (`sha512-${crypto.createHash("sha512").update(bytes).digest("base64")}` !== p.integrity) {
-    fail(`${p.name}: downloaded npm tarball differs from candidate`);
-  }
+  const spec = `${p.name}@${VERSION}`;
+  waitFor(`${spec} tarball`, () => {
+    const r = npm(["pack", spec, "--ignore-scripts", "--json", "--pack-destination", dir]);
+    if (r.status !== 0) {
+      if (mode === "canary" && /E404/.test(r.stdout + r.stderr)) return false;
+      fail(`npm pack ${spec} failed:\n${r.stdout}${r.stderr}`);
+    }
+    const [remote] = JSON.parse(r.stdout);
+    if (integrityOf(path.join(dir, remote.filename)) !== p.integrity) {
+      fail(`${p.name}: downloaded npm tarball differs from candidate`);
+    }
+    return true;
+  });
 }
 
 function verify(pkgs, tagName, ok, installSpec, installExpected) {
@@ -416,10 +439,10 @@ function main() {
   setupWork();
   try {
     checkNpmVersion();
+    if (mode === "canary") return canary();
     verifyDist();
     const pkgs = stageAndPack();
-    if (mode === "preflight") planAll(pkgs, canaryPlan);
-    else if (mode === "canary") canary(pkgs);
+    if (mode === "preflight") preflight(pkgs);
     else if (mode === "stable") stable(pkgs);
     else if (mode === "prepare") {
       planAll(pkgs, stablePlan);
