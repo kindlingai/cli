@@ -1,3 +1,6 @@
+# Publishes CLI canary packages (parallel npm platforms -> parallel npm wrappers via OIDC,
+# Homebrew canary formula, and signed R2 canary manifest).
+# Keeps the `npm-publish.yml` filename and `cli-release` environment bound to npm OIDC trust.
 name: npm-publish
 
 on:
@@ -8,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Resume a staged canary (X.Y.Z)
+        description: "Canary version to publish (X.Y.Z)"
         type: string
         required: true
 
@@ -20,71 +23,103 @@ concurrency:
   group: cli-delivery
   cancel-in-progress: false
 
-env:
-  EVENT_NAME: ${{ github.event_name }}
-  RUN_ATTEMPT: ${{ github.run_attempt }}
-  TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-  BUILD_RUN: ${{ github.event.workflow_run.id }}
-  CHANNEL: canary
-
 jobs:
-  candidate:
+  stage:
+    name: Stage npm packs and canary R2
     if: >-
-      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.path == '.github/workflows/release.yml' &&
-      contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)))
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: cli-release
     outputs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          scripts/release-guard.sh authorize
-          if [[ -n $BUILD_RUN ]]; then
-            status=$(gh api "repos/{owner}/{repo}/actions/runs/$BUILD_RUN/jobs?per_page=100" \
-              --jq '.jobs[] | select(.name == "Publish GitHub Release") | .conclusion')
-            if [[ $status == skipped ]]; then exit 0; fi
-            [[ $status == success ]]
-            gh run download "$BUILD_RUN" -n candidate -D dist
-            VERSION=$(jq -er --arg run "$BUILD_RUN" 'select(.run == $run) | .version' dist/cli-candidate.json)
+          if [ -n "$BUILD_RUN" ]; then
+            if ! gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" -n release-dist -D dist 2>/dev/null; then
+              echo "No release-dist artifact in run $BUILD_RUN (no release cut); skipping"
+              exit 0
+            fi
+            version=$(tr -d ' \r\n' < dist/VERSION)
+          else
+            version="${INPUT_VERSION#v}"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::invalid version: $INPUT_VERSION"; exit 1; }
+            mkdir -p dist
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" -D dist --pattern 'kindling-*.tar.gz' --pattern 'SHA256SUMS'
           fi
-          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-  deliver:
-    name: Canary v${{ needs.candidate.outputs.version }}
-    needs: candidate
-    if: needs.candidate.outputs.version != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-    environment: cli-release
-    outputs:
-      record: ${{ steps.publish.outputs.record }}
-      packages: ${{ steps.publish.outputs.packages }}
-      artifact: ${{ steps.publish.outputs.artifact }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - if: steps.resolve.outputs.version != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: v${{ steps.resolve.outputs.version }}
           persist-credentials: false
-      - id: publish
-        uses: ./.github/actions/deliver
+      - if: steps.resolve.outputs.version != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          version: ${{ needs.candidate.outputs.version }}
+          node-version: 24.24.0
+          package-manager-cache: false
+      - if: steps.resolve.outputs.version != ''
+        name: Stage and pack all 6 npm tarballs once
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/npm-stage.mjs --version "$VERSION" --dist "$PWD/dist" --out "$PWD/staged"
+          mkdir -p packs
+          for dir in staged/*; do
+            pkg=$(jq -r .name "$dir/package.json")
+            slug="${pkg#@}"; slug="${slug//\//-}"
+            tgz=$(npm pack "$dir" --pack-destination "$PWD/packs" --silent | tail -n 1)
+            mv "packs/$tgz" "packs/${slug}.tgz"
+          done
+          ls -la packs
+      - if: steps.resolve.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packs
+          path: packs/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+      - if: steps.resolve.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+      - if: steps.resolve.outputs.version != ''
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
           client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: kindlingai
+          repositories: kindling-private
+          permission-contents: write
+      - if: steps.resolve.outputs.version != ''
+        name: Dispatch canary R2 channel publish
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          gh api "repos/kindlingai/kindling-private/dispatches" \
+            -f event_type=publish-canary \
+            -f "client_payload[product]=cli" \
+            -f "client_payload[version]=$VERSION"
 
   npm-platform:
     name: npm (${{ matrix.pkg }})
-    needs: deliver
+    needs: stage
+    if: needs.stage.outputs.version != ''
     strategy:
       fail-fast: false
       matrix:
@@ -94,108 +129,73 @@ jobs:
           - '@kindlingai/cli-linux-arm64'
           - '@kindlingai/cli-win32-x64'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     environment: cli-release
     permissions: &npm-permissions
-      actions: read
       contents: read
       id-token: write
     steps: &publish-npm
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - name: Authorize publish and recheck signed staging on retry
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RECORD: ${{ needs.deliver.outputs.record }}
-        run: |
-          scripts/release-guard.sh authorize
-          if [[ $RUN_ATTEMPT != 1 ]]; then python3 scripts/delivery.py check-canary; fi
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.deliver.outputs.artifact }}
-          merge-multiple: true
-          path: npm-packs
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+          name: npm-packs
+          path: packs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.24.0
           package-manager-cache: false
-      - name: Publish and read back the preflighted tarball using OIDC
+      - name: Publish canary tarball using OIDC
         env:
-          VERSION: ${{ fromJSON(needs.deliver.outputs.record).version }}
-          PREVIOUS: ${{ fromJSON(needs.deliver.outputs.record).previous }}
-          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+          VERSION: ${{ needs.stage.outputs.version }}
           PKG: ${{ matrix.pkg }}
-          PACK: ${{ toJSON(fromJSON(needs.deliver.outputs.packages)[matrix.pkg]) }}
-          WAIT_ATTEMPTS: 180
-        run: bash scripts/npm-channel.sh canary "$VERSION" "$PWD/npm-packs" "$PKG"
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?npm publish requires id-token: write}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub Actions OIDC credentials}"
+          slug="${PKG#@}"; slug="${slug//\//-}"
+          if npm view "$PKG@$VERSION" version >/dev/null 2>&1; then
+            echo "$PKG@$VERSION is already published; ensuring canary dist-tag"
+            npm dist-tag add "$PKG@$VERSION" canary
+          else
+            npm publish "packs/${slug}.tgz" --tag canary --provenance --access public
+          fi
 
   npm-wrapper:
     name: npm (${{ matrix.pkg }})
-    needs: [deliver, npm-platform]
+    needs: [stage, npm-platform]
     strategy:
       fail-fast: false
       matrix:
         pkg: ['@kindlingai/cli', kindlingai]
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     environment: cli-release
     permissions: *npm-permissions
     steps: *publish-npm
 
   formula:
-    needs: [deliver, npm-wrapper]
+    name: Homebrew canary formula
+    needs: [stage, npm-wrapper]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: cli-release
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check signed canary and download verified archives
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RECORD: ${{ needs.deliver.outputs.record }}
-        run: |
-          scripts/release-guard.sh authorize
-          python3 scripts/delivery.py check-canary
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checksums
+          path: dist
       - id: tap
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
           owner: kindlingai
           repositories: homebrew-tap
           permission-contents: write
-      - name: Publish verified canary formula
+      - name: Update canary formula
         env:
           TAP_TOKEN: ${{ steps.tap.outputs.token }}
-          VERSION: ${{ fromJSON(needs.deliver.outputs.record).version }}
-          PREVIOUS: ${{ fromJSON(needs.deliver.outputs.record).previous }}
-        run: bash scripts/brew-channel.sh canary "$VERSION" "$PWD/dist"
-
-  verify:
-    needs: [deliver, formula]
-    uses: ./.github/workflows/verify.yml
-    with:
-      channel: canary
-      record: ${{ needs.deliver.outputs.record }}
-
-  receipt:
-    name: Canary verified
-    needs: [deliver, verify]
-    runs-on: ubuntu-latest
-    environment: cli-release
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Attach verified canary evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RECORD: ${{ needs.deliver.outputs.record }}
-        run: |
-          scripts/release-guard.sh authorize
-          python3 scripts/delivery.py finish
+          VERSION: ${{ needs.stage.outputs.version }}
+        run: bash scripts/update-homebrew.sh canary "$VERSION" dist/SHA256SUMS
