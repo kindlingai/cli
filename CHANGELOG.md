@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.10](https://github.com/kindlingai/cli/compare/v0.4.9...v0.4.10) (2026-12-15)
+
+
+### Bug Fixes
+
+* **cli:** bump default TESSERAX_VERSION to 0.8.0 ([#98](https://github.com/kindlingai/cli/issues/98)) ([32117cc](https://github.com/kindlingai/cli/commit/32117cc182e0ef53ca61671f1fc32898e0d51b0c))
+
 ## [0.4.9](https://github.com/kindlingai/cli/compare/v0.4.8...v0.4.9) (2026-12-14)
 
 
