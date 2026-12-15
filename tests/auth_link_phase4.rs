@@ -421,12 +421,12 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
     let (campfire_url, campfire_auths, campfire_handle) = start_mock_campfire().await;
 
     let login_out = Command::new(kindling_bin())
-        .args(["login", "--device", "--portal", &portal_url])
+        .args(["auth", "login", "--device", "--portal", &portal_url])
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("KINDLING_CAMPFIRE_URL", &campfire_url)
         .stdin(Stdio::null())
         .output()
-        .expect("run kindling login --device");
+        .expect("run kindling auth login --device");
     assert!(
         login_out.status.success(),
         "login --device failed:\nstdout: {}\nstderr: {}",
@@ -452,7 +452,7 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
     assert_eq!(creds_json["campfire_key"], "eq_test_contributor_key_5678");
     assert_eq!(creds_json["campfire_handle"], "alice-gpu");
 
-    // Machine token must remain strictly separate and untouched by `kindling login`.
+    // Machine token must remain strictly separate and untouched by `kindling auth login`.
     assert!(!state_dir.join("token").exists());
 
     // Campfire received Bearer kdu_...
@@ -461,13 +461,13 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
         &["Bearer kdu_test_user_token_1234".to_string()]
     );
 
-    // `kindling whoami --json` verifies cached creds + live /api/v1/me + machine link status.
+    // `kindling auth whoami --json` verifies cached creds + live /api/v1/me + machine link status.
     let whoami_out = Command::new(kindling_bin())
-        .args(["whoami", "--json", "--state-dir"])
+        .args(["auth", "whoami", "--json", "--state-dir"])
         .arg(&state_dir)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .output()
-        .expect("run kindling whoami --json");
+        .expect("run kindling auth whoami --json");
     assert!(
         whoami_out.status.success(),
         "whoami failed: {}",
@@ -482,12 +482,12 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
     assert_eq!(whoami["token_valid"], true);
     assert_eq!(whoami["machine_linked"], false);
 
-    // `kindling logout` revokes token remotely and deletes credentials.json.
+    // `kindling auth logout` revokes token remotely and deletes credentials.json.
     let logout_out = Command::new(kindling_bin())
-        .args(["logout"])
+        .args(["auth", "logout"])
         .env("XDG_CONFIG_HOME", &xdg_config)
         .output()
-        .expect("run kindling logout");
+        .expect("run kindling auth logout");
     assert!(
         logout_out.status.success(),
         "logout failed: {}",
@@ -499,9 +499,9 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
         &["Bearer kdu_test_user_token_1234".to_string()]
     );
 
-    // `kindling whoami --json` after logout reports logged_in: false.
+    // `kindling auth whoami --json` after logout reports logged_in: false.
     let whoami_after = Command::new(kindling_bin())
-        .args(["whoami", "--json", "--state-dir"])
+        .args(["auth", "whoami", "--json", "--state-dir"])
         .arg(&state_dir)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .output()
@@ -526,6 +526,7 @@ async fn login_with_token_succeeds_when_campfire_unreachable_and_pkce_callback_w
     // --token login with unreachable Campfire must still succeed (non-fatal Campfire exchange).
     let out = Command::new(kindling_bin())
         .args([
+            "auth",
             "login",
             "--token",
             "kdu_ci_token_7777",
@@ -702,9 +703,9 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
         "local.toml.adopted should exist after --adopt"
     );
 
-    // `kindling whoami --json` reflects machine_linked: true and machine_id.
+    // `kindling auth whoami --json` reflects machine_linked: true and machine_id.
     let whoami_out = Command::new(kindling_bin())
-        .args(["whoami", "--json", "--state-dir"])
+        .args(["auth", "whoami", "--json", "--state-dir"])
         .arg(&state_dir)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .output()
@@ -796,7 +797,7 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
 
     let (portal_url, portal_state, portal_handle) = start_mock_portal().await;
 
-    // 1. Without credentials.json, `serve -d` and `stop` fail clearly with `kindling login` guidance.
+    // 1. Without credentials.json, `serve -d` and `stop` suggest `kindling auth login`.
     let unauth_serve = Command::new(kindling_bin())
         .args(["serve", "qwen3-8b", "-d", "--state-dir"])
         .arg(&state_dir)
@@ -806,7 +807,7 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
     assert!(!unauth_serve.status.success());
     let serve_err = String::from_utf8_lossy(&unauth_serve.stderr);
     assert!(
-        serve_err.contains("kindling login") && serve_err.contains("Portal"),
+        serve_err.contains("kindling auth login") && serve_err.contains("Portal"),
         "expected login + Portal guidance for serve -d, got: {serve_err}"
     );
 
@@ -819,7 +820,7 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
     assert!(!unauth_stop.status.success());
     let stop_err = String::from_utf8_lossy(&unauth_stop.stderr);
     assert!(
-        stop_err.contains("kindling login") && stop_err.contains("Portal"),
+        stop_err.contains("kindling auth login") && stop_err.contains("Portal"),
         "expected login + Portal guidance for stop, got: {stop_err}"
     );
 

@@ -558,7 +558,7 @@ pub async fn login_with_device_code(client: &Client, portal_base: &str) -> Resul
                     continue;
                 }
                 "expired_token" => {
-                    bail!("device authorization code expired; run `kindling login` again");
+                    bail!("device authorization code expired; run `kindling auth login` again");
                 }
                 "access_denied" => {
                     bail!("login was denied in the browser");
@@ -579,7 +579,7 @@ pub async fn login_with_device_code(client: &Client, portal_base: &str) -> Resul
         );
     }
 
-    bail!("timed out waiting for browser authorization; run `kindling login` again")
+    bail!("timed out waiting for browser authorization; run `kindling auth login` again")
 }
 
 /// Logs in via localhost PKCE OAuth callback flow:
@@ -726,7 +726,7 @@ pub async fn wait_for_pkce_callback(
                                 .status(StatusCode::BAD_REQUEST)
                                 .header("Content-Type", "text/html; charset=utf-8")
                                 .body(Full::new(Bytes::from_static(
-                                    b"<!doctype html><html><body><h1>Invalid callback</h1><p>State mismatch or missing code. Close this tab and re-run <code>kindling login</code>.</p></body></html>",
+                                    b"<!doctype html><html><body><h1>Invalid callback</h1><p>State mismatch or missing code. Close this tab and re-run <code>kindling auth login</code>.</p></body></html>",
                                 )))
                                 .unwrap());
                         }
@@ -887,7 +887,7 @@ pub async fn build_whoami_report(
             Ok(resp) if resp.status().as_u16() == 401 => {
                 token_valid = Some(false);
                 portal_error =
-                    Some("CLI token expired or revoked; run `kindling login`.".to_string());
+                    Some("CLI token expired or revoked; run `kindling auth login`.".to_string());
             }
             Ok(resp) => {
                 let status = resp.status();

@@ -36,7 +36,7 @@ fn temp_paths(label: &str) -> (std::path::PathBuf, Paths) {
 fn clean_windows_profile_can_check_login_without_home() {
     let (root, _) = temp_paths("profile");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_kindling"))
-        .args(["whoami", "--json", "--state-dir"])
+        .args(["auth", "whoami", "--json", "--state-dir"])
         .arg(&root)
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("HOME")
