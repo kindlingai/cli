@@ -5,18 +5,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      sha:
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ inputs.sha || github.ref }}-${{ github.workflow }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -24,6 +19,9 @@ env:
 jobs:
   check:
     name: Check (${{ matrix.os }})
+    if: >-
+      github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore(main): release ')
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +37,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -60,21 +57,14 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
-      - name: Check Python release script syntax
-        run: python3 -m py_compile scripts/r2_release.py
-
       - if: runner.os == 'Linux'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.24.0
           package-manager-cache: false
 
-      - name: Check release metadata and delivery
+      - name: Check npm staging and release scripts
         if: runner.os == 'Linux'
         run: |
-          bash scripts/release-guard-test.sh
-          python3 scripts/candidate.py check
-          python3 -m unittest discover -s scripts -p 'test_*.py'
           node scripts/npm-stage-test.mjs
-          bash scripts/npm-channel-test.sh
-          bash scripts/brew-channel-test.sh
+          shellcheck scripts/update-homebrew.sh

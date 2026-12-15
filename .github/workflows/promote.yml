@@ -1,73 +1,113 @@
+# Promotes a canary CLI release across npm (OIDC dist-tags), Homebrew, GitHub Release,
+# and signed R2 stable manifest without rebuilding.
+# Keeps the `promote.yml` filename and `cli-release` environment bound to npm OIDC trust.
 name: Promote CLI
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Verified canary version to promote (X.Y.Z)
+        description: "Canary version to promote (e.g. 0.6.1 or v0.6.1)"
         type: string
         required: true
 
 permissions:
-  actions: read
   contents: read
 
 concurrency:
   group: cli-delivery
   cancel-in-progress: false
 
-env:
-  EVENT_NAME: ${{ github.event_name }}
-  RUN_ATTEMPT: ${{ github.run_attempt }}
-  TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-  CHANNEL: stable
-
 jobs:
-  deliver:
-    name: Promote v${{ inputs.version }}
+  promote:
+    name: Promote ${{ inputs.version }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 70
-    environment: cli-release
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    outputs:
-      record: ${{ steps.publish.outputs.record }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: publish
-        uses: ./.github/actions/deliver
-        with:
-          version: ${{ inputs.version }}
-          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
-
-  verify:
-    needs: deliver
-    uses: ./.github/workflows/verify.yml
-    with:
-      channel: stable
-      record: ${{ needs.deliver.outputs.record }}
-
-  latest:
-    name: Confirm stable and switch GitHub latest
-    needs: [deliver, verify]
-    runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: cli-release
     permissions:
       contents: write
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - env:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - id: target
+        name: Resolve canary release
+        env:
           GH_TOKEN: ${{ github.token }}
-          RECORD: ${{ needs.deliver.outputs.record }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          scripts/release-guard.sh authorize
-          python3 scripts/delivery.py finish
+          set -euo pipefail
+          version="${INPUT_VERSION#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::invalid version: $INPUT_VERSION"; exit 1; }
+          tag="v$version"
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+            --jq 'if .draft then error("release is still a draft") else .id end')
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output SHA256SUMS
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "release_id=$release_id"
+          } >> "$GITHUB_OUTPUT"
+      - name: Move npm latest dist-tags (OIDC, platforms then wrappers)
+        env:
+          VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?npm dist-tag requires id-token: write}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub Actions OIDC credentials}"
+          for pkg in \
+            @kindlingai/cli-darwin-arm64 \
+            @kindlingai/cli-linux-x64 \
+            @kindlingai/cli-linux-arm64 \
+            @kindlingai/cli-win32-x64 \
+            @kindlingai/cli \
+            kindlingai; do
+            if [ "$(npm view "$pkg" dist-tags.latest 2>/dev/null || true)" != "$VERSION" ]; then
+              npm dist-tag add "$pkg@$VERSION" latest
+            fi
+          done
+      - id: tap
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: kindlingai
+          repositories: homebrew-tap
+          permission-contents: write
+      - name: Update Homebrew stable formula
+        env:
+          TAP_TOKEN: ${{ steps.tap.outputs.token }}
+          VERSION: ${{ steps.target.outputs.version }}
+        run: bash scripts/update-homebrew.sh stable "$VERSION" SHA256SUMS
+      - name: Mark GitHub Release stable and latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.target.outputs.release_id }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -F prerelease=false -f make_latest=true >/dev/null
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: kindlingai
+          repositories: kindling-private
+          permission-contents: write
+      - name: Dispatch stable R2 channel promotion
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/kindlingai/kindling-private/dispatches" \
+            -f event_type=promote-stable \
+            -f "client_payload[product]=cli" \
+            -f "client_payload[version]=$VERSION"
+          echo "Promoted \`kindling\` CLI \`v$VERSION\` to stable." >> "$GITHUB_STEP_SUMMARY"
