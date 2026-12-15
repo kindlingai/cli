@@ -300,7 +300,6 @@ fn is_peer_authorized_system(
 }
 
 #[cfg(unix)]
-#[allow(clippy::unnecessary_cast)]
 fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
     use std::ffi::CString;
 
@@ -309,10 +308,28 @@ fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
     #[cfg(not(target_os = "macos"))]
     type GidElem = libc::gid_t;
 
+    #[cfg(target_os = "macos")]
+    fn gid_elem_from_u32(gid: u32) -> GidElem {
+        gid as libc::c_int
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn gid_elem_from_u32(gid: u32) -> GidElem {
+        gid
+    }
+
+    #[cfg(target_os = "macos")]
+    fn gid_elem_to_u32(gid: GidElem) -> u32 {
+        gid as u32
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn gid_elem_to_u32(gid: GidElem) -> u32 {
+        gid
+    }
+
     let Ok(cname) = CString::new(user.name.as_str()) else {
         return Vec::new();
     };
-    let base_gid = user.gid.as_raw() as GidElem;
+    let base_gid = gid_elem_from_u32(user.gid.as_raw());
     let mut ngroups: libc::c_int = 64;
     for _ in 0..4 {
         let cap = ngroups as usize;
@@ -323,7 +340,7 @@ fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
             unsafe { libc::getgrouplist(cname.as_ptr(), base_gid, buf.as_mut_ptr(), &mut ngroups) };
         if rc >= 0 {
             let count = (ngroups.max(0) as usize).min(buf.len());
-            return buf[..count].iter().map(|&g| g as u32).collect();
+            return buf[..count].iter().copied().map(gid_elem_to_u32).collect();
         }
         let next = ngroups.max((cap as libc::c_int).saturating_mul(2));
         if next <= 0 || next > 65_536 {
