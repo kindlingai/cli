@@ -113,20 +113,29 @@ def resolve(channel, version):
         print(f"### {channel}: {previous} → {version}\n\nCommit `{sha}` · Candidate `{identity['digest']}`", file=out)
 
 
-def finish(channel, record):
+def download_verified(channel, record):
     version = record['version']
     doc = release(version)
     subprocess.run(['gh', 'release', 'download', 'v' + version, '--dir', DIST], check=True)
     verify_assets(doc, version)
     require(sha256_file(DIST / CANDIDATE) == record['digest'], 'Candidate changed')
+    meta = json.loads((DIST / CANDIDATE).read_text())
+    require(sha256_file(DIST / 'SHA256SUMS') == meta['checksums'], 'Checksums changed')
     receipt(record, channel)
+    if channel == 'canary':
+        require(doc['prerelease'] and latest() == record['previous'] and
+                signed('stable/manifest.json')[0]['version'] == record['previous'], 'Default changed during canary')
+    return doc
+
+
+def finish(channel, record):
+    version = record['version']
+    doc = download_verified(channel, record)
     if channel == 'stable':
         require(latest() in (record['previous'], version), 'Latest changed during Promote')
         api(f"releases/{doc['id']}", '-X', 'PATCH', '-F', 'prerelease=false', '-f', 'make_latest=true')
         require(not release(version)['prerelease'] and latest() == version, 'GitHub latest did not advance')
     else:
-        require(doc['prerelease'] and latest() == record['previous'] and
-                signed('stable/manifest.json')[0]['version'] == record['previous'], 'Default changed during canary')
         path = DIST / CANARY
         if path.exists():
             prior = json.loads(path.read_text())
@@ -148,6 +157,8 @@ if __name__ == '__main__':
     elif mode == 'source':
         meta = json.loads((DIST / CANDIDATE).read_text())
         require(check(meta['version'], Path('source')) == meta['tesserax'], 'Source pin differs')
+    elif mode == 'check-canary':
+        download_verified('canary', json.loads(os.environ['RECORD']))
     elif mode == 'finish':
         finish(os.environ['CHANNEL'], json.loads(os.environ['RECORD']))
     elif mode in ('canary', 'prepare', 'stable'):

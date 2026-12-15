@@ -66,12 +66,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     environment: cli-release
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
     outputs:
       record: ${{ steps.publish.outputs.record }}
+      packages: ${{ steps.publish.outputs.packages }}
+      artifact: ${{ steps.publish.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -84,8 +82,99 @@ jobs:
           client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
 
-  verify:
+  npm-platform:
+    name: npm (${{ matrix.pkg }})
     needs: deliver
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg:
+          - '@kindlingai/cli-darwin-arm64'
+          - '@kindlingai/cli-linux-x64'
+          - '@kindlingai/cli-linux-arm64'
+          - '@kindlingai/cli-win32-x64'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: cli-release
+    permissions: &npm-permissions
+      actions: read
+      contents: read
+      id-token: write
+    steps: &publish-npm
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Authorize publish and recheck signed staging on retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD: ${{ needs.deliver.outputs.record }}
+        run: |
+          scripts/release-guard.sh authorize
+          if [[ $RUN_ATTEMPT != 1 ]]; then python3 scripts/delivery.py check-canary; fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.deliver.outputs.artifact }}
+          merge-multiple: true
+          path: npm-packs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Publish and read back the preflighted tarball using OIDC
+        env:
+          VERSION: ${{ fromJSON(needs.deliver.outputs.record).version }}
+          PREVIOUS: ${{ fromJSON(needs.deliver.outputs.record).previous }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+          PKG: ${{ matrix.pkg }}
+          PACK: ${{ toJSON(fromJSON(needs.deliver.outputs.packages)[matrix.pkg]) }}
+          WAIT_ATTEMPTS: 180
+        run: bash scripts/npm-channel.sh canary "$VERSION" "$PWD/npm-packs" "$PKG"
+
+  npm-wrapper:
+    name: npm (${{ matrix.pkg }})
+    needs: [deliver, npm-platform]
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: ['@kindlingai/cli', kindlingai]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: cli-release
+    permissions: *npm-permissions
+    steps: *publish-npm
+
+  formula:
+    needs: [deliver, npm-wrapper]
+    runs-on: ubuntu-latest
+    environment: cli-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check signed canary and download verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD: ${{ needs.deliver.outputs.record }}
+        run: |
+          scripts/release-guard.sh authorize
+          python3 scripts/delivery.py check-canary
+      - id: tap
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: kindlingai
+          repositories: homebrew-tap
+          permission-contents: write
+      - name: Publish verified canary formula
+        env:
+          TAP_TOKEN: ${{ steps.tap.outputs.token }}
+          VERSION: ${{ fromJSON(needs.deliver.outputs.record).version }}
+          PREVIOUS: ${{ fromJSON(needs.deliver.outputs.record).previous }}
+        run: bash scripts/brew-channel.sh canary "$VERSION" "$PWD/dist"
+
+  verify:
+    needs: [deliver, formula]
     uses: ./.github/workflows/verify.yml
     with:
       channel: canary

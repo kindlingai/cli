@@ -43,6 +43,7 @@ else if (cmd === "view") {
   if (args[2] === "dist-tags") console.log(JSON.stringify(pkg.tags));
   else if (ver && pkg.versions[ver]) console.log(JSON.stringify(pkg.versions[ver]));
 } else if (cmd === "pack" && !args[1].startsWith("-")) {
+  if (process.env.FAKE_DELAY_BYTES && !st.delayed) { st.delayed = true; save(); e404(); }
   const bytes = fs.readFileSync(path.join(dir, encodeURIComponent(args[1])));
   fs.writeFileSync(path.join(flag("--pack-destination"), "remote.tgz"), process.env.FAKE_BAD_BYTES ? "wrong" : bytes);
   console.log(JSON.stringify([{ filename: "remote.tgz" }]));
@@ -94,6 +95,8 @@ else if (cmd === "view") {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kindling-npm-channel-test-"));
 const reg = path.join(tmp, "reg");
 const dist = path.join(tmp, "dist");
+const packs = path.join(tmp, "packs");
+const packages = () => JSON.parse(fs.readFileSync(path.join(packs, "packages.json"), "utf8"));
 fs.mkdirSync(path.join(tmp, "bin"));
 fs.writeFileSync(path.join(tmp, "bin", "npm"), FAKE_NPM, { mode: 0o755 });
 fs.mkdirSync(dist);
@@ -134,7 +137,15 @@ const clearOps = () => fs.rmSync(path.join(reg, "ops.log"), { force: true });
 function run(mode, env = {}, args = {}) {
   const base = { ...process.env };
   for (const k of ["NPM_TOKEN", "NODE_AUTH_TOKEN", "PREVIOUS", "REPO_VISIBILITY"]) delete base[k];
-  return spawnSync("bash", [CHANNEL, mode, args.version ?? V, args.dist ?? dist, args.source ?? SOURCE], {
+  const argv = [CHANNEL, mode, args.version ?? V];
+  if (mode === "canary") {
+    argv.push(packs, args.pkg);
+    base.PACK = JSON.stringify(packages()[args.pkg]);
+  } else {
+    argv.push(args.dist ?? dist, args.source ?? SOURCE);
+    if (mode === "preflight") argv.push(packs);
+  }
+  return spawnSync("bash", argv, {
     encoding: "utf8",
     env: {
       ...base,
@@ -149,6 +160,10 @@ function run(mode, env = {}, args = {}) {
     },
   });
 }
+function publishAll(env = {}) {
+  ok(run("preflight"));
+  for (const pkg of ALL) ok(run("canary", env, { pkg }));
+}
 function ok(r) {
   assert.equal(r.status, 0, `expected success:\n${r.stdout}\n${r.stderr}`);
   return r;
@@ -162,7 +177,7 @@ const tags = (n) => read().pkgs[n].tags;
 try {
   // canary publishes platforms then wrappers, sets canary only, never latest.
   seed();
-  ok(run("canary"));
+  publishAll();
   assert.deepEqual(writes(), ALL.map((n) => `publish ${n} canary`));
   for (const n of ALL) assert.deepEqual(tags(n), { latest: OLD, canary: V });
 
@@ -174,7 +189,7 @@ try {
 
   // A rerun after the same canary changes nothing.
   clearOps();
-  ok(run("canary"));
+  publishAll();
   assert.deepEqual(writes(), []);
 
   // Stable needs PREVIOUS, accepts PREVIOUS or VERSION per package.
@@ -219,7 +234,7 @@ try {
 
   // Stable refuses to downgrade and writes nothing.
   seed();
-  ok(run("canary"));
+  publishAll();
   edit((s) => (s.pkgs.kindlingai.tags.latest = "1.4.0"));
   clearOps();
   bad(run("stable"), /kindlingai: latest is 1\.4\.0/);
@@ -228,40 +243,51 @@ try {
 
   // Registry bytes that differ from the staged bytes stop everything before any write.
   seed((s) => (s.pkgs["@kindlingai/cli-linux-x64"].versions[V] = "sha512-other"));
-  for (const mode of ["canary", "prepare", "stable", "verify-canary", "verify-stable", "dry-run"]) {
+  for (const mode of ["preflight", "prepare", "stable", "verify-canary", "verify-stable", "dry-run"]) {
     bad(run(mode), /different bytes/);
   }
   assert.deepEqual(writes(), []);
 
   // Stop a new canary before it can supersede an interrupted promotion.
   seed((s) => (s.pkgs.kindlingai.tags.latest = "1.0.0"));
-  bad(run("canary"), /kindlingai: latest is 1\.0\.0, expected 1\.2\.2/);
+  bad(run("preflight"), /kindlingai: latest is 1\.0\.0, expected 1\.2\.2/);
   assert.deepEqual(writes(), []);
-  bad(run("canary", { PREVIOUS: "" }), /PREVIOUS .* is required/);
+  bad(run("canary", { PREVIOUS: "" }, { pkg: ALL[0] }), /PREVIOUS .* is required/);
   edit((s) => (s.pkgs.kindlingai.tags.latest = V));
   bad(run("preflight"), /latest is 1\.2\.3/);
   assert.deepEqual(writes(), []);
 
   // Canary never moves backwards: an unpublished older version is refused, a published one is kept.
   seed((s) => ALL.forEach((n) => ((s.pkgs[n].versions["1.3.0"] = "sha512-new"), (s.pkgs[n].tags.canary = "1.3.0"))));
-  bad(run("canary"), /would move it backwards/);
+  bad(run("canary", {}, { pkg: ALL[0] }), /would move it backwards/);
   assert.deepEqual(writes(), []);
 
-  // A failed canary leaves a valid partial state and a rerun publishes only what is missing.
+  // A failed leg can retry independently without repacking or publishing a sibling.
   seed();
-  bad(run("canary", { FAKE_FAIL_PUBLISH_AFTER: "2" }), /npm publish .* failed/);
-  assert.equal(writes().length, 2);
-  ok(run("canary"));
+  ok(run("preflight"));
+  const leg = { pkg: ALL[2] };
+  bad(run("canary", {}, { pkg: "unknown" }), /unknown canary package/);
+  bad(run("canary", { PACK: JSON.stringify(packages()[ALL[1]]) }, leg), /wrong preflight entry/);
+  bad(run("canary", { PACK: JSON.stringify({ ...packages()[leg.pkg], integrity: "wrong" }) }, leg), /differs from preflight/);
+  assert.deepEqual(writes(), []);
+  for (const pkg of ALL.slice(0, 2)) ok(run("canary", {}, { pkg }));
+  bad(run("canary", { FAKE_FAIL_PUBLISH_AFTER: "2" }, leg), /npm publish .* failed/);
+  assert.deepEqual(writes(), ALL.slice(0, 2).map((n) => `publish ${n} canary`));
+  ok(run("canary", { FAKE_DELAY_BYTES: "1" }, leg));
+  bad(run("canary", { FAKE_BAD_BYTES: "1" }, leg), /downloaded npm tarball differs/);
+  ok(run("canary", {}, leg));
+  assert.deepEqual(writes(), ALL.slice(0, 3).map((n) => `publish ${n} canary`));
+  publishAll();
   assert.deepEqual(writes(), ALL.map((n) => `publish ${n} canary`));
 
   // A first publish might create latest. Require a known prior default.
   seed((s) => delete s.pkgs.kindlingai.tags.latest);
-  bad(run("canary"), /latest is unset/);
+  bad(run("preflight"), /latest is unset/);
   assert.deepEqual(writes(), []);
 
   // Broken installed CLI fails verification.
   seed();
-  ok(run("canary"));
+  publishAll();
   bad(run("verify-canary", { FAKE_BROKEN_BIN: "1" }), /--version gave status 1/);
   bad(run("prepare", { FAKE_BAD_BYTES: "1" }), /downloaded npm tarball differs/);
 
@@ -275,19 +301,19 @@ try {
 
   // Argument and environment guards.
   for (const mode of ["canary", "stable"]) {
-    bad(run(mode, { ACTIONS_ID_TOKEN_REQUEST_URL: "" }), /ACTIONS_ID_TOKEN_REQUEST_URL is missing/);
+    bad(run(mode, { ACTIONS_ID_TOKEN_REQUEST_URL: "" }, leg), /ACTIONS_ID_TOKEN_REQUEST_URL is missing/);
   }
-  bad(run("canary", { NPM_TOKEN: "x" }), /must not be set/);
-  bad(run("canary", { NODE_AUTH_TOKEN: "x" }), /must not be set/);
+  bad(run("canary", { NPM_TOKEN: "x" }, leg), /must not be set/);
+  bad(run("canary", { NODE_AUTH_TOKEN: "x" }, leg), /must not be set/);
   ok(run("dry-run", { NODE_AUTH_TOKEN: "XXXXX-XXXXX-XXXXX-XXXXX" }));
   bad(run("bogus"), /MODE must be one of/);
-  bad(run("canary", {}, { version: "1.2.3-rc.1" }), /plain X\.Y\.Z/);
-  bad(run("canary", {}, { dist: "relative" }), /DIST must be an absolute/);
-  bad(run("canary", {}, { source: "/nonexistent" }), /SOURCE must be an absolute/);
+  bad(run("canary", {}, { ...leg, version: "1.2.3-rc.1" }), /plain X\.Y\.Z/);
+  bad(run("preflight", {}, { dist: "relative" }), /DIST must be an absolute/);
+  bad(run("preflight", {}, { source: "/nonexistent" }), /SOURCE must be an absolute/);
   const tampered = path.join(tmp, "tampered");
   fs.cpSync(dist, tampered, { recursive: true });
   fs.appendFileSync(path.join(tampered, `kindling-${V}-linux-x64.tar.gz`), "x");
-  bad(run("canary", {}, { dist: tampered }), /does not match SHA256SUMS/);
+  bad(run("preflight", {}, { dist: tampered }), /does not match SHA256SUMS/);
   fs.rmSync(path.join(tampered, `kindling-${V}-windows-x64.tar.gz`));
   bad(run("verify-canary", {}, { dist: tampered }), /does not match SHA256SUMS|missing release asset/);
 
