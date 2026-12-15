@@ -113,11 +113,7 @@ impl TuneManagerState {
             }
             self.completed.push_back(run_id.to_string());
         }
-        if self
-            .report
-            .as_ref()
-            .is_some_and(|r| r.run_id == run_id)
-        {
+        if self.report.as_ref().is_some_and(|r| r.run_id == run_id) {
             self.report = None;
         }
     }
@@ -127,10 +123,7 @@ impl TuneManagerState {
     }
 
     fn reap_finished(&mut self) {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|a| a.task.is_finished())
+        if self.active.as_ref().is_some_and(|a| a.task.is_finished())
             && let Some(done) = self.active.take()
         {
             self.mark_completed(&done.run_id);
@@ -662,8 +655,8 @@ impl TuneManager {
         let payload = if is_cancelled {
             cancelled_payload(started_at, &collector)
         } else if exit_status.is_some_and(|s| s.success()) {
-            let overlay_toml = read_non_empty_file(&overlay_path)
-                .or_else(|| collector.saved_text.clone());
+            let overlay_toml =
+                read_non_empty_file(&overlay_path).or_else(|| collector.saved_text.clone());
             FinishPayload {
                 status: "completed".to_string(),
                 verdict: collector.verdict.clone(),
@@ -855,10 +848,7 @@ impl TuneManager {
                     .values()
                     .copied()
                     .fold(0u64, u64::saturating_add);
-                let done: u64 = live_dones
-                    .values()
-                    .copied()
-                    .fold(0u64, u64::saturating_add);
+                let done: u64 = live_dones.values().copied().fold(0u64, u64::saturating_add);
                 let frame = json!({
                     "type": "fetch_progress",
                     "done": done,
@@ -1037,10 +1027,7 @@ fn parse_tune_event_line(line: &str) -> Option<(String, u64, Value)> {
         .get("ts_ms")
         .and_then(Value::as_u64)
         .unwrap_or_else(now_epoch_ms);
-    let data = obj
-        .get("data")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let data = obj.get("data").cloned().unwrap_or_else(|| json!({}));
     Some((kind, ts_ms, data))
 }
 
@@ -1456,11 +1443,7 @@ async fn run_tune_ws_publisher(
                 // Flush queued frames.
                 let mut flush_failed = false;
                 while let Some(frame) = pending.pop_front() {
-                    if ws_stream
-                        .send(Message::Text(frame.clone()))
-                        .await
-                        .is_err()
-                    {
+                    if ws_stream.send(Message::Text(frame.clone())).await.is_err() {
                         pending.push_front(frame);
                         flush_failed = true;
                         break;
@@ -1574,7 +1557,8 @@ async fn run_tune_ws_publisher(
         }
 
         // Wait for reconnect backoff while still buffering incoming frames so nothing blocks.
-        let delay_s = WS_RECONNECT_BACKOFF_SECS[backoff_idx.min(WS_RECONNECT_BACKOFF_SECS.len() - 1)];
+        let delay_s =
+            WS_RECONNECT_BACKOFF_SECS[backoff_idx.min(WS_RECONNECT_BACKOFF_SECS.len() - 1)];
         backoff_idx = backoff_idx.saturating_add(1);
         let sleep = tokio::time::sleep(Duration::from_secs(delay_s));
         tokio::pin!(sleep);
@@ -1693,7 +1677,10 @@ mod tests {
             tune_ws_url("http://127.0.0.1:8787", "/api/v1/agent/tune/tr_1/ws").as_deref(),
             Some("ws://127.0.0.1:8787/api/v1/agent/tune/tr_1/ws")
         );
-        assert_eq!(tune_ws_url("https://app.kindlingai.dev", "//evil.com/ws"), None);
+        assert_eq!(
+            tune_ws_url("https://app.kindlingai.dev", "//evil.com/ws"),
+            None
+        );
         assert_eq!(tune_ws_url("https://app.kindlingai.dev", "/api/../x"), None);
     }
 

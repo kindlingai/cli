@@ -143,7 +143,11 @@ fn sample_tune_job(run_id: &str, name: &str, pause_running: bool) -> DesiredTune
         }),
         preset: "quick".to_string(),
         regimes: vec!["auto".to_string()],
-        stages: vec!["rules".to_string(), "launch".to_string(), "shape".to_string()],
+        stages: vec![
+            "rules".to_string(),
+            "launch".to_string(),
+            "shape".to_string(),
+        ],
         max_seconds: Some(300),
         max_trials: Some(10),
         allow_lossy: false,
@@ -457,7 +461,12 @@ struct DaemonProc {
 }
 
 impl DaemonProc {
-    fn spawn(state_dir: &Path, portal_url: &str, tesserax: &Path, extra_env: &[(&str, &str)]) -> Self {
+    fn spawn(
+        state_dir: &Path,
+        portal_url: &str,
+        tesserax: &Path,
+        extra_env: &[(&str, &str)],
+    ) -> Self {
         fs::write(state_dir.join("token"), format!("{TEST_TOKEN}\n")).expect("write token");
         fs::write(state_dir.join("machine_id"), "m_tunetest\n").expect("write machine_id");
 
@@ -532,13 +541,18 @@ where
 }
 
 fn latest_instance_state(syncs: &[Value], instance_id: &str) -> Option<String> {
-    syncs.last()?.get("instances")?.as_array()?.iter().find_map(|inst| {
-        if inst.get("instance_id")?.as_str() == Some(instance_id) {
-            inst.get("state")?.as_str().map(str::to_string)
-        } else {
-            None
-        }
-    })
+    syncs
+        .last()?
+        .get("instances")?
+        .as_array()?
+        .iter()
+        .find_map(|inst| {
+            if inst.get("instance_id")?.as_str() == Some(instance_id) {
+                inst.get("state")?.as_str().map(str::to_string)
+            } else {
+                None
+            }
+        })
 }
 
 #[tokio::test]
@@ -564,7 +578,10 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
         &portal.url,
         &fake_tx,
         &[
-            ("FAKE_FETCH_STDERR", "download kindlingai/qwen-tune 512 B/1024 B 50%"),
+            (
+                "FAKE_FETCH_STDERR",
+                "download kindlingai/qwen-tune 512 B/1024 B 50%",
+            ),
             ("FAKE_TUNE_DELAY_MS", "25"),
             ("FAKE_TUNE_LOG", tune_log.to_str().unwrap()),
         ],
@@ -574,7 +591,11 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
         !portal.finish_payloads().await.is_empty()
     })
     .await;
-    assert!(finished, "expected /finish POST; logs:\n{}", daemon.read_logs());
+    assert!(
+        finished,
+        "expected /finish POST; logs:\n{}",
+        daemon.read_logs()
+    );
 
     // Wait briefly for final WS frame flush.
     let saw_ws_finished = wait_for(Duration::from_secs(5), || async {
@@ -592,14 +613,29 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
 
     // Verify CLI flags passed to `tesserax tune`.
     let args_logged = fs::read_to_string(&tune_log).expect("read tune args log");
-    assert!(args_logged.contains("--events-jsonl"), "args: {args_logged}");
+    assert!(
+        args_logged.contains("--events-jsonl"),
+        "args: {args_logged}"
+    );
     assert!(args_logged.contains("--output"), "args: {args_logged}");
     assert!(args_logged.contains("journal="), "args: {args_logged}");
     assert!(args_logged.contains("--regime auto"), "args: {args_logged}");
-    assert!(args_logged.contains("--stages rules,launch,shape"), "args: {args_logged}");
-    assert!(args_logged.contains("--max-trials 10"), "args: {args_logged}");
-    assert!(args_logged.contains("max_seconds=300"), "args: {args_logged}");
-    assert!(args_logged.contains("allow_lossy=false"), "args: {args_logged}");
+    assert!(
+        args_logged.contains("--stages rules,launch,shape"),
+        "args: {args_logged}"
+    );
+    assert!(
+        args_logged.contains("--max-trials 10"),
+        "args: {args_logged}"
+    );
+    assert!(
+        args_logged.contains("max_seconds=300"),
+        "args: {args_logged}"
+    );
+    assert!(
+        args_logged.contains("allow_lossy=false"),
+        "args: {args_logged}"
+    );
 
     // Verify WS frames include status, fetch_progress, monotonic seq events, and finished.
     let frames = portal.ws_frames().await;
@@ -626,8 +662,20 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
         .iter()
         .filter_map(|f| f.get("kind").and_then(Value::as_str))
         .collect();
-    for expected in ["init", "phase", "baseline", "stage_start", "trying", "trial", "stage_done", "done"] {
-        assert!(kinds.contains(&expected), "missing event kind {expected}; got {kinds:?}");
+    for expected in [
+        "init",
+        "phase",
+        "baseline",
+        "stage_start",
+        "trying",
+        "trial",
+        "stage_done",
+        "done",
+    ] {
+        assert!(
+            kinds.contains(&expected),
+            "missing event kind {expected}; got {kinds:?}"
+        );
     }
     let seqs: Vec<u64> = event_frames
         .iter()
@@ -641,9 +689,18 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
         .iter()
         .find(|f| f.get("type").and_then(Value::as_str) == Some("finished"))
         .unwrap();
-    assert_eq!(ws_fin.get("status").and_then(Value::as_str), Some("completed"));
-    assert_eq!(ws_fin.get("verdict").and_then(Value::as_str), Some("proven"));
-    assert_eq!(ws_fin.get("auto_applied").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        ws_fin.get("status").and_then(Value::as_str),
+        Some("completed")
+    );
+    assert_eq!(
+        ws_fin.get("verdict").and_then(Value::as_str),
+        Some("proven")
+    );
+    assert_eq!(
+        ws_fin.get("auto_applied").and_then(Value::as_bool),
+        Some(true)
+    );
 
     // Verify /finish payload.
     let finish_list = portal.finish_payloads().await;
@@ -651,11 +708,20 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
     let fin = &finish_list[0];
     assert_eq!(fin.get("status").and_then(Value::as_str), Some("completed"));
     assert_eq!(fin.get("verdict").and_then(Value::as_str), Some("proven"));
-    assert_eq!(fin.get("primary_gain_pct").and_then(Value::as_f64), Some(12.5));
+    assert_eq!(
+        fin.get("primary_gain_pct").and_then(Value::as_f64),
+        Some(12.5)
+    );
     assert_eq!(fin.get("evaluated_trials").and_then(Value::as_u64), Some(2));
     assert_eq!(fin.get("skipped_trials").and_then(Value::as_u64), Some(0));
-    assert_eq!(fin.get("base_hash").and_then(Value::as_str), Some("basehash123"));
-    assert_eq!(fin.get("schema_hash").and_then(Value::as_str), Some("schemahash456"));
+    assert_eq!(
+        fin.get("base_hash").and_then(Value::as_str),
+        Some("basehash123")
+    );
+    assert_eq!(
+        fin.get("schema_hash").and_then(Value::as_str),
+        Some("schemahash456")
+    );
     assert_eq!(fin.get("chip").and_then(Value::as_str), Some("sm_121"));
     assert!(
         fin.get("overlay_toml")
@@ -701,7 +767,11 @@ async fn tune_pause_running_quiesces_and_auto_resumes_instances() {
         latest_instance_state(&syncs, "inst00000001").as_deref() == Some("running")
     })
     .await;
-    assert!(became_running, "instance did not reach running; logs:\n{}", daemon.read_logs());
+    assert!(
+        became_running,
+        "instance did not reach running; logs:\n{}",
+        daemon.read_logs()
+    );
 
     // Dispatch tune with pause_running = true while keeping inst in desired.instances.
     portal
@@ -751,7 +821,11 @@ async fn tune_pause_running_quiesces_and_auto_resumes_instances() {
         !portal.finish_payloads().await.is_empty()
     })
     .await;
-    assert!(finished, "expected tune /finish; logs:\n{}", daemon.read_logs());
+    assert!(
+        finished,
+        "expected tune /finish; logs:\n{}",
+        daemon.read_logs()
+    );
 
     // After tune finishes, the paused instance must automatically resume to `running`!
     let resumed = wait_for(Duration::from_secs(15), || async {
@@ -819,7 +893,11 @@ async fn tune_pause_running_false_keeps_instances_running() {
         !portal.finish_payloads().await.is_empty()
     })
     .await;
-    assert!(finished, "tune did not finish; logs:\n{}", daemon.read_logs());
+    assert!(
+        finished,
+        "tune did not finish; logs:\n{}",
+        daemon.read_logs()
+    );
 
     // Every sync payload after the tune was dispatched must still show inst00000002 running.
     let syncs = portal.sync_payloads().await;
@@ -863,10 +941,7 @@ async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
         &state_dir,
         &portal.url,
         &fake_tx,
-        &[
-            ("FAKE_TUNE_MODE", "slow"),
-            ("FAKE_TUNE_DELAY_MS", "50"),
-        ],
+        &[("FAKE_TUNE_MODE", "slow"), ("FAKE_TUNE_DELAY_MS", "50")],
     );
 
     let became_running = wait_for(Duration::from_secs(15), || async {
@@ -897,7 +972,11 @@ async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
         })
     })
     .await;
-    assert!(saw_trying, "expected trying event over WS; logs:\n{}", daemon.read_logs());
+    assert!(
+        saw_trying,
+        "expected trying event over WS; logs:\n{}",
+        daemon.read_logs()
+    );
 
     // Send remote cancel over WS!
     assert!(portal.send_ws_cancel().await, "failed to send WS cancel");
@@ -907,7 +986,11 @@ async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
         !portal.finish_payloads().await.is_empty()
     })
     .await;
-    assert!(finished, "expected /finish after cancel; logs:\n{}", daemon.read_logs());
+    assert!(
+        finished,
+        "expected /finish after cancel; logs:\n{}",
+        daemon.read_logs()
+    );
 
     let fin = &portal.finish_payloads().await[0];
     assert_eq!(fin.get("status").and_then(Value::as_str), Some("cancelled"));
@@ -976,7 +1059,11 @@ async fn tune_ws_reconnects_mid_run_and_finish_retries_transient_500() {
         !portal.finish_payloads().await.is_empty()
     })
     .await;
-    assert!(finished, "expected /finish to succeed after retries; logs:\n{}", daemon.read_logs());
+    assert!(
+        finished,
+        "expected /finish to succeed after retries; logs:\n{}",
+        daemon.read_logs()
+    );
 
     let saw_ws_finished = wait_for(Duration::from_secs(5), || async {
         portal
@@ -986,7 +1073,10 @@ async fn tune_ws_reconnects_mid_run_and_finish_retries_transient_500() {
             .any(|f| f.get("type").and_then(Value::as_str) == Some("finished"))
     })
     .await;
-    assert!(saw_ws_finished, "expected WS finished frame after reconnect");
+    assert!(
+        saw_ws_finished,
+        "expected WS finished frame after reconnect"
+    );
     assert!(
         portal.ws_connections().await >= 2,
         "expected WS to reconnect after first connection dropped"
