@@ -567,22 +567,15 @@ unset = ["api_key"]
         .is_err()
     );
 
-    // Verify `kindling check-recipe` CLI uses the exact same validator.
-    let ok_file = base.join("ok/builtin-flux2-klein.toml");
-    let ok_status = Command::new(env!("CARGO_BIN_EXE_kindling"))
-        .arg("check-recipe")
-        .arg(&ok_file)
-        .status()
-        .expect("run check-recipe ok");
-    assert!(ok_status.success());
-
-    let bad_file = base.join("bad/serve-vad.toml");
-    let bad_status = Command::new(env!("CARGO_BIN_EXE_kindling"))
-        .arg("check-recipe")
-        .arg(&bad_file)
-        .status()
-        .expect("run check-recipe bad");
-    assert!(!bad_status.success());
+    let check = |file: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kindling"))
+            .args(["recipes", "check"])
+            .arg(base.join(file))
+            .status()
+            .expect("run kindling recipes check")
+    };
+    assert!(check("ok/builtin-flux2-klein.toml").success());
+    assert_eq!(check("bad/serve-vad.toml").code(), Some(1));
 }
 
 #[test]
