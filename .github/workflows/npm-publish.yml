@@ -76,15 +76,16 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/npm-stage.mjs --version "$VERSION" --dist "$RUNNER_TEMP/dist" --out "$PWD/staged"
-          mkdir -p packs
+          packs_dir="$PWD/packs"
+          mkdir -p "$packs_dir"
           while IFS= read -r pkg_json; do
             dir=$(dirname "$pkg_json")
             pkg=$(jq -r .name "$pkg_json")
             slug="${pkg#@}"; slug="${slug//\//-}"
-            tgz=$(npm pack "$dir" --pack-destination "$PWD/packs" --silent | tail -n 1)
-            mv "packs/$tgz" "packs/${slug}.tgz"
-          done < <(find staged -maxdepth 3 -name package.json | sort)
-          ls -la packs
+            tgz=$(cd "$dir" && npm pack --pack-destination "$packs_dir" | tail -n 1)
+            mv "$packs_dir/$tgz" "$packs_dir/${slug}.tgz"
+          done < <(find "$PWD/staged" -maxdepth 3 -name package.json | sort)
+          ls -la "$packs_dir"
       - if: steps.resolve.outputs.version != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
