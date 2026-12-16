@@ -43,8 +43,115 @@ use tokio::sync::watch;
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+pub const DEFAULT_MAX_RETRIES: usize = 2;
+pub const DEFAULT_UNHEALTHY_THRESHOLD: u32 = 3;
+pub const DEFAULT_COOLDOWN_SECS: u64 = 30;
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 5;
 const HEADER_FORWARDED: &str = "x-kindling-forwarded";
 const WS_API_KEY_PREFIX: &str = "openai-insecure-api-key.";
+
+/// Upstream retry, failover, and passive replica health policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Maximum failover attempts onto other replicas after an initial failure. `0` disables retries.
+    pub max_retries: usize,
+    /// Whether to retry upstream `502`/`503`/`504` responses in addition to connection/transport errors.
+    pub retry_5xx: bool,
+    /// Consecutive retryable failures before placing a replica into cooldown. `0` disables cooldowns.
+    pub unhealthy_threshold: u32,
+    /// Duration a cooled-down replica is skipped before becoming eligible for traffic again.
+    pub cooldown: Duration,
+    /// TCP connect timeout for upstream requests (`Duration::ZERO` disables it).
+    pub connect_timeout: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: DEFAULT_MAX_RETRIES,
+            retry_5xx: true,
+            unhealthy_threshold: DEFAULT_UNHEALTHY_THRESHOLD,
+            cooldown: Duration::from_secs(DEFAULT_COOLDOWN_SECS),
+            connect_timeout: Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ReplicaHealthEntry {
+    consecutive_failures: u32,
+    cooldown_until: Option<Instant>,
+}
+
+/// Passive per-replica health and cooldown tracker shared across proxy requests.
+#[derive(Debug, Default)]
+pub struct UpstreamHealth {
+    entries: Mutex<HashMap<String, ReplicaHealthEntry>>,
+}
+
+impl UpstreamHealth {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Returns true when the replica is not currently in cooldown.
+    pub fn is_healthy(&self, instance_id: &str, now: Instant) -> bool {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(instance_id)
+            .and_then(|e| e.cooldown_until)
+            .is_none_or(|until| now >= until)
+    }
+
+    fn cooldown_until(&self, instance_id: &str) -> Option<Instant> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(instance_id).and_then(|e| e.cooldown_until)
+    }
+
+    /// Clears consecutive failure count and any active cooldown for `instance_id`.
+    pub fn record_success(&self, instance_id: &str) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(instance_id);
+    }
+
+    /// Records a retryable failure; enters cooldown once `policy.unhealthy_threshold` is reached.
+    pub fn record_failure(&self, instance_id: &str, policy: &RetryPolicy, now: Instant) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.entry(instance_id.to_string()).or_default();
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if policy.unhealthy_threshold > 0
+            && !policy.cooldown.is_zero()
+            && entry.consecutive_failures >= policy.unhealthy_threshold
+        {
+            entry.cooldown_until = Some(now + policy.cooldown);
+        }
+    }
+
+    /// Removes health entries for replicas no longer present in the route table.
+    pub fn prune(&self, live: &[Upstream]) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return;
+        }
+        guard.retain(|id, _| live.iter().any(|u| u.instance_id == *id));
+    }
+}
+
+fn is_retryable_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+fn build_http_client(connect_timeout: Option<Duration>) -> Client<HttpConnector, ProxyBody> {
+    let mut connector = HttpConnector::new();
+    connector.enforce_http(true);
+    if let Some(t) = connect_timeout.filter(|d| !d.is_zero()) {
+        connector.set_connect_timeout(Some(t));
+    }
+    Client::builder(TokioExecutor::new()).build(connector)
+}
 
 pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
 
@@ -300,6 +407,8 @@ pub struct ProxyContext {
     pub donate: Option<Arc<DonateManager>>,
     pub client: Client<HttpConnector, ProxyBody>,
     pub remote_client: Client<HttpConnector, ProxyBody>,
+    pub retry_policy: RetryPolicy,
+    pub health: Arc<UpstreamHealth>,
 }
 
 impl ProxyContext {
@@ -331,14 +440,9 @@ impl ProxyContext {
         metrics: Arc<MetricsStore>,
         idle: Arc<IdleTracker>,
     ) -> Self {
-        let mut connector = HttpConnector::new();
-        connector.enforce_http(true);
-        let client = Client::builder(TokioExecutor::new()).build(connector);
-
-        let mut remote_connector = HttpConnector::new();
-        remote_connector.enforce_http(true);
-        remote_connector.set_connect_timeout(Some(REMOTE_CONNECT_TIMEOUT));
-        let remote_client = Client::builder(TokioExecutor::new()).build(remote_connector);
+        let retry_policy = RetryPolicy::default();
+        let client = build_http_client(Some(retry_policy.connect_timeout));
+        let remote_client = build_http_client(Some(REMOTE_CONNECT_TIMEOUT));
 
         Self {
             route,
@@ -348,11 +452,20 @@ impl ProxyContext {
             donate: None,
             client,
             remote_client,
+            retry_policy,
+            health: UpstreamHealth::new(),
         }
     }
 
     pub fn with_donate(mut self, donate: Arc<DonateManager>) -> Self {
         self.donate = Some(donate);
+        self
+    }
+
+    /// Configures upstream retries, failover, and passive replica health cooldowns.
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.client = build_http_client(Some(policy.connect_timeout));
+        self.retry_policy = policy;
         self
     }
 }
@@ -681,6 +794,7 @@ async fn handle_non_status_request(
     // 6. Workload-mapped inference endpoints (local + LAN router), plus dynamic routes
     // advertised by running engines on their `/v1/models` card (`"routes": ["/v1/..."]`).
     let all_endpoints = ctx.route.endpoints().await;
+    ctx.health.prune(&all_endpoints);
     let (workload, route_pattern, local_candidates): (String, String, Vec<Upstream>) =
         if let Some((w, pat)) = match_workload_route(&method, &path) {
             let candidates = all_endpoints
@@ -744,9 +858,18 @@ async fn handle_non_status_request(
         && !voices_named
         && !(voice_write && local_candidates[0].workload != "speech");
 
-    let (target, forward_body): (Target, ProxyBody) = if sole {
-        let ep = local_candidates.into_iter().next().unwrap();
-        (local_target(&ep), incoming_body)
+    let selected: SelectedTarget = if sole {
+        let ep = &local_candidates[0];
+        let body = if parts.method == Method::GET || parts.method == Method::HEAD {
+            ForwardBody::Buffered(Bytes::new())
+        } else {
+            ForwardBody::Streaming(Some(incoming_body))
+        };
+        SelectedTarget {
+            target: local_target(ep),
+            local_model: Some(ep.model_name.clone()),
+            body,
+        }
     } else {
         match select_target(
             &parts,
@@ -754,15 +877,24 @@ async fn handle_non_status_request(
             &local_candidates,
             &remote_routes,
             router_key.as_deref(),
+            &ctx.health,
         )
         .await
         {
-            Ok((t, body)) => (t, body),
+            Ok(sel) => sel,
             Err(resp) => return resp,
         }
     };
 
-    forward_to_upstream(ctx, target, route_pattern, key_id, parts, forward_body).await
+    forward_to_upstream(
+        ctx,
+        selected,
+        &local_candidates,
+        route_pattern,
+        key_id,
+        parts,
+    )
+    .await
 }
 
 fn local_target(ep: &Upstream) -> Target {
@@ -860,25 +992,75 @@ fn is_safe_advertised_route(route: &str) -> bool {
 }
 
 /// The replica for an explicit `model`, or, without one, for the only model name present.
-/// Among replicas of that model: fewest in-flight requests, random among ties.
-fn resolve_local<'a>(candidates: &'a [Upstream], model: Option<&str>) -> Option<&'a Upstream> {
+/// Prefers healthy replicas with the fewest in-flight requests, failing open to cooled-down
+/// replicas when every candidate is in cooldown.
+fn resolve_local<'a>(
+    candidates: &'a [Upstream],
+    model: Option<&str>,
+    health: &UpstreamHealth,
+    now: Instant,
+) -> Option<&'a Upstream> {
     let first = candidates.first()?;
     match model {
-        Some(m) => pick_upstream(candidates, m),
+        Some(m) => pick_upstream_with_health(candidates, m, health, &[], now),
         None if candidates.iter().all(|c| c.model_name == first.model_name) => {
-            pick_upstream(candidates, &first.model_name)
+            pick_upstream_with_health(candidates, &first.model_name, health, &[], now)
         }
         None => None,
     }
 }
 
-/// Among upstreams serving `model`, the one with the fewest in-flight requests; random among ties.
-fn pick_upstream<'a>(candidates: &'a [Upstream], model: &str) -> Option<&'a Upstream> {
-    let serving = || candidates.iter().filter(|u| u.model_name == model);
-    let least = serving()
+/// Among untried upstreams serving `model`, picks the healthy replica with the fewest in-flight
+/// requests (random among ties). If all untried replicas are in cooldown, fails open to the one
+/// whose cooldown expires soonest.
+fn pick_upstream_with_health<'a>(
+    candidates: &'a [Upstream],
+    model: &str,
+    health: &UpstreamHealth,
+    excluded: &[String],
+    now: Instant,
+) -> Option<&'a Upstream> {
+    let eligible: Vec<&Upstream> = candidates
+        .iter()
+        .filter(|u| u.model_name == model && !excluded.iter().any(|e| e == &u.instance_id))
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+
+    let healthy: Vec<&Upstream> = eligible
+        .iter()
+        .copied()
+        .filter(|u| health.is_healthy(&u.instance_id, now))
+        .collect();
+    if !healthy.is_empty() {
+        return pick_least_in_flight(&healthy);
+    }
+
+    // All remaining replicas are in cooldown: fail open to the soonest-to-recover replica.
+    let earliest = eligible
+        .iter()
+        .filter_map(|u| health.cooldown_until(&u.instance_id))
+        .min();
+    let soonest: Vec<&Upstream> = match earliest {
+        Some(ts) => eligible
+            .iter()
+            .copied()
+            .filter(|u| health.cooldown_until(&u.instance_id) == Some(ts))
+            .collect(),
+        None => eligible,
+    };
+    pick_least_in_flight(&soonest)
+}
+
+fn pick_least_in_flight<'a>(pool: &[&'a Upstream]) -> Option<&'a Upstream> {
+    let least = pool
+        .iter()
         .map(|u| u.in_flight.load(Ordering::SeqCst))
         .min()?;
-    let tied: Vec<&Upstream> = serving()
+    let tied: Vec<&Upstream> = pool
+        .iter()
+        .copied()
         .filter(|u| u.in_flight.load(Ordering::SeqCst) == least)
         .collect();
     tied.choose(&mut rand::rng()).copied()
@@ -947,7 +1129,8 @@ async fn handle_realtime_request(
     } else {
         &candidates
     };
-    let Some(chosen) = resolve_local(pool, model.as_deref()).cloned() else {
+    let Some(chosen) = resolve_local(pool, model.as_deref(), &ctx.health, Instant::now()).cloned()
+    else {
         return model_not_found_response(pool, &[]);
     };
 
@@ -1003,35 +1186,45 @@ async fn handle_realtime_request(
         .begin()
         .count_upstream(Some(Arc::clone(&chosen.in_flight)));
 
-    let stream = match TcpStream::connect(chosen.authority.as_str()).await {
-        Ok(s) => s,
-        Err(_) => {
-            drop(in_flight_guard);
-            let elapsed = start_instant.elapsed().as_millis() as u64;
-            if chosen.meter {
-                ctx.metrics
-                    .end_request(
-                        &chosen.instance_id,
-                        "/v1/realtime",
-                        502,
-                        elapsed,
-                        None,
-                        key_id.as_deref(),
-                        now_epoch_ms(),
-                    )
-                    .await;
-            }
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                &json!({"error": "upstream unavailable"}),
-            );
+    let connect_fut = TcpStream::connect(chosen.authority.as_str());
+    let connect_res = if !ctx.retry_policy.connect_timeout.is_zero() {
+        match tokio::time::timeout(ctx.retry_policy.connect_timeout, connect_fut).await {
+            Ok(res) => res.ok(),
+            Err(_) => None,
         }
+    } else {
+        connect_fut.await.ok()
+    };
+    let Some(stream) = connect_res else {
+        ctx.health
+            .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
+        drop(in_flight_guard);
+        let elapsed = start_instant.elapsed().as_millis() as u64;
+        if chosen.meter {
+            ctx.metrics
+                .end_request(
+                    &chosen.instance_id,
+                    "/v1/realtime",
+                    502,
+                    elapsed,
+                    None,
+                    key_id.as_deref(),
+                    now_epoch_ms(),
+                )
+                .await;
+        }
+        return json_response(
+            StatusCode::BAD_GATEWAY,
+            &json!({"error": "upstream unavailable"}),
+        );
     };
 
     let (mut sender, conn) = match hyper::client::conn::http1::handshake(TokioIo::new(stream)).await
     {
         Ok(pair) => pair,
         Err(_) => {
+            ctx.health
+                .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
             drop(in_flight_guard);
             let elapsed = start_instant.elapsed().as_millis() as u64;
             if chosen.meter {
@@ -1061,6 +1254,8 @@ async fn handle_realtime_request(
     let mut upstream_resp = match sender.send_request(upstream_req).await {
         Ok(resp) => resp,
         Err(_) => {
+            ctx.health
+                .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
             drop(in_flight_guard);
             let elapsed = start_instant.elapsed().as_millis() as u64;
             if chosen.meter {
@@ -1085,6 +1280,12 @@ async fn handle_realtime_request(
 
     // 4. Non-101 relayed as normal response.
     let status = upstream_resp.status();
+    if is_retryable_status(status) {
+        ctx.health
+            .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
+    } else {
+        ctx.health.record_success(&chosen.instance_id);
+    }
     if status != StatusCode::SWITCHING_PROTOCOLS {
         let (resp_parts, resp_body) = upstream_resp.into_parts();
         let tracked = MetricsTrackingBody {
@@ -1192,19 +1393,50 @@ fn rewrite_ws_protocols(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+enum ForwardBody {
+    Buffered(Bytes),
+    Streaming(Option<ProxyBody>),
+}
+
+impl ForwardBody {
+    fn is_replayable(&self) -> bool {
+        matches!(self, Self::Buffered(_))
+    }
+
+    fn take_body(&mut self) -> Option<ProxyBody> {
+        match self {
+            Self::Buffered(bytes) => Some(full_body(bytes.clone())),
+            Self::Streaming(opt) => opt.take(),
+        }
+    }
+}
+
+struct SelectedTarget {
+    target: Target,
+    /// Resolved local model name when targeting a local/cluster upstream (enables failover).
+    local_model: Option<String>,
+    body: ForwardBody,
+}
+
 async fn select_target(
     parts: &http::request::Parts,
     incoming_body: ProxyBody,
     local_candidates: &[Upstream],
     remote_routes: &[RouterRoute],
     router_key: Option<&str>,
-) -> Result<(Target, ProxyBody), Response<ProxyBody>> {
+    health: &UpstreamHealth,
+) -> Result<SelectedTarget, Response<ProxyBody>> {
     // 1. Extract requested model from query string, multipart, or JSON body.
-    let (maybe_model, replay_body): (Option<String>, ProxyBody) = if let Some(query) =
+    let (maybe_model, replay_body): (Option<String>, ForwardBody) = if let Some(query) =
         parts.uri.query()
         && let Some(model) = query_param(query, "model")
     {
-        (Some(model), incoming_body)
+        let body = if parts.method == Method::GET || parts.method == Method::HEAD {
+            ForwardBody::Buffered(Bytes::new())
+        } else {
+            ForwardBody::Streaming(Some(incoming_body))
+        };
+        (Some(model), body)
     } else {
         let content_type = parts
             .headers
@@ -1219,40 +1451,47 @@ async fn select_target(
             // shortcut: buffers multipart to route, stream-scan when uploads exceed 100 MiB
             let bytes = read_limited_body(incoming_body, MAX_MULTIPART_BODY_BYTES).await?;
             let model = extract_multipart_model(content_type, bytes.clone()).await;
-            (model, full_body(bytes))
+            (model, ForwardBody::Buffered(bytes))
         } else if parts.method == Method::GET || parts.method == Method::HEAD {
-            (None, incoming_body)
+            (None, ForwardBody::Buffered(Bytes::new()))
         } else if content_type.to_ascii_lowercase().starts_with("image/") {
             // Raw image payload cannot carry a JSON `model` field; avoid buffering/parsing it.
-            (None, incoming_body)
+            (None, ForwardBody::Streaming(Some(incoming_body)))
         } else {
             // JSON body up to 64 MiB.
             let bytes = read_limited_body(incoming_body, MAX_JSON_BODY_BYTES).await?;
             let model = serde_json::from_slice::<Value>(&bytes)
                 .ok()
                 .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
-            (model, full_body(bytes))
+            (model, ForwardBody::Buffered(bytes))
         }
     };
 
+    let now = Instant::now();
+
     // 2. Resolve against local candidates first, then remote LAN routes.
     if let Some(model) = maybe_model {
-        if let Some(ep) = resolve_local(local_candidates, Some(&model)) {
-            return Ok((local_target(ep), replay_body));
+        if let Some(ep) = resolve_local(local_candidates, Some(&model), health, now) {
+            return Ok(SelectedTarget {
+                target: local_target(ep),
+                local_model: Some(ep.model_name.clone()),
+                body: replay_body,
+            });
         }
         if let Some(key) = router_key
             && let Some(route) = remote_routes.iter().find(|r| r.model == model)
         {
-            return Ok((
-                Target {
+            return Ok(SelectedTarget {
+                target: Target {
                     authority: route.addr.clone(),
                     bearer: key.to_string(),
                     instance_id: None,
                     in_flight: None,
                     meter: false,
                 },
-                replay_body,
-            ));
+                local_model: None,
+                body: replay_body,
+            });
         }
         return Err(model_not_found_response(local_candidates, remote_routes));
     }
@@ -1264,33 +1503,43 @@ async fn select_target(
             .filter(|ep| !card_flag(ep, "realtime"));
         if let Some(first) = files.next()
             && files.all(|ep| ep.model_name == first.model_name)
-            && let Some(ep) = pick_upstream(local_candidates, &first.model_name)
+            && let Some(ep) =
+                pick_upstream_with_health(local_candidates, &first.model_name, health, &[], now)
         {
-            return Ok((local_target(ep), replay_body));
+            return Ok(SelectedTarget {
+                target: local_target(ep),
+                local_model: Some(ep.model_name.clone()),
+                body: replay_body,
+            });
         }
     }
     // No model specified in request: unambiguous when every local candidate serves one model.
     let voice_write = is_voice_write(&parts.method, parts.uri.path());
-    if let Some(ep) = resolve_local(local_candidates, None)
+    if let Some(ep) = resolve_local(local_candidates, None, health, now)
         && !(voice_write && ep.workload != "speech")
     {
-        return Ok((local_target(ep), replay_body));
+        return Ok(SelectedTarget {
+            target: local_target(ep),
+            local_model: Some(ep.model_name.clone()),
+            body: replay_body,
+        });
     }
     if local_candidates.is_empty()
         && remote_routes.len() == 1
         && !voice_write
         && let Some(key) = router_key
     {
-        return Ok((
-            Target {
+        return Ok(SelectedTarget {
+            target: Target {
                 authority: remote_routes[0].addr.clone(),
                 bearer: key.to_string(),
                 instance_id: None,
                 in_flight: None,
                 meter: false,
             },
-            replay_body,
-        ));
+            local_model: None,
+            body: replay_body,
+        });
     }
 
     Err(model_not_found_response(local_candidates, remote_routes))
@@ -1350,14 +1599,11 @@ fn model_not_found_response(
     )
 }
 
-async fn forward_to_upstream(
-    ctx: ProxyContext,
-    target: Target,
-    route_pattern: String,
-    key_id: Option<String>,
-    parts: http::request::Parts,
+fn build_upstream_request(
+    target: &Target,
+    parts: &http::request::Parts,
     body: ProxyBody,
-) -> Response<ProxyBody> {
+) -> Result<Request<ProxyBody>, Response<ProxyBody>> {
     let path_and_query = parts
         .uri
         .path_and_query()
@@ -1365,14 +1611,16 @@ async fn forward_to_upstream(
         .unwrap_or("/");
     let upstream_uri_str = format!("http://{}{}", target.authority, path_and_query);
     let Ok(upstream_uri) = upstream_uri_str.parse::<Uri>() else {
-        return json_response(
+        return Err(json_response(
             StatusCode::BAD_GATEWAY,
             &json!({"error": "bad upstream uri"}),
-        );
+        ));
     };
 
     let is_remote = target.instance_id.is_none();
-    let mut req_builder = Request::builder().method(parts.method).uri(upstream_uri);
+    let mut req_builder = Request::builder()
+        .method(parts.method.clone())
+        .uri(upstream_uri);
     if let Some(headers) = req_builder.headers_mut() {
         for (name, val) in &parts.headers {
             if should_strip_header(name) {
@@ -1394,15 +1642,40 @@ async fn forward_to_upstream(
         }
     }
 
-    let Ok(upstream_req) = req_builder.body(body) else {
-        return json_response(
+    req_builder.body(body).map_err(|_| {
+        json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &json!({"error": "failed to build upstream request"}),
-        );
-    };
+        )
+    })
+}
+
+async fn forward_to_upstream(
+    ctx: ProxyContext,
+    selected: SelectedTarget,
+    local_candidates: &[Upstream],
+    route_pattern: String,
+    key_id: Option<String>,
+    parts: http::request::Parts,
+) -> Response<ProxyBody> {
+    let SelectedTarget {
+        mut target,
+        local_model,
+        mut body,
+    } = selected;
 
     // Remote LAN router forwarding: 3 s connect timeout, 502 on error, no local metrics.
-    if is_remote {
+    if target.instance_id.is_none() {
+        let Some(req_body) = body.take_body() else {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": "missing request body"}),
+            );
+        };
+        let upstream_req = match build_upstream_request(&target, &parts, req_body) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
         let upstream_resp = match ctx.remote_client.request(upstream_req).await {
             Ok(resp) => resp,
             Err(_) => {
@@ -1431,86 +1704,140 @@ async fn forward_to_upstream(
         });
     }
 
-    let instance_id = target.instance_id.unwrap();
-    let meter = target.meter;
-    let start_instant = Instant::now();
-    let req_start_epoch_ms = now_epoch_ms();
-    if let Some(ref donate) = ctx.donate {
-        donate.mark_busy();
-    }
-    let in_flight_guard = ctx.idle.begin().count_upstream(target.in_flight);
+    let mut tried: Vec<String> = Vec::new();
+    let mut retries_used: usize = 0;
 
-    let upstream_resp = match ctx.client.request(upstream_req).await {
-        Ok(resp) => resp,
-        Err(_) => {
-            drop(in_flight_guard);
-            let elapsed = start_instant.elapsed().as_millis() as u64;
-            if meter {
-                ctx.metrics
-                    .end_request(
-                        &instance_id,
-                        &route_pattern,
-                        502,
-                        elapsed,
-                        None,
-                        key_id.as_deref(),
-                        now_epoch_ms(),
-                    )
-                    .await;
-            }
+    loop {
+        let instance_id = target.instance_id.clone().unwrap();
+        tried.push(instance_id.clone());
+        let Some(req_body) = body.take_body() else {
             return json_response(
-                StatusCode::BAD_GATEWAY,
-                &json!({"error": "upstream unavailable"}),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": "missing request body"}),
             );
+        };
+        let upstream_req = match build_upstream_request(&target, &parts, req_body) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
+
+        let meter = target.meter;
+        let start_instant = Instant::now();
+        let req_start_epoch_ms = now_epoch_ms();
+        if let Some(ref donate) = ctx.donate {
+            donate.mark_busy();
         }
-    };
+        let in_flight_guard = ctx.idle.begin().count_upstream(target.in_flight.take());
 
-    let status = upstream_resp.status();
-    let status_u16 = status.as_u16();
-    let (resp_parts, resp_body) = upstream_resp.into_parts();
-    let is_streaming = is_sse_content_type(&resp_parts.headers);
-    let is_gen_2xx = is_generation_route(&route_pattern) && (200..=299).contains(&status_u16);
+        let upstream_resp = match ctx.client.request(upstream_req).await {
+            Ok(resp) => resp,
+            Err(_) => {
+                drop(in_flight_guard);
+                let now = Instant::now();
+                ctx.health
+                    .record_failure(&instance_id, &ctx.retry_policy, now);
+                if retries_used < ctx.retry_policy.max_retries
+                    && body.is_replayable()
+                    && let Some(model) = local_model.as_deref()
+                    && let Some(next_ep) =
+                        pick_upstream_with_health(local_candidates, model, &ctx.health, &tried, now)
+                {
+                    retries_used += 1;
+                    target = local_target(next_ep);
+                    continue;
+                }
+                let elapsed = start_instant.elapsed().as_millis() as u64;
+                if meter {
+                    ctx.metrics
+                        .end_request(
+                            &instance_id,
+                            &route_pattern,
+                            502,
+                            elapsed,
+                            None,
+                            key_id.as_deref(),
+                            now_epoch_ms(),
+                        )
+                        .await;
+                }
+                return json_response(
+                    StatusCode::BAD_GATEWAY,
+                    &json!({"error": "upstream unavailable"}),
+                );
+            }
+        };
 
-    if meter && is_gen_2xx && !is_streaming {
-        let headers_epoch_ms =
-            req_start_epoch_ms.saturating_add(start_instant.elapsed().as_millis() as u64);
-        ctx.metrics
-            .record_busy_interval_sync(&instance_id, req_start_epoch_ms, headers_epoch_ms);
-    }
-
-    let tracked = MetricsTrackingBody {
-        inner: resp_body,
-        metrics: Arc::clone(&ctx.metrics),
-        meter,
-        instance_id,
-        route: route_pattern,
-        key_id,
-        status: status_u16,
-        started_at: start_instant,
-        req_start_epoch_ms,
-        track_streaming_metrics: is_gen_2xx && is_streaming,
-        first_byte_ms: None,
-        sse_pending: Vec::new(),
-        busy_started: false,
-        finished: false,
-        _in_flight: Some(in_flight_guard),
-    };
-
-    let mut out = Response::builder().status(status);
-    if let Some(headers) = out.headers_mut() {
-        for (name, val) in &resp_parts.headers {
-            if is_hop_by_hop(name) {
+        let status = upstream_resp.status();
+        if is_retryable_status(status) {
+            let now = Instant::now();
+            ctx.health
+                .record_failure(&instance_id, &ctx.retry_policy, now);
+            if ctx.retry_policy.retry_5xx
+                && retries_used < ctx.retry_policy.max_retries
+                && body.is_replayable()
+                && let Some(model) = local_model.as_deref()
+                && let Some(next_ep) =
+                    pick_upstream_with_health(local_candidates, model, &ctx.health, &tried, now)
+            {
+                drop(upstream_resp);
+                drop(in_flight_guard);
+                retries_used += 1;
+                target = local_target(next_ep);
                 continue;
             }
-            headers.append(name.clone(), val.clone());
+        } else {
+            ctx.health.record_success(&instance_id);
         }
+
+        let status_u16 = status.as_u16();
+        let (resp_parts, resp_body) = upstream_resp.into_parts();
+        let is_streaming = is_sse_content_type(&resp_parts.headers);
+        let is_gen_2xx = is_generation_route(&route_pattern) && (200..=299).contains(&status_u16);
+
+        if meter && is_gen_2xx && !is_streaming {
+            let headers_epoch_ms =
+                req_start_epoch_ms.saturating_add(start_instant.elapsed().as_millis() as u64);
+            ctx.metrics.record_busy_interval_sync(
+                &instance_id,
+                req_start_epoch_ms,
+                headers_epoch_ms,
+            );
+        }
+
+        let tracked = MetricsTrackingBody {
+            inner: resp_body,
+            metrics: Arc::clone(&ctx.metrics),
+            meter,
+            instance_id,
+            route: route_pattern,
+            key_id,
+            status: status_u16,
+            started_at: start_instant,
+            req_start_epoch_ms,
+            track_streaming_metrics: is_gen_2xx && is_streaming,
+            first_byte_ms: None,
+            sse_pending: Vec::new(),
+            busy_started: false,
+            finished: false,
+            _in_flight: Some(in_flight_guard),
+        };
+
+        let mut out = Response::builder().status(status);
+        if let Some(headers) = out.headers_mut() {
+            for (name, val) in &resp_parts.headers {
+                if is_hop_by_hop(name) {
+                    continue;
+                }
+                headers.append(name.clone(), val.clone());
+            }
+        }
+        return out.body(tracked.boxed()).unwrap_or_else(|_| {
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": "response error"}),
+            )
+        });
     }
-    out.body(tracked.boxed()).unwrap_or_else(|_| {
-        json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &json!({"error": "response error"}),
-        )
-    })
 }
 
 const MAX_SSE_PRE_TOKEN_LINE_BYTES: usize = 64 * 1024;
@@ -1939,11 +2266,15 @@ mod tests {
         };
         let resp = forward_to_upstream(
             ctx.clone(),
-            target,
+            SelectedTarget {
+                target,
+                local_model: None,
+                body: ForwardBody::Streaming(Some(body)),
+            },
+            &[],
             route_pattern.to_string(),
             None,
             parts,
-            body,
         )
         .await;
         let (status, _) = drain_response(resp).await;
@@ -1966,17 +2297,18 @@ mod tests {
     #[tokio::test]
     async fn select_target_prefers_least_in_flight_replica() {
         let candidates = [upstream("busy", 3), upstream("idle", 1)];
+        let health = UpstreamHealth::default();
         for _ in 0..20 {
             let req = Request::builder()
                 .method(Method::POST)
                 .body(full_body(Bytes::from_static(br#"{"model":"m"}"#)))
                 .unwrap();
             let (parts, body) = req.into_parts();
-            let (target, _) = select_target(&parts, body, &candidates, &[], None)
+            let selected = select_target(&parts, body, &candidates, &[], None, &health)
                 .await
                 .ok()
                 .unwrap();
-            assert_eq!(target.instance_id.as_deref(), Some("idle"));
+            assert_eq!(selected.target.instance_id.as_deref(), Some("idle"));
         }
     }
 
@@ -2539,17 +2871,31 @@ mod tests {
             u.model_name = model.to_string();
             u
         };
+        let health = UpstreamHealth::default();
+        let now = Instant::now();
         let replicas = [ep("busy", "a", 3), ep("idle", "a", 0)];
-        assert_eq!(resolve_local(&replicas, None).unwrap().instance_id, "idle");
         assert_eq!(
-            resolve_local(&replicas, Some("a")).unwrap().instance_id,
+            resolve_local(&replicas, None, &health, now)
+                .unwrap()
+                .instance_id,
             "idle"
         );
-        assert!(resolve_local(&replicas, Some("b")).is_none());
+        assert_eq!(
+            resolve_local(&replicas, Some("a"), &health, now)
+                .unwrap()
+                .instance_id,
+            "idle"
+        );
+        assert!(resolve_local(&replicas, Some("b"), &health, now).is_none());
         let names = [ep("x", "a", 0), ep("y", "b", 0)];
-        assert!(resolve_local(&names, None).is_none());
-        assert_eq!(resolve_local(&names, Some("b")).unwrap().instance_id, "y");
-        assert!(resolve_local(&[], None).is_none());
+        assert!(resolve_local(&names, None, &health, now).is_none());
+        assert_eq!(
+            resolve_local(&names, Some("b"), &health, now)
+                .unwrap()
+                .instance_id,
+            "y"
+        );
+        assert!(resolve_local(&[], None, &health, now).is_none());
     }
 
     #[test]
@@ -2971,5 +3317,198 @@ mod tests {
         assert_eq!(prepared.buckets[0].routes[0].route, "/v1/rerank");
 
         server.abort();
+    }
+
+    #[test]
+    fn health_cooldown_skips_unhealthy_and_fails_open_when_all_cooled_down() {
+        let health = UpstreamHealth::default();
+        let policy = RetryPolicy {
+            unhealthy_threshold: 2,
+            cooldown: Duration::from_secs(30),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let replicas = [upstream("r0", 0), upstream("r1", 5)];
+
+        // One failure is below threshold: r0 is still healthy and preferred over busier r1.
+        health.record_failure("r0", &policy, t0);
+        assert!(health.is_healthy("r0", t0));
+        assert_eq!(
+            pick_upstream_with_health(&replicas, "m", &health, &[], t0)
+                .unwrap()
+                .instance_id,
+            "r0"
+        );
+
+        // Second consecutive failure puts r0 into cooldown: r1 is selected despite higher load.
+        health.record_failure("r0", &policy, t0);
+        assert!(!health.is_healthy("r0", t0));
+        assert_eq!(
+            pick_upstream_with_health(&replicas, "m", &health, &[], t0)
+                .unwrap()
+                .instance_id,
+            "r1"
+        );
+
+        // If r1 also enters cooldown later, fail-open picks r0 (soonest cooldown expiry).
+        let t1 = t0 + Duration::from_secs(5);
+        health.record_failure("r1", &policy, t1);
+        health.record_failure("r1", &policy, t1);
+        assert_eq!(
+            pick_upstream_with_health(&replicas, "m", &health, &[], t1)
+                .unwrap()
+                .instance_id,
+            "r0"
+        );
+
+        // After r0's cooldown elapses, it is healthy again; a success resets failure state.
+        let t_after = t0 + Duration::from_secs(31);
+        assert!(health.is_healthy("r0", t_after));
+        health.record_success("r1");
+        assert!(health.is_healthy("r1", t1));
+    }
+
+    #[tokio::test]
+    async fn proxy_fails_over_on_connect_error_and_503_and_cools_down_bad_replica() {
+        async fn spawn_status_server(
+            status_line: &'static str,
+            body: &'static str,
+        ) -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_c = Arc::clone(&hits);
+            let task = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    hits_c.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                }
+            });
+            (addr, hits, task)
+        }
+
+        // Reserve a closed port to simulate a dead replica.
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+
+        let (bad503_addr, bad503_hits, bad503_task) =
+            spawn_status_server("503 Service Unavailable", r#"{"error":"overloaded"}"#).await;
+        let (ok_addr, ok_hits, ok_task) =
+            spawn_status_server("200 OK", r#"{"choices":[{"message":{"content":"hi"}}]}"#).await;
+        let (err400_addr, err400_hits, err400_task) =
+            spawn_status_server("400 Bad Request", r#"{"error":"bad prompt"}"#).await;
+
+        struct StaticEndpoints(Vec<Upstream>);
+        impl RouteTable for StaticEndpoints {
+            fn settings(&self) -> BoxFuture<'_, DesiredSettings> {
+                Box::pin(async { DesiredSettings::default() })
+            }
+            fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings> {
+                watch::channel(DesiredSettings::default()).1
+            }
+            fn decoded_api_keys(&self) -> BoxFuture<'_, Vec<DecodedApiKey>> {
+                Box::pin(async { vec![] })
+            }
+            fn endpoints(&self) -> BoxFuture<'_, Vec<Upstream>> {
+                let eps = self.0.clone();
+                Box::pin(async move { eps })
+            }
+            fn router(&self) -> BoxFuture<'_, Option<RouterSpec>> {
+                Box::pin(async { None })
+            }
+            fn health_instances(&self) -> BoxFuture<'_, Vec<HealthInstance>> {
+                Box::pin(async { vec![] })
+            }
+            fn set_proxy_error(&self, _: Option<String>) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let make_ep = |id: &str, addr: SocketAddr, in_flight: usize| Upstream {
+            instance_id: id.into(),
+            model_name: "qwen".into(),
+            workload: "llm".into(),
+            authority: addr.to_string(),
+            bearer: "tok".into(),
+            model_card: None,
+            in_flight: Arc::new(AtomicUsize::new(in_flight)),
+            meter: true,
+        };
+
+        let chat_req = || {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/chat/completions")
+                .header(CONTENT_TYPE, "application/json")
+                .body(full_body(Bytes::from_static(
+                    br#"{"model":"qwen","messages":[{"role":"user","content":"hi"}]}"#,
+                )))
+                .unwrap()
+        };
+        let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+        // 1. Dead replica (preferred by lower in_flight) + 503 replica -> fails over to ok replica.
+        let mut ctx = test_proxy_context(MetricsStore::new()).with_retry_policy(RetryPolicy {
+            max_retries: 2,
+            retry_5xx: true,
+            unhealthy_threshold: 1,
+            cooldown: Duration::from_secs(60),
+            connect_timeout: Duration::from_secs(2),
+        });
+        ctx.route = Arc::new(StaticEndpoints(vec![
+            make_ep("dead", dead_addr, 0),
+            make_ep("bad503", bad503_addr, 1),
+            make_ep("ok", ok_addr, 2),
+        ]));
+
+        let resp = handle_request(ctx.clone(), peer, chat_req()).await;
+        let (status, _) = drain_response(resp).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bad503_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(ok_hits.load(Ordering::SeqCst), 1);
+
+        // 2. Both dead and bad503 hit threshold=1 and are now in cooldown; next request goes straight to ok.
+        let resp2 = handle_request(ctx.clone(), peer, chat_req()).await;
+        let (status2, _) = drain_response(resp2).await;
+        assert_eq!(status2, StatusCode::OK);
+        assert_eq!(bad503_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(ok_hits.load(Ordering::SeqCst), 2);
+
+        // 3. With max_retries=0, dead replica is NOT retried and returns 502.
+        let mut no_retry = test_proxy_context(MetricsStore::new()).with_retry_policy(RetryPolicy {
+            max_retries: 0,
+            ..Default::default()
+        });
+        no_retry.route = Arc::new(StaticEndpoints(vec![
+            make_ep("dead", dead_addr, 0),
+            make_ep("ok", ok_addr, 5),
+        ]));
+        let resp_502 = handle_request(no_retry, peer, chat_req()).await;
+        assert_eq!(resp_502.status(), StatusCode::BAD_GATEWAY);
+
+        // 4. Non-retryable 400 is returned immediately without failover.
+        let mut ctx400 = test_proxy_context(MetricsStore::new());
+        ctx400.route = Arc::new(StaticEndpoints(vec![
+            make_ep("err400", err400_addr, 0),
+            make_ep("ok", ok_addr, 5),
+        ]));
+        let resp_400 = handle_request(ctx400, peer, chat_req()).await;
+        assert_eq!(resp_400.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(err400_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(ok_hits.load(Ordering::SeqCst), 2);
+
+        bad503_task.abort();
+        ok_task.abort();
+        err400_task.abort();
     }
 }
