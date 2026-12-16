@@ -94,7 +94,7 @@ pub fn warn_if_root_link(paths: &Paths) {
         if root_in_foreign_dir(nix::unistd::geteuid().as_raw(), meta.uid()) {
             let user = system_user_name();
             eprintln!(
-                "kindling: linking as root. Files in {} are handed to {user} so the daemon can read them; prefer: sudo -u {user} kindling link",
+                "kindling: linking as root. Files in {} are handed to {user} so the daemon can read them; prefer: sudo -u {user} kindling auth link",
                 paths.root().display()
             );
         }
@@ -228,7 +228,7 @@ pub fn unlink_machine(paths: &Paths) -> Result<bool> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
                 bail!(
-                    "permission denied removing {}. For a system install, run: sudo -u {} kindling unlink",
+                    "permission denied removing {}. For a system install, run: sudo -u {} kindling auth unlink",
                     path.display(),
                     system_user_name()
                 );

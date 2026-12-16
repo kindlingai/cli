@@ -142,7 +142,7 @@ pub async fn collect_doctor_report(
             severity: "warn".to_string(),
             check: "tesserax".to_string(),
             message: "tesserax inference runtime is not installed yet.".to_string(),
-            remediation: Some("Run: kindling components install tesserax".to_string()),
+            remediation: Some("Run: kindling system components install tesserax".to_string()),
         });
     }
     if !gpu_supported {
@@ -232,7 +232,7 @@ pub async fn collect_doctor_report(
             check: "daemon".to_string(),
             message: "Kindling background daemon is not running.".to_string(),
             remediation: Some(
-                "Run `kindling serve <model> -d` or `kindling daemon run` to start local serving."
+                "Run `kindling serve <model> -d` or `kindling system daemon run` to start local serving."
                     .to_string(),
             ),
         });

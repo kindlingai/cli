@@ -33,7 +33,7 @@ fn cli_components_status_and_verify_output() {
 
     // Empty state: status lists all 5 allowed components, verify exits 0 with no installed components.
     let status_out = Command::new(kindling_bin())
-        .args(["components", "status", "--state-dir"])
+        .args(["system", "components", "status", "--state-dir"])
         .arg(&root)
         .output()
         .expect("run kindling components status");
@@ -51,7 +51,7 @@ fn cli_components_status_and_verify_output() {
     }
 
     let verify_empty = Command::new(kindling_bin())
-        .args(["components", "verify", "--state-dir"])
+        .args(["system", "components", "verify", "--state-dir"])
         .arg(&root)
         .output()
         .expect("run kindling components verify");
@@ -73,7 +73,7 @@ fn cli_components_status_and_verify_output() {
     repoint_component_current(&paths, "tesserax", "0.6.12").unwrap();
 
     let status_json = Command::new(kindling_bin())
-        .args(["components", "status", "--json", "--state-dir"])
+        .args(["system", "components", "status", "--json", "--state-dir"])
         .arg(&root)
         .output()
         .expect("run kindling components status --json");
@@ -88,7 +88,7 @@ fn cli_components_status_and_verify_output() {
     assert_eq!(tesserax_entry["active_version"], "0.6.12");
 
     let verify_fail = Command::new(kindling_bin())
-        .args(["components", "verify", "--state-dir"])
+        .args(["system", "components", "verify", "--state-dir"])
         .arg(&root)
         .output()
         .expect("run kindling components verify on unsigned component");

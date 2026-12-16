@@ -216,7 +216,7 @@ pub fn validate_mentat_network(
     })
 }
 
-/// Picks the preferred local LAN IPv4 address for standalone `kindling mesh init`.
+/// Picks the preferred local LAN IPv4 address for standalone `kindling system mesh init`.
 pub fn default_lan_bind_ip(ifaces: &[Interface]) -> Option<Ipv4Addr> {
     let mut fallback = None;
     for iface in ifaces {
@@ -958,7 +958,7 @@ pub async fn stop_pid_file(pid_file: &Path, grace: Duration) -> bool {
 }
 
 /// Inspects `<state>/mentat/mesh.toml` + `mentatd.pid` + HTTP `/healthz` to detect
-/// whether a standalone `kindling mesh up` daemon is actively running on this host.
+/// whether a standalone `kindling system mesh up` daemon is actively running on this host.
 pub async fn detect_running_standalone_mentat(paths: &Paths) -> Option<MentatEndpoints> {
     let cfg = load_mesh_config(paths).ok()??;
     let bind: Ipv4Addr = cfg.bind.parse().ok()?;

@@ -369,7 +369,7 @@ async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Re
     }
     if is_offline_mode() {
         bail!(
-            "tesserax binary not found and KINDLING_OFFLINE is set. Install it with `kindling components import <bundle>` or pass `--tesserax <path>`."
+            "tesserax binary not found and KINDLING_OFFLINE is set. Install it with `kindling system components import <bundle>` or pass `--tesserax <path>`."
         );
     }
 
@@ -400,7 +400,7 @@ async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Re
     .await
     .map_err(|e| {
         anyhow::anyhow!(
-            "tesserax is not installed and automatic download failed: {e}\nRun `kindling components install tesserax` or pass `--tesserax <path>`."
+            "tesserax is not installed and automatic download failed: {e}\nRun `kindling system components install tesserax` or pass `--tesserax <path>`."
         )
     })
 }
@@ -453,7 +453,7 @@ pub async fn resolve_realmark_script(
                 return Ok((cached, ver));
             }
             bail!(
-                "realmark component not installed and KINDLING_OFFLINE is set. Import a bundle with `kindling components import <bundle>` or pass `--realmark <path>`."
+                "realmark component not installed and KINDLING_OFFLINE is set. Import a bundle with `kindling system components import <bundle>` or pass `--realmark <path>`."
             );
         }
         let vdir = paths.component_version_dir(COMPONENT_REALMARK, requested);
@@ -473,7 +473,7 @@ pub async fn resolve_realmark_script(
         .await
         .map_err(|e| {
             anyhow::anyhow!(
-                "failed to ensure signed realmark component ({requested}): {e}\nRun `kindling components install realmark` or pass `--realmark <path>`."
+                "failed to ensure signed realmark component ({requested}): {e}\nRun `kindling system components install realmark` or pass `--realmark <path>`."
             )
         })?;
     let ver = infer_component_version(paths, &path).or_else(|| {

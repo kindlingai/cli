@@ -212,8 +212,9 @@ enum Commands {
         #[arg(long)]
         tesserax: Option<PathBuf>,
     },
-    /// List running local model instances and daemon status.
-    Ps {
+    /// Show daemon status and running model instances.
+    #[command(visible_alias = "ps")]
+    Status {
         /// Output machine-readable JSON.
         #[arg(long)]
         json: bool,
@@ -232,59 +233,6 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Inspect hardware, GPU backend, RDMA, memlock, components, and daemon health.
-    #[command(visible_alias = "hw")]
-    Doctor {
-        /// Output machine-readable JSON.
-        #[arg(long)]
-        json: bool,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Explicit path to the tesserax binary.
-        #[arg(long)]
-        tesserax: Option<PathBuf>,
-    },
-    /// Browse, fetch, size, and validate Kindling recipes.
-    Recipes {
-        #[command(subcommand)]
-        action: RecipeCommands,
-    },
-    /// Manage cached model weights and Hugging Face credentials.
-    Models {
-        #[command(subcommand)]
-        action: ModelCommands,
-    },
-    /// Manage the local Mentat LAN mesh daemon and optional router.
-    #[command(visible_alias = "mentat")]
-    Mesh {
-        #[command(subcommand)]
-        action: MeshCommands,
-    },
-    /// Manage the local LAN weight distribution daemon (model-loader).
-    Loader {
-        #[command(subcommand)]
-        action: LoaderCommands,
-    },
-    /// Manage the local Kindling daemon process.
-    Daemon {
-        #[command(subcommand)]
-        action: DaemonCommands,
-    },
-    /// Manage your Kindling account credentials.
-    Auth {
-        #[command(subcommand)]
-        action: AuthCommands,
-    },
-    /// Show the running daemon's local status.
-    Status {
-        /// Output machine-readable JSON.
-        #[arg(long)]
-        json: bool,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-    },
     /// Show daemon or model instance logs.
     Logs {
         /// Optional model name, catalog ID, or instance ID (omit for daemon.log).
@@ -299,57 +247,48 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Link this machine to Kindling Portal for managed deployment and fleet sync.
-    Link {
-        /// Adopt running local.toml instances into Portal desired state on link.
-        #[arg(long, conflicts_with = "replace")]
-        adopt: bool,
-        /// Clear local.toml instances and let Portal desired state take over.
-        #[arg(long, conflicts_with = "adopt")]
-        replace: bool,
-        /// Display name for this machine in Portal.
-        #[arg(long)]
-        name: Option<String>,
-        /// Use the legacy device-code link flow instead of direct CLI-token linking.
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
-        code: Option<String>,
-        /// Override the Portal base URL.
-        #[arg(long)]
-        portal: Option<String>,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Explicit path to the tesserax binary for hardware probing.
-        #[arg(long)]
-        tesserax: Option<PathBuf>,
+    /// Browse, fetch, size, and validate Kindling recipes.
+    Recipes {
+        #[command(subcommand)]
+        action: RecipeCommands,
     },
-    /// Unlink this machine from Kindling Portal and return to standalone mode (keeps cached weights).
-    Unlink {
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-    },
-    /// Stop and remove the Kindling service, binary symlink, and optionally state directory.
-    Uninstall {
-        /// Delete the state directory (credentials, logs, cached weights, and versions).
-        #[arg(long)]
-        purge: bool,
-        /// Uninstall the system service.
-        #[arg(long, conflicts_with = "user")]
-        system: bool,
-        /// Uninstall the user service.
-        #[arg(long, conflicts_with = "system")]
-        user: bool,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
+    /// Manage cached model weights and Hugging Face credentials.
+    Models {
+        #[command(subcommand)]
+        action: ModelCommands,
     },
     /// Benchmark a recipe (managed tesserax) or an OpenAI-compatible endpoint with Realmark.
     Bench(Box<BenchCliArgs>),
-    /// Manage signed runtime components (tesserax, model-loader, mentat, exlr8enc, realmark).
-    Components {
+    /// Manage your Kindling account credentials and machine Portal link.
+    Auth {
         #[command(subcommand)]
-        action: ComponentCommands,
+        action: AuthCommands,
+    },
+    /// Watch for Campfire encoding jobs, or manage contributions with a subcommand.
+    #[command(args_conflicts_with_subcommands = true)]
+    Campfire {
+        #[command(subcommand)]
+        action: Option<CampfireCommands>,
+        #[command(flatten)]
+        encode: Box<EncodeArgs>,
+    },
+    /// Inspect hardware, GPU backend, RDMA, memlock, components, and daemon health.
+    #[command(visible_alias = "hw")]
+    Doctor {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        /// Explicit path to the tesserax binary.
+        #[arg(long)]
+        tesserax: Option<PathBuf>,
+    },
+    /// Manage local Kindling system services and runtime components.
+    System {
+        #[command(subcommand)]
+        action: SystemCommands,
     },
     /// Check for or apply CLI updates (package-manager aware).
     Update {
@@ -369,13 +308,92 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Watch for Campfire encoding jobs, or manage contributions with a subcommand.
-    #[command(args_conflicts_with_subcommands = true)]
-    Campfire {
+    /// Stop and remove the Kindling service, binary symlink, and optionally state directory.
+    Uninstall {
+        /// Delete the state directory (credentials, logs, cached weights, and versions).
+        #[arg(long)]
+        purge: bool,
+        /// Uninstall the system service.
+        #[arg(long, conflicts_with = "user")]
+        system: bool,
+        /// Uninstall the user service.
+        #[arg(long, conflicts_with = "system")]
+        user: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Hidden compatibility alias for `kindling system daemon` (used by existing OS services and installers).
+    #[command(hide = true)]
+    Daemon {
         #[command(subcommand)]
-        action: Option<CampfireCommands>,
-        #[command(flatten)]
-        encode: Box<EncodeArgs>,
+        action: DaemonCommands,
+    },
+    /// Hidden compatibility alias for `kindling system components` (used by existing installers).
+    #[command(hide = true)]
+    Components {
+        #[command(subcommand)]
+        action: ComponentCommands,
+    },
+    /// Hidden compatibility alias for `kindling auth link` (used by existing installers and Portal UI).
+    #[command(hide = true)]
+    Link(LinkArgs),
+    /// Hidden compatibility alias for `kindling auth unlink`.
+    #[command(hide = true)]
+    Unlink {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+struct LinkArgs {
+    /// Adopt running local.toml instances into Portal desired state on link.
+    #[arg(long, conflicts_with = "replace")]
+    adopt: bool,
+    /// Clear local.toml instances and let Portal desired state take over.
+    #[arg(long, conflicts_with = "adopt")]
+    replace: bool,
+    /// Display name for this machine in Portal.
+    #[arg(long)]
+    name: Option<String>,
+    /// Use the legacy device-code link flow instead of direct CLI-token linking.
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    code: Option<String>,
+    /// Override the Portal base URL.
+    #[arg(long)]
+    portal: Option<String>,
+    /// Override the state directory path.
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// Explicit path to the tesserax binary for hardware probing.
+    #[arg(long)]
+    tesserax: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum SystemCommands {
+    /// Manage signed runtime components (tesserax, model-loader, mentat, exlr8enc, realmark).
+    Components {
+        #[command(subcommand)]
+        action: ComponentCommands,
+    },
+    /// Manage the local Kindling daemon process.
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonCommands,
+    },
+    /// Manage the local Mentat LAN mesh daemon and optional router.
+    #[command(visible_alias = "mentat")]
+    Mesh {
+        #[command(subcommand)]
+        action: MeshCommands,
+    },
+    /// Manage the local LAN weight distribution daemon (model-loader).
+    Loader {
+        #[command(subcommand)]
+        action: LoaderCommands,
     },
 }
 
@@ -395,7 +413,7 @@ enum AuthCommands {
     },
     /// Revoke user CLI credentials and remove credentials.json.
     Logout {
-        /// Also unlink this machine from Kindling Portal (equivalent to `kindling unlink`).
+        /// Also unlink this machine from Kindling Portal (equivalent to `kindling auth unlink`).
         #[arg(long)]
         machine: bool,
         /// Revoke CLI credentials and unlink this machine.
@@ -416,6 +434,14 @@ enum AuthCommands {
         /// Override the Portal base URL.
         #[arg(long)]
         portal: Option<String>,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Link this machine to Kindling Portal for managed deployment and fleet sync.
+    Link(LinkArgs),
+    /// Unlink this machine from Kindling Portal and return to standalone mode (keeps cached weights).
+    Unlink {
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -1173,7 +1199,7 @@ async fn main() -> Result<()> {
                        kindling run ./recipe.toml\n  \
                        kindling run <recipe-id> \"Hello\"\n\n\
                      To run the background host daemon directly, use:\n  \
-                       kindling daemon run"
+                       kindling system daemon run"
                 );
                 Ok(())
             }
@@ -1221,22 +1247,27 @@ async fn main() -> Result<()> {
             )
             .await
         }
-        Commands::Ps { json, state_dir } => cmd_ps(json, state_dir).await,
+        Commands::Status { json, state_dir } => cmd_status(json, state_dir).await,
         Commands::Stop {
             target,
             all,
             state_dir,
         } => cmd_stop(target, all, state_dir).await,
-        Commands::Doctor {
-            json,
+        Commands::Logs {
+            target,
+            lines,
+            follow,
             state_dir,
-            tesserax,
-        } => cmd_doctor(json, state_dir, tesserax).await,
+        } => cmd_logs(target, lines, follow, state_dir).await,
         Commands::Recipes { action } => cmd_recipes(action).await,
         Commands::Models { action } => cmd_models(action).await,
-        Commands::Mesh { action } => cmd_mesh(action).await,
-        Commands::Loader { action } => cmd_loader(action).await,
-        Commands::Daemon { action } => cmd_daemon(action).await,
+        Commands::Bench(bench_args) => {
+            let code = run_bench(*bench_args).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Commands::Auth { action } => match action {
             AuthCommands::Login {
                 device,
@@ -1254,23 +1285,23 @@ async fn main() -> Result<()> {
                 portal,
                 state_dir,
             } => cmd_whoami(json, portal, state_dir).await,
+            AuthCommands::Link(args) => cmd_link(args).await,
+            AuthCommands::Unlink { state_dir } => cmd_unlink(state_dir).await,
         },
-        Commands::Status { json, state_dir } => cmd_status(json, state_dir).await,
-        Commands::Logs {
-            target,
-            lines,
-            follow,
-            state_dir,
-        } => cmd_logs(target, lines, follow, state_dir).await,
-        Commands::Link {
-            adopt,
-            replace,
-            name,
-            code,
-            portal,
+        Commands::Doctor {
+            json,
             state_dir,
             tesserax,
-        } => cmd_link(adopt, replace, name, code, portal, state_dir, tesserax).await,
+        } => cmd_doctor(json, state_dir, tesserax).await,
+        Commands::System { action } => match action {
+            SystemCommands::Components { action } => cmd_components(action).await,
+            SystemCommands::Daemon { action } => cmd_daemon(action).await,
+            SystemCommands::Mesh { action } => cmd_mesh(action).await,
+            SystemCommands::Loader { action } => cmd_loader(action).await,
+        },
+        Commands::Daemon { action } => cmd_daemon(action).await,
+        Commands::Components { action } => cmd_components(action).await,
+        Commands::Link(args) => cmd_link(args).await,
         Commands::Unlink { state_dir } => cmd_unlink(state_dir).await,
         Commands::Uninstall {
             purge,
@@ -1278,14 +1309,6 @@ async fn main() -> Result<()> {
             user,
             state_dir,
         } => cmd_uninstall(purge, system, user, state_dir),
-        Commands::Bench(bench_args) => {
-            let code = run_bench(*bench_args).await?;
-            if code != 0 {
-                std::process::exit(code);
-            }
-            Ok(())
-        }
-        Commands::Components { action } => cmd_components(action).await,
         Commands::Update {
             check,
             channel,
@@ -1453,7 +1476,7 @@ async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<P
         .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
     {
         bail!(
-            "tesserax binary not found and KINDLING_OFFLINE is set. Install it with `kindling components import <bundle>` or pass `--tesserax <path>`."
+            "tesserax binary not found and KINDLING_OFFLINE is set. Install it with `kindling system components import <bundle>` or pass `--tesserax <path>`."
         );
     }
 
@@ -1484,7 +1507,7 @@ async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<P
     .await
     .map_err(|e| {
         anyhow::anyhow!(
-            "tesserax is not installed and automatic download failed: {e}\nRun `kindling components install tesserax` or pass `--tesserax <path>`."
+            "tesserax is not installed and automatic download failed: {e}\nRun `kindling system components install tesserax` or pass `--tesserax <path>`."
         )
     })
 }
@@ -1529,7 +1552,7 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
         let (out, err) = open_truncated_log(&paths.daemon_log_file())
             .with_context(|| format!("failed to open {}", paths.daemon_log_file().display()))?;
         let mut cmd = std::process::Command::new(exe);
-        cmd.args(["daemon", "run", "--state-dir"])
+        cmd.args(["system", "daemon", "run", "--state-dir"])
             .arg(paths.root())
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
@@ -1596,7 +1619,7 @@ async fn require_live_engine(
     if !tesserax_supports_live(&version) {
         bail!(
             "live recipes need tesserax {MIN_TESSERAX_LIVE_VERSION} or newer but {version} is installed; \
-             install a newer engine with `kindling components install tesserax`"
+             install a newer engine with `kindling system components install tesserax`"
         );
     }
     Ok(())
@@ -1624,7 +1647,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         }
         None => {
             eprintln!(
-                "kindling: tesserax binary not found; starting in standalone mode without inference runtime (run `kindling components install tesserax`)"
+                "kindling: tesserax binary not found; starting in standalone mode without inference runtime (run `kindling system components install tesserax`)"
             );
             (
                 paths.tesserax_bin(),
@@ -2306,7 +2329,7 @@ async fn cmd_serve(
             return Ok(());
         }
 
-        // Daemon not running: write local.toml and spawn detached `kindling daemon run`.
+        // Daemon not running: write local.toml and spawn detached `kindling system daemon run`.
         let mut cfg = load_or_default_local_config(&paths)?;
         cfg.settings.bind = host.clone();
         cfg.settings.port = port;
@@ -2456,7 +2479,8 @@ fn spawn_detached_daemon(paths: &Paths, tesserax: Option<&Path>) -> Result<()> {
     let err_file = log_file.try_clone()?;
 
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("daemon")
+    cmd.arg("system")
+        .arg("daemon")
         .arg("run")
         .arg("--state-dir")
         .arg(paths.root());
@@ -2505,71 +2529,17 @@ async fn fetch_unified_status(paths: &Paths) -> Result<ControlStatusResponse> {
     })
 }
 
-async fn cmd_ps(json_out: bool, state_dir: Option<PathBuf>) -> Result<()> {
-    let paths = Paths::resolve_cli_state_dir(state_dir)?;
-    match fetch_unified_status(&paths).await {
-        Ok(status) => {
-            if json_out {
-                println!("{}", serde_json::to_string_pretty(&status)?);
-                return Ok(());
-            }
-            println!(
-                "Daemon: running (mode: {}, proxy: {}:{})",
-                status.mode, status.settings.bind, status.settings.port
-            );
-            if status.instances.is_empty() {
-                println!("No running instances.");
-                return Ok(());
-            }
-            println!(
-                "{:<14} {:<24} {:<10} {:<12} REASON",
-                "ID", "MODEL", "STATE", "RESIDENT"
-            );
-            for inst in &status.instances {
-                let reason = match (inst.state, inst.reason) {
-                    (
-                        InstanceState::Fetching | InstanceState::Loading,
-                        Some(InstanceReason::Crashed),
-                    ) => {
-                        format!(
-                            "Crashed (retrying; see `kindling logs {}`)",
-                            inst.instance_id
-                        )
-                    }
-                    (_, Some(r)) => format!("{r:?}"),
-                    (_, None) => "-".to_string(),
-                };
-                println!(
-                    "{:<14} {:<24} {:<10} {:<12} {}",
-                    inst.instance_id,
-                    inst.model_name,
-                    format!("{:?}", inst.state).to_ascii_lowercase(),
-                    format_bytes(inst.resident_bytes),
-                    reason
-                );
-            }
-            Ok(())
+fn format_instance_reason(
+    state: InstanceState,
+    reason: Option<InstanceReason>,
+    id: &str,
+) -> String {
+    match (state, reason) {
+        (InstanceState::Fetching | InstanceState::Loading, Some(InstanceReason::Crashed)) => {
+            format!("Crashed (retrying; see `kindling logs {id}`)")
         }
-        Err(_) => {
-            let mode = if is_linked(&paths) {
-                "portal"
-            } else {
-                "standalone"
-            };
-            if json_out {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "running": false,
-                        "mode": mode,
-                        "instances": [],
-                    }))?
-                );
-            } else {
-                println!("Daemon: stopped (mode: {mode}). No running instances.");
-            }
-            Ok(())
-        }
+        (_, Some(r)) => format!("{r:?}"),
+        (_, None) => "-".to_string(),
     }
 }
 
@@ -3180,45 +3150,101 @@ async fn fetch_tcp_local_status(paths: &Paths) -> Result<LocalStatus> {
 
 async fn cmd_status(json_out: bool, state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
-    let status = fetch_unified_status(&paths).await?;
+    match fetch_unified_status(&paths).await {
+        Ok(status) => {
+            if json_out {
+                let mut value = serde_json::to_value(&status)?;
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("running".to_string(), Value::Bool(true));
+                }
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                return Ok(());
+            }
 
-    if json_out {
-        println!("{}", serde_json::to_string_pretty(&status)?);
-        return Ok(());
-    }
-
-    println!(
-        "kindling {} (tesserax {}, origin: {})",
-        status.daemon_version, status.tesserax_version, status.install_origin
-    );
-    println!("mode: {}", status.mode);
-    println!("linked: {}", if status.linked { "yes" } else { "no" });
-    if let Some(ref hw_status) = status.hardware_status {
-        println!("hardware: {hw_status}");
-    }
-    println!(
-        "machine: {} ({} / {})",
-        status.machine.device, status.machine.backend, status.machine.arch
-    );
-    println!("proxy: {}:{}", status.settings.bind, status.settings.port);
-    if let Some(ref link) = status.link {
-        println!(
-            "link: {} (code: {})",
-            link.verification_uri_complete, link.user_code
-        );
-    }
-    if status.instances.is_empty() {
-        println!("instances: none");
-    } else {
-        println!("instances:");
-        for inst in &status.instances {
             println!(
-                "  {} ({}) {:?}",
-                inst.instance_id, inst.model_name, inst.state
+                "kindling {} (tesserax {}, origin: {})",
+                status.daemon_version, status.tesserax_version, status.install_origin
             );
+            println!(
+                "daemon: running (mode: {}, linked: {})",
+                status.mode,
+                if status.linked { "yes" } else { "no" }
+            );
+            if let Some(ref hw_status) = status.hardware_status {
+                println!("hardware: {hw_status}");
+            }
+            println!(
+                "machine: {} ({} / {})",
+                status.machine.device, status.machine.backend, status.machine.arch
+            );
+            println!("proxy: {}:{}", status.settings.bind, status.settings.port);
+            if let Some(ref link) = status.link {
+                println!(
+                    "link: {} (code: {})",
+                    link.verification_uri_complete, link.user_code
+                );
+            }
+            if status.instances.is_empty() {
+                println!("instances: none");
+            } else {
+                println!();
+                println!(
+                    "{:<14} {:<24} {:<10} {:<12} REASON",
+                    "ID", "MODEL", "STATE", "RESIDENT"
+                );
+                for inst in &status.instances {
+                    let reason = format_instance_reason(inst.state, inst.reason, &inst.instance_id);
+                    println!(
+                        "{:<14} {:<24} {:<10} {:<12} {}",
+                        inst.instance_id,
+                        inst.model_name,
+                        format!("{:?}", inst.state).to_ascii_lowercase(),
+                        format_bytes(inst.resident_bytes),
+                        reason
+                    );
+                }
+            }
+            Ok(())
+        }
+        Err(_) => {
+            let linked = is_linked(&paths);
+            let mode = if linked { "portal" } else { "standalone" };
+            let machine_id = read_trimmed_secret(&paths.machine_id_file());
+            let tesserax_ver = resolve_installed_tesserax_version(&paths, None);
+            let install_origin = detect_install_origin(&paths).as_str();
+
+            if json_out {
+                let mut payload = json!({
+                    "running": false,
+                    "mode": mode,
+                    "linked": linked,
+                    "daemon_version": DAEMON_VERSION,
+                    "tesserax_version": tesserax_ver,
+                    "install_origin": install_origin,
+                    "instances": [],
+                });
+                if let Some(id) = machine_id {
+                    payload["machine_id"] = Value::String(id);
+                }
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "kindling {} (tesserax {}, origin: {})",
+                    DAEMON_VERSION, tesserax_ver, install_origin
+                );
+                println!(
+                    "daemon: stopped (mode: {}, linked: {})",
+                    mode,
+                    if linked { "yes" } else { "no" }
+                );
+                if let Some(id) = machine_id {
+                    println!("machine_id: {id}");
+                }
+                println!("instances: none");
+            }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 async fn cmd_login(device: bool, token: Option<String>, portal: Option<String>) -> Result<()> {
@@ -3356,15 +3382,16 @@ enum LocalHandoffMode {
     Replace,
 }
 
-async fn cmd_link(
-    adopt: bool,
-    replace: bool,
-    name: Option<String>,
-    code: Option<String>,
-    portal: Option<String>,
-    state_dir: Option<PathBuf>,
-    tesserax: Option<PathBuf>,
-) -> Result<()> {
+async fn cmd_link(args: LinkArgs) -> Result<()> {
+    let LinkArgs {
+        adopt,
+        replace,
+        name,
+        code,
+        portal,
+        state_dir,
+        tesserax,
+    } = args;
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     paths.ensure_layout()?;
 
@@ -3416,7 +3443,7 @@ async fn cmd_link(
             }
         } else {
             bail!(
-                "found {} local instance(s) in {} ({}). Re-run `kindling link` with `--adopt` to hand them off to Portal or `--replace` to clear local.toml.",
+                "found {} local instance(s) in {} ({}). Re-run `kindling auth link` with `--adopt` to hand them off to Portal or `--replace` to clear local.toml.",
                 local_instances.len(),
                 paths.local_state_file().display(),
                 names.join(", ")
@@ -4247,13 +4274,13 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
             println!("Universe:                       {}", res.config.universe);
             println!();
             println!("Next steps:");
-            println!("  1. Start this node:  kindling mesh up");
+            println!("  1. Start this node:  kindling system mesh up");
             println!(
                 "  2. Copy {} (mode 0600) to peer nodes and run:",
                 res.secret_path.display()
             );
             println!(
-                "     kindling mesh up --peers {} --secret-file <secret-path>",
+                "     kindling system mesh up --peers {} --secret-file <secret-path>",
                 res.config.control_addr()
             );
             Ok(())
@@ -4282,7 +4309,7 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
 
             let secret = read_trimmed_secret(&paths.mentat_secret_file()).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "mesh secret missing at {}; run `kindling mesh init` or pass `--secret-file`",
+                    "mesh secret missing at {}; run `kindling system mesh init` or pass `--secret-file`",
                     paths.mentat_secret_file().display()
                 )
             })?;
@@ -4470,7 +4497,7 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
                 return Ok(());
             }
             if !status.initialized {
-                println!("Mentat mesh: not initialized (run `kindling mesh init`)");
+                println!("Mentat mesh: not initialized (run `kindling system mesh init`)");
                 return Ok(());
             }
             println!("State:        {}", status.state);
@@ -4524,7 +4551,9 @@ async fn cmd_mesh(action: MeshCommands) -> Result<()> {
                 let ep = detect_running_standalone_mentat(&paths)
                     .await
                     .ok_or_else(|| {
-                        anyhow::anyhow!("Mentat mesh is not running; run `kindling mesh up` first")
+                        anyhow::anyhow!(
+                            "Mentat mesh is not running; run `kindling system mesh up` first"
+                        )
                     })?;
                 let cfg = load_mesh_config(&paths)?;
                 let router_port = port
@@ -4676,7 +4705,7 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                             .map(|ep| ep.http_url())
                             .ok_or_else(|| {
                                 anyhow::anyhow!(
-                                    "--discovery mentat requested, but Mentat mesh is not running (run `kindling mesh up` or pass `--mentat-url`)"
+                                    "--discovery mentat requested, but Mentat mesh is not running (run `kindling system mesh up` or pass `--mentat-url`)"
                                 )
                             })?,
                     ),
@@ -5018,6 +5047,31 @@ mod tests {
             }
         ));
 
+        let cli = Cli::try_parse_from(["kindling", "status", "--json"]).unwrap();
+        assert!(matches!(cli.command, Commands::Status { json: true, .. }));
+
+        let cli = Cli::try_parse_from(["kindling", "ps", "--json"]).unwrap();
+        assert!(matches!(cli.command, Commands::Status { json: true, .. }));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "system",
+            "daemon",
+            "run",
+            "--state-dir",
+            "/tmp/s",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::System {
+                action: SystemCommands::Daemon {
+                    action: DaemonCommands::Run { .. }
+                }
+            }
+        ));
+
+        // Hidden top-level compatibility alias for existing systemd/launchd/Windows services.
         let cli =
             Cli::try_parse_from(["kindling", "daemon", "run", "--state-dir", "/tmp/s"]).unwrap();
         assert!(matches!(
@@ -5027,9 +5081,41 @@ mod tests {
             }
         ));
 
-        for command in ["login", "logout", "whoami", "auth"] {
-            assert!(Cli::try_parse_from(["kindling", command]).is_err());
+        for command in [
+            "login", "logout", "whoami", "auth", "system", "mesh", "mentat", "loader",
+        ] {
+            assert!(
+                Cli::try_parse_from(["kindling", command]).is_err(),
+                "expected top-level `{command}` to be rejected"
+            );
         }
+
+        // Hidden compatibility commands must not appear in top-level --help.
+        let help = <Cli as clap::CommandFactory>::command()
+            .render_help()
+            .to_string();
+        for hidden in [
+            "\n  daemon",
+            "\n  components",
+            "\n  link",
+            "\n  unlink",
+            "\n  mesh",
+            "\n  loader",
+            "\n  ps ",
+        ] {
+            assert!(
+                !help.contains(hidden),
+                "unexpected hidden/removed command `{hidden}` in top-level help:\n{help}"
+            );
+        }
+        assert!(
+            help.contains("\n  system"),
+            "expected `system` in help:\n{help}"
+        );
+        assert!(
+            help.contains("[alias: ps]"),
+            "expected `ps` alias on `status` in help:\n{help}"
+        );
 
         let cli = Cli::try_parse_from([
             "kindling",
@@ -5069,6 +5155,7 @@ mod tests {
 
         let cli = Cli::try_parse_from([
             "kindling",
+            "auth",
             "link",
             "--adopt",
             "--name",
@@ -5079,50 +5166,96 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Link {
-                adopt: true,
-                replace: false,
-                ..
+            Commands::Auth {
+                action: AuthCommands::Link(LinkArgs {
+                    adopt: true,
+                    replace: false,
+                    ..
+                })
             }
         ));
 
         // --adopt and --replace must conflict.
-        assert!(Cli::try_parse_from(["kindling", "link", "--adopt", "--replace"]).is_err());
+        assert!(Cli::try_parse_from(["kindling", "auth", "link", "--adopt", "--replace"]).is_err());
 
-        let cli = Cli::try_parse_from(["kindling", "unlink", "--state-dir", "/tmp/s"]).unwrap();
+        let cli =
+            Cli::try_parse_from(["kindling", "auth", "unlink", "--state-dir", "/tmp/s"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Auth {
+                action: AuthCommands::Unlink { .. }
+            }
+        ));
+
+        // Hidden top-level compatibility aliases for installers/Portal UI.
+        let cli = Cli::try_parse_from(["kindling", "link", "--adopt"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Link(LinkArgs { adopt: true, .. })
+        ));
+        let cli = Cli::try_parse_from(["kindling", "unlink"]).unwrap();
         assert!(matches!(cli.command, Commands::Unlink { .. }));
-
-        let cli = Cli::try_parse_from(["kindling", "mesh", "init", "--bind", "127.0.0.1"]).unwrap();
+        let cli = Cli::try_parse_from(["kindling", "components", "status"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Mesh {
-                action: MeshCommands::Init { .. }
+            Commands::Components {
+                action: ComponentCommands::Status { .. }
             }
         ));
 
-        let cli = Cli::try_parse_from(["kindling", "mentat", "status", "--json"]).unwrap();
+        let cli =
+            Cli::try_parse_from(["kindling", "system", "mesh", "init", "--bind", "127.0.0.1"])
+                .unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Mesh {
-                action: MeshCommands::Status { json: true, .. }
-            }
-        ));
-
-        let cli = Cli::try_parse_from(["kindling", "mesh", "router", "up"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Commands::Mesh {
-                action: MeshCommands::Router {
-                    action: MeshRouterCommands::Up { .. }
+            Commands::System {
+                action: SystemCommands::Mesh {
+                    action: MeshCommands::Init { .. }
                 }
             }
         ));
 
-        let cli = Cli::try_parse_from(["kindling", "loader", "peers", "--json"]).unwrap();
+        let cli =
+            Cli::try_parse_from(["kindling", "system", "mentat", "status", "--json"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Loader {
-                action: LoaderCommands::Peers { json: true, .. }
+            Commands::System {
+                action: SystemCommands::Mesh {
+                    action: MeshCommands::Status { json: true, .. }
+                }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "system", "mesh", "router", "up"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::System {
+                action: SystemCommands::Mesh {
+                    action: MeshCommands::Router {
+                        action: MeshRouterCommands::Up { .. }
+                    }
+                }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "system", "loader", "peers", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::System {
+                action: SystemCommands::Loader {
+                    action: LoaderCommands::Peers { json: true, .. }
+                }
+            }
+        ));
+
+        let cli =
+            Cli::try_parse_from(["kindling", "system", "components", "status", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::System {
+                action: SystemCommands::Components {
+                    action: ComponentCommands::Status { json: true, .. }
+                }
             }
         ));
 

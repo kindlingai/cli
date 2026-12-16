@@ -985,7 +985,7 @@ pub async fn resolve_linked_machine_id(
     }
 
     bail!(
-        "could not determine the Portal machine ID for this host (missing {}). Run `kindling link` or check `kindling status`.",
+        "could not determine the Portal machine ID for this host (missing {}). Run `kindling auth link` or check `kindling status`.",
         paths.machine_id_file().display()
     )
 }
