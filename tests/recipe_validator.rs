@@ -354,6 +354,28 @@ fn check_workload_ties_workload_to_live_and_one_node() {
     assert!(plain.check_workload("live", None, false).is_err());
 }
 
+#[test]
+fn live_speech_pins_are_accounted_once() {
+    let recipe = format!(
+        "{BASE}\n[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\nvad = \"{VAD}\"\n\
+         [serve]\ntask = \"live\"\n\
+         [profile.alt.weights.extra]\nasr = \"kindlingai/asr@4123456789abcdef0123456789abcdef01234567\"\n\
+         tts = \"{TTS}\"\n"
+    );
+    let v = validate_recipe(&recipe).unwrap();
+    let repos = [
+        "kindlingai/asr",
+        "kindlingai/test",
+        "kindlingai/tts",
+        "kindlingai/vad",
+    ];
+    assert_eq!(v.repos, repos);
+    // The overridden ASR pin stays listed so a deployment of either profile has its weights.
+    assert_eq!(v.pinned_repos.len(), 5);
+    let revs = |repo: &str| v.pinned_repos.iter().filter(|(r, _)| r == repo).count();
+    assert_eq!((revs("kindlingai/asr"), revs("kindlingai/tts")), (2, 1));
+}
+
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
