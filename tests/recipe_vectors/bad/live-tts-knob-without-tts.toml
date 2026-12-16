@@ -1,0 +1,11 @@
+name = "bad"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[weights.extra]
+asr = "kindlingai/asr@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+task = "live"
+tts_slots = 2

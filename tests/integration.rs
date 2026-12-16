@@ -430,8 +430,8 @@ fn recipe_vectors_ok_and_bad() {
         ok_count += 1;
     }
     assert_eq!(
-        ok_count, 18,
-        "expected 10 single-node public recipes + 5 built-ins + 1 weight-streaming + 1 cluster + 1 bounded-kv = 18 ok vectors"
+        ok_count, 19,
+        "expected 10 single-node public recipes + 5 built-ins + 1 weight-streaming + 1 cluster + 1 bounded-kv + 1 live = 19 ok vectors"
     );
 
     let mut bad_count = 0;

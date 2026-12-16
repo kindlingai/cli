@@ -1,0 +1,31 @@
+# Live voice: one process with a Qwen4 LLM, streaming ASR, TTS and VAD on 1 GPU (shape-only vector, placeholder speech pins).
+name = "qwen4-35b-a3b-live"
+about = "Qwen4-35B-A3B with streaming ASR, speech and VAD resident together, 2 slots at 4K"
+
+[weights]
+hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@1466d79114ed2ba5f14226b1fa79220a3531eaf7"
+
+[weights.extra]
+asr = "kindlingai/asr-streaming-exlr8@0123456789abcdef0123456789abcdef01234567"
+tts = "kindlingai/tts-exlr8@1123456789abcdef0123456789abcdef01234567"
+vad = "kindlingai/silero-vad-v5@746833e67a6aeb91d6beb8dcdd299e43181f3f1e"
+
+[serve]
+task = "live"
+manifest = "k4"
+max_model_len = 4096
+slots = 2
+asr_manifest = "k4"
+asr_batch = 2
+asr_priority = true
+tts_manifest = "bit300"
+tts_slots = 2
+tts_context = 4096
+live_tts_ahead_ms = 100
+
+[profile.asr-only]
+about = "Text and streaming ASR without speech output"
+filter = { max_vram_gib = 24 }
+
+[profile.asr-only.serve]
+asr_batch = 1
