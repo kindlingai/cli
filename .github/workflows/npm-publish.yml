@@ -160,7 +160,7 @@ jobs:
             echo "$PKG@$VERSION is already published; ensuring canary dist-tag"
             npm dist-tag add "$PKG@$VERSION" canary
           else
-            npm publish "packs/${slug}.tgz" --tag canary --provenance --access public
+            npm publish "$PWD/packs/${slug}.tgz" --tag canary --provenance --access public
           fi
 
   npm-wrapper:
