@@ -41,7 +41,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
-const MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
+pub const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 pub const DEFAULT_MAX_RETRIES: usize = 2;
 pub const DEFAULT_UNHEALTHY_THRESHOLD: u32 = 3;
@@ -409,6 +409,7 @@ pub struct ProxyContext {
     pub remote_client: Client<HttpConnector, ProxyBody>,
     pub retry_policy: RetryPolicy,
     pub health: Arc<UpstreamHealth>,
+    pub max_multipart_body_bytes: usize,
 }
 
 impl ProxyContext {
@@ -454,6 +455,7 @@ impl ProxyContext {
             remote_client,
             retry_policy,
             health: UpstreamHealth::new(),
+            max_multipart_body_bytes: DEFAULT_MAX_MULTIPART_BODY_BYTES,
         }
     }
 
@@ -466,6 +468,15 @@ impl ProxyContext {
     pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
         self.client = build_http_client(Some(policy.connect_timeout));
         self.retry_policy = policy;
+        self
+    }
+
+    /// Sets the maximum multipart request body buffered for model-name extraction.
+    /// Zero leaves the current limit unchanged.
+    pub fn with_max_multipart_body_bytes(mut self, max_bytes: usize) -> Self {
+        if max_bytes > 0 {
+            self.max_multipart_body_bytes = max_bytes;
+        }
         self
     }
 }
@@ -878,6 +889,7 @@ async fn handle_non_status_request(
             &remote_routes,
             router_key.as_deref(),
             &ctx.health,
+            ctx.max_multipart_body_bytes,
         )
         .await
         {
@@ -1425,6 +1437,7 @@ async fn select_target(
     remote_routes: &[RouterRoute],
     router_key: Option<&str>,
     health: &UpstreamHealth,
+    max_multipart_body_bytes: usize,
 ) -> Result<SelectedTarget, Response<ProxyBody>> {
     // 1. Extract requested model from query string, multipart, or JSON body.
     let (maybe_model, replay_body): (Option<String>, ForwardBody) = if let Some(query) =
@@ -1448,8 +1461,8 @@ async fn select_target(
             .starts_with("multipart/form-data");
 
         if is_multipart {
-            // shortcut: buffers multipart to route, stream-scan when uploads exceed 100 MiB
-            let bytes = read_limited_body(incoming_body, MAX_MULTIPART_BODY_BYTES).await?;
+            // Buffers multipart up to the configured limit to extract the `model` field.
+            let bytes = read_limited_body(incoming_body, max_multipart_body_bytes).await?;
             let model = extract_multipart_model(content_type, bytes.clone()).await;
             (model, ForwardBody::Buffered(bytes))
         } else if parts.method == Method::GET || parts.method == Method::HEAD {
@@ -2304,10 +2317,18 @@ mod tests {
                 .body(full_body(Bytes::from_static(br#"{"model":"m"}"#)))
                 .unwrap();
             let (parts, body) = req.into_parts();
-            let selected = select_target(&parts, body, &candidates, &[], None, &health)
-                .await
-                .ok()
-                .unwrap();
+            let selected = select_target(
+                &parts,
+                body,
+                &candidates,
+                &[],
+                None,
+                &health,
+                DEFAULT_MAX_MULTIPART_BODY_BYTES,
+            )
+            .await
+            .ok()
+            .unwrap();
             assert_eq!(selected.target.instance_id.as_deref(), Some("idle"));
         }
     }
@@ -3510,5 +3531,123 @@ mod tests {
         bad503_task.abort();
         ok_task.abort();
         err400_task.abort();
+    }
+
+    #[tokio::test]
+    async fn proxy_enforces_configured_multipart_body_limit() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"text":"ok"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        struct TwoAsrRouteTable(SocketAddr);
+        impl RouteTable for TwoAsrRouteTable {
+            fn settings(&self) -> BoxFuture<'_, DesiredSettings> {
+                Box::pin(async { DesiredSettings::default() })
+            }
+            fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings> {
+                watch::channel(DesiredSettings::default()).1
+            }
+            fn decoded_api_keys(&self) -> BoxFuture<'_, Vec<DecodedApiKey>> {
+                Box::pin(async { vec![] })
+            }
+            fn endpoints(&self) -> BoxFuture<'_, Vec<Upstream>> {
+                let authority = self.0.to_string();
+                Box::pin(async move {
+                    vec![
+                        Upstream {
+                            instance_id: "asr-a".into(),
+                            model_name: "whisper-a".into(),
+                            workload: "transcribe".into(),
+                            authority: authority.clone(),
+                            bearer: "secret".into(),
+                            in_flight: Arc::new(AtomicUsize::new(0)),
+                            model_card: None,
+                            meter: true,
+                        },
+                        Upstream {
+                            instance_id: "asr-b".into(),
+                            model_name: "whisper-b".into(),
+                            workload: "transcribe".into(),
+                            authority,
+                            bearer: "secret".into(),
+                            in_flight: Arc::new(AtomicUsize::new(0)),
+                            model_card: None,
+                            meter: true,
+                        },
+                    ]
+                })
+            }
+            fn router(&self) -> BoxFuture<'_, Option<RouterSpec>> {
+                Box::pin(async { None })
+            }
+            fn health_instances(&self) -> BoxFuture<'_, Vec<HealthInstance>> {
+                Box::pin(async { vec![] })
+            }
+            fn set_proxy_error(&self, _: Option<String>) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let boundary = "----KindlingMultipartLimit";
+        let payload = "A".repeat(512);
+        let mp = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-a\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n{payload}\r\n\
+             --{boundary}--\r\n"
+        );
+        let make_req = || {
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/audio/transcriptions")
+                .header(
+                    CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(full_body(Bytes::from(mp.clone())))
+                .unwrap()
+        };
+
+        let metrics = MetricsStore::new();
+        let mut base = test_proxy_context(metrics);
+        base.route = Arc::new(TwoAsrRouteTable(addr));
+        assert_eq!(
+            base.max_multipart_body_bytes,
+            DEFAULT_MAX_MULTIPART_BODY_BYTES
+        );
+        assert_eq!(
+            base.clone()
+                .with_max_multipart_body_bytes(0)
+                .max_multipart_body_bytes,
+            DEFAULT_MAX_MULTIPART_BODY_BYTES
+        );
+
+        let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+
+        // Limit smaller than multipart body returns 413 Payload Too Large.
+        let small = base.clone().with_max_multipart_body_bytes(256);
+        let resp_413 = handle_request(small, peer, make_req()).await;
+        assert_eq!(resp_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Limit larger than multipart body forwards cleanly.
+        let large = base.with_max_multipart_body_bytes(mp.len() + 64);
+        let resp_200 = handle_request(large, peer, make_req()).await;
+        let (status, _) = drain_response(resp_200).await;
+        assert_eq!(status, StatusCode::OK);
+
+        server.abort();
     }
 }
