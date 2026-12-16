@@ -469,9 +469,10 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
     let (ctrl_port, http_port) = pick_two_distinct_ports();
     let loader_port = pick_free_port();
 
-    // 1. `kindling mesh init` generates 256-bit 0600 secret + mesh.toml.
+    // 1. `kindling system mesh init` generates 256-bit 0600 secret + mesh.toml.
     let out = StdCommand::new(kindling_bin())
         .args([
+            "system",
             "mesh",
             "init",
             "--bind",
@@ -508,9 +509,10 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
     let mode = fs::metadata(&secret_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 
-    // 2. `kindling mesh status --json` before `up` -> state: off.
+    // 2. `kindling system mesh status --json` before `up` -> state: off.
     let out = StdCommand::new(kindling_bin())
         .args([
+            "system",
             "mesh",
             "status",
             "--state-dir",
@@ -525,9 +527,10 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
     assert_eq!(status_off["state"], "off");
     assert_eq!(status_off["secret_present"], true);
 
-    // 3. `kindling mesh up` with fake_mentatd -> running.
+    // 3. `kindling system mesh up` with fake_mentatd -> running.
     let out = StdCommand::new(kindling_bin())
         .args([
+            "system",
             "mesh",
             "up",
             "--peers",
@@ -547,6 +550,7 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
 
     let out = StdCommand::new(kindling_bin())
         .args([
+            "system",
             "mesh",
             "status",
             "--state-dir",
@@ -554,15 +558,16 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
             "--json",
         ])
         .output()
-        .expect("run kindling mesh status running");
+        .expect("run kindling system mesh status running");
     assert!(out.status.success());
     let status_on: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(status_on["state"], "running");
     assert_eq!(status_on["peers_seen"], 1);
 
-    // 4. `kindling loader up` auto-detects running standalone Mentat and uses --discovery mentat.
+    // 4. `kindling system loader up` auto-detects running standalone Mentat and uses --discovery mentat.
     let out = StdCommand::new(kindling_bin())
         .args([
+            "system",
             "loader",
             "up",
             "--listen",
@@ -582,6 +587,7 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
 
     let out = StdCommand::new(kindling_bin())
         .args([
+            "system",
             "loader",
             "status",
             "--state-dir",
@@ -601,6 +607,7 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
 
     let out = StdCommand::new(kindling_bin())
         .args([
+            "system",
             "loader",
             "peers",
             "--state-dir",
@@ -616,15 +623,27 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
 
     // 5. Tear down loader and mesh cleanly.
     let out = StdCommand::new(kindling_bin())
-        .args(["loader", "down", "--state-dir", root.to_str().unwrap()])
+        .args([
+            "system",
+            "loader",
+            "down",
+            "--state-dir",
+            root.to_str().unwrap(),
+        ])
         .output()
-        .expect("run kindling loader down");
+        .expect("run kindling system loader down");
     assert!(out.status.success());
 
     let out = StdCommand::new(kindling_bin())
-        .args(["mesh", "down", "--state-dir", root.to_str().unwrap()])
+        .args([
+            "system",
+            "mesh",
+            "down",
+            "--state-dir",
+            root.to_str().unwrap(),
+        ])
         .output()
-        .expect("run kindling mesh down");
+        .expect("run kindling system mesh down");
     assert!(out.status.success());
 
     let _ = fs::remove_dir_all(&root);

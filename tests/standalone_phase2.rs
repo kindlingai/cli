@@ -242,7 +242,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
 
     // Start standalone daemon (NO token, unreachable Portal URL to prove zero Portal auth needed).
     let child = Command::new(kindling_bin())
-        .args(["daemon", "run", "--state-dir"])
+        .args(["system", "daemon", "run", "--state-dir"])
         .arg(&state_dir)
         .arg("--tesserax")
         .arg(&tesserax)
@@ -266,9 +266,9 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
     let sock_mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
     assert_eq!(sock_mode, 0o600, "user-mode control.sock must be 0600");
 
-    // `kindling daemon status --json`
+    // `kindling system daemon status --json`
     let ds = Command::new(kindling_bin())
-        .args(["daemon", "status", "--json", "--state-dir"])
+        .args(["system", "daemon", "status", "--json", "--state-dir"])
         .arg(&state_dir)
         .output()
         .unwrap();
@@ -320,7 +320,23 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
         "standalone-alpha never appeared on OpenAI proxy /v1/models"
     );
 
-    // `kindling ps --json` shows the running instance with model_name.
+    // `kindling status --json` (and its `ps` alias) shows the running instance with model_name.
+    let status_out = Command::new(kindling_bin())
+        .args(["status", "--json", "--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    assert!(status_out.status.success());
+    let status_json: Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["running"], true);
+    assert_eq!(status_json["mode"], "standalone");
+    assert_eq!(
+        status_json["instances"][0]["model_name"],
+        "standalone-alpha"
+    );
+    assert_eq!(status_json["instances"][0]["state"], "running");
+
+    // `kindling ps --json` alias returns the same unified status payload.
     let ps_out = Command::new(kindling_bin())
         .args(["ps", "--json", "--state-dir"])
         .arg(&state_dir)
@@ -328,6 +344,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
         .unwrap();
     assert!(ps_out.status.success());
     let ps_json: Value = serde_json::from_slice(&ps_out.stdout).unwrap();
+    assert_eq!(ps_json["running"], true);
     assert_eq!(ps_json["mode"], "standalone");
     assert_eq!(ps_json["instances"][0]["model_name"], "standalone-alpha");
     assert_eq!(ps_json["instances"][0]["state"], "running");
@@ -430,9 +447,9 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
     assert!(hf_clear.status.success());
     assert!(!state_dir.join("hf_token").exists());
 
-    // `kindling daemon stop` shuts down the daemon cleanly.
+    // `kindling system daemon stop` shuts down the daemon cleanly.
     let daemon_stop = Command::new(kindling_bin())
-        .args(["daemon", "stop", "--state-dir"])
+        .args(["system", "daemon", "stop", "--state-dir"])
         .arg(&state_dir)
         .output()
         .unwrap();
@@ -440,6 +457,19 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
     let status = daemon.0.wait().unwrap();
     assert!(status.success(), "daemon should exit cleanly on stop");
     assert!(!sock.exists(), "control.sock should be removed on shutdown");
+
+    // `kindling status --json` works cleanly even when the daemon is stopped.
+    let stopped_status = Command::new(kindling_bin())
+        .args(["status", "--json", "--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    assert!(stopped_status.status.success());
+    let stopped_json: Value = serde_json::from_slice(&stopped_status.stdout).unwrap();
+    assert_eq!(stopped_json["running"], false);
+    assert_eq!(stopped_json["mode"], "portal");
+    assert_eq!(stopped_json["linked"], true);
+    assert_eq!(stopped_json["instances"].as_array().unwrap().len(), 0);
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -479,7 +509,7 @@ async fn non_tty_zero_arg_kindling_run_remains_daemon_compatible() {
     assert!(is_socket_reachable(&sock).await);
 
     let stop = Command::new(kindling_bin())
-        .args(["daemon", "stop", "--state-dir"])
+        .args(["system", "daemon", "stop", "--state-dir"])
         .arg(&state_dir)
         .output()
         .unwrap();
@@ -868,7 +898,7 @@ fn logs_without_daemon_file_or_journal_points_to_foreground_output() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("journalctl"), "{err}");
-    assert!(err.contains("kindling daemon run"), "{err}");
+    assert!(err.contains("kindling system daemon run"), "{err}");
     assert!(err.contains("kindling logs <id>"), "{err}");
     let _ = fs::remove_dir_all(dir);
 }
@@ -953,7 +983,7 @@ fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
     );
 
     let _ = Command::new(kindling_bin())
-        .args(["daemon", "stop", "--state-dir"])
+        .args(["system", "daemon", "stop", "--state-dir"])
         .arg(&state_dir)
         .output();
     let _ = fs::remove_dir_all(&base);
@@ -1022,7 +1052,7 @@ fn detached_live_serve_needs_engine_0_8_0_and_enables_realtime_locally() {
     );
 
     let _ = Command::new(kindling_bin())
-        .args(["daemon", "stop", "--state-dir"])
+        .args(["system", "daemon", "stop", "--state-dir"])
         .arg(&state_dir)
         .output();
     let _ = fs::remove_dir_all(&base);

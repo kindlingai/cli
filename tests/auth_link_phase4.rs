@@ -628,9 +628,9 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
     )
     .unwrap();
 
-    // 1. Non-TTY `kindling link` without --adopt or --replace must fail with clear guidance.
+    // 1. Non-TTY `kindling auth link` without --adopt or --replace must fail with clear guidance.
     let missing_flag = Command::new(kindling_bin())
-        .args(["link", "--state-dir"])
+        .args(["auth", "link", "--state-dir"])
         .arg(&state_dir)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .stdin(Stdio::null())
@@ -643,9 +643,10 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
         "expected --adopt / --replace guidance, got: {missing_err}"
     );
 
-    // 2. `kindling link --adopt` sends adopt_local to POST /api/v1/machines/link, writes token, archives local.toml.
+    // 2. `kindling auth link --adopt` sends adopt_local to POST /api/v1/machines/link, writes token, archives local.toml.
     let link_out = Command::new(kindling_bin())
         .args([
+            "auth",
             "link",
             "--adopt",
             "--name",
@@ -714,9 +715,9 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
     assert_eq!(whoami["machine_linked"], true);
     assert_eq!(whoami["machine_id"], "mach_abc12345");
 
-    // 3. `kindling unlink` removes token and machine_id while preserving cached weights.
+    // 3. `kindling auth unlink` removes token and machine_id while preserving cached weights.
     let unlink_out = Command::new(kindling_bin())
-        .args(["unlink", "--state-dir"])
+        .args(["auth", "unlink", "--state-dir"])
         .arg(&state_dir)
         .output()
         .unwrap();
@@ -732,10 +733,10 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
         "cached weights must not be deleted by unlink"
     );
 
-    // 4. `kindling link --replace` clears local.toml instances after linking.
+    // 4. `kindling auth link --replace` clears local.toml instances after linking.
     save_local_config(&paths, &cfg).unwrap();
     let replace_out = Command::new(kindling_bin())
-        .args(["link", "--replace", "--state-dir"])
+        .args(["auth", "link", "--replace", "--state-dir"])
         .arg(&state_dir)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .stdin(Stdio::null())
@@ -758,7 +759,14 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
     let _ = fs::remove_file(paths.token_file());
     let _ = fs::remove_file(paths.machine_id_file());
     let legacy_out = Command::new(kindling_bin())
-        .args(["link", "--code", "--portal", &portal_url, "--state-dir"])
+        .args([
+            "auth",
+            "link",
+            "--code",
+            "--portal",
+            &portal_url,
+            "--state-dir",
+        ])
         .arg(&state_dir)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .stdin(Stdio::null())

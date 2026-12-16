@@ -8,18 +8,23 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 
 | Command | Purpose |
 |---|---|
-| `kindling run` | Start the foreground daemon service. |
+| `kindling run <model> [prompt]` | Run a model interactively or one-shot. |
+| `kindling serve <model> [-d]` | Serve a model over an OpenAI-compatible HTTP API (foreground or detached). |
+| `kindling status` (`ps`) | Show daemon status and active model instances. |
+| `kindling stop [target\|--all]` | Stop one or all running model instances. |
+| `kindling logs [target] [-n N] [-f]` | Show or follow daemon and model instance logs. |
+| `kindling recipes check <path>` | Validate a recipe TOML file or directory against the daemon allowlist. |
+| `kindling models hf-token set` | Store a Hugging Face token (masked interactive prompt or piped stdin) at mode `0600`. |
+| `kindling auth login` | Sign in to your Kindling account. Use `--device` for a device code. |
+| `kindling auth whoami` | Show the signed-in user, Campfire handle, and machine link status. Use `--json` for scripts. |
+| `kindling auth logout` | Sign out and remove CLI credentials. Add `--machine` or `--all` to also unlink this machine. |
+| `kindling auth link` | Link this machine to Kindling Portal. Use `kindling auth unlink` to return to standalone mode. |
 | `kindling campfire` | Watch for encoding work on the foreground GPU. |
 | `kindling campfire encode --job JOB` | Encode available slots for one job, then exit. Add `--watch` to stay online. |
 | `kindling campfire status` | Show contributor and runner status. |
 | `kindling campfire donate on` | Enable idle donation on a standalone daemon. Use `off` to stop. |
-| `kindling auth login` | Sign in to your Kindling account. Use `--device` for a device code. |
-| `kindling auth whoami` | Show the signed-in user, Campfire handle, and machine link status. Use `--json` for scripts. |
-| `kindling auth logout` | Sign out and remove CLI credentials. Add `--machine` or `--all` to also unlink this machine. |
-| `kindling status` | Show the running daemon status and active model instances. |
-| `kindling logs [target] [-n N] [-f]` | Show or follow daemon and model instance logs. |
-| `kindling models hf-token set` | Store a Hugging Face token (masked interactive prompt or piped stdin) at mode `0600`. |
-| `kindling recipes check <path>` | Validate a recipe TOML file or directory against the daemon allowlist. |
+| `kindling doctor` (`hw`) | Inspect hardware, GPU backend, components, and daemon health. |
+| `kindling system <components\|daemon\|mesh\|loader>` | Manage signed runtime components, daemon process, LAN mesh, and model-loader. |
 | `kindling uninstall [--purge]` | Stop and remove the OS service, binary symlink, and optional state directory. |
 | `kindling version` | Print the `kindling` and bundled `tesserax` versions. |
 

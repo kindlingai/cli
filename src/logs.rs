@@ -385,7 +385,7 @@ pub fn run_journalctl_fallback(mode: InstallMode, lines: usize, follow: bool) ->
     if follow {
         cmd.arg("-f");
     }
-    let hint = "For `kindling daemon run`, check the terminal or container logs. For model logs, use `kindling logs <id>`.";
+    let hint = "For `kindling system daemon run`, check the terminal or container logs. For model logs, use `kindling logs <id>`.";
     let status = cmd
         .status()
         .with_context(|| format!("daemon.log not found and failed to run journalctl. {hint}"))?;
