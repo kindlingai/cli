@@ -63,11 +63,20 @@ pub async fn utilization(backend: &str) -> Option<u8> {
 /// do not count as other work.
 pub async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
     match backend {
-        "cuda" => probe_cuda(is_own).await,
+        "cuda" => probe_cuda(find_nvidia_smi(), Some(is_own)).await,
         "rocm" => probe_rocm(),
         "metal" => probe_metal().await,
         "intel" => probe_intel().await,
         _ => None,
+    }
+}
+
+/// Device utilization for live telemetry. Unlike [`utilization`], a CUDA driver that reports N/A
+/// gives `None`: the compute-apps fallback only sees a loaded model, so it would read 100% at idle.
+pub async fn telemetry_utilization(backend: &str) -> Option<u8> {
+    match backend {
+        "cuda" => probe_cuda(find_nvidia_smi(), None).await,
+        _ => utilization(backend).await,
     }
 }
 
@@ -208,8 +217,8 @@ fn find_nvidia_smi() -> &'static str {
     find_nvidia_smi_in(NVIDIA_SMI_CANDIDATES).unwrap_or("nvidia-smi")
 }
 
-async fn probe_cuda(is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
-    let smi = find_nvidia_smi();
+/// `is_own: None` skips the compute-apps fallback, so N/A gives `None`.
+async fn probe_cuda(smi: &str, is_own: Option<&(dyn Fn(u32) -> bool + Sync)>) -> Option<u8> {
     let stdout = run_probe_command(
         smi,
         &[
@@ -222,6 +231,7 @@ async fn probe_cuda(is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
     match parse_nvidia_smi_utilization(&stdout) {
         NvidiaUtilParse::Percent(pct) => Some(pct),
         NvidiaUtilParse::NotAvailable => {
+            let is_own = is_own?;
             // GB10 contingency: fall back to active compute apps. Any PID that is not the
             // caller's own means another GPU workload is active (100% busy).
             let apps_out =
@@ -465,6 +475,31 @@ mod tests {
             NvidiaUtilParse::Invalid
         );
         assert_eq!(parse_nvidia_smi_utilization(""), NvidiaUtilParse::Invalid);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cuda_na_falls_back_only_when_asked() {
+        use std::os::unix::fs::PermissionsExt;
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("kindling-smi-na-test-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let smi = dir.join("nvidia-smi");
+        // GB10-style driver: utilization is N/A, one foreign compute app is running.
+        fs::write(
+            &smi,
+            "#!/bin/sh\ncase \"$1\" in --query-gpu=*) echo '[N/A]';; *) echo 4242;; esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&smi, fs::Permissions::from_mode(0o755)).unwrap();
+        let smi = smi.to_string_lossy().into_owned();
+
+        assert_eq!(probe_cuda(&smi, None).await, None);
+        assert_eq!(probe_cuda(&smi, Some(&|_| false)).await, Some(100));
+        assert_eq!(probe_cuda(&smi, Some(&|_| true)).await, Some(0));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

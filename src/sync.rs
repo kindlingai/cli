@@ -189,10 +189,9 @@ pub async fn run_control_loop_with_local(
             let pending_sync = metrics.prepare_sync_buckets(now_epoch_ms()).await;
             let (device_free, gpu_util_pct) = tokio::join!(
                 probe_live_device_free(supervisor.tesserax_bin(), &paths, last_device_free),
-                // Whole device: our own Tessera processes count as load in the CUDA fallback.
                 tokio::time::timeout(
                     LIVE_PROBE_TIMEOUT,
-                    crate::gpu::utilization_with(&probe.inventory.backend, &|_| false),
+                    crate::gpu::telemetry_utilization(&probe.inventory.backend),
                 ),
             );
             last_device_free = device_free;
