@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.2](https://github.com/kindlingai/cli/compare/v0.7.1...v0.7.2) (2026-12-16)
+
+
+### Features
+
+* **proxy:** add sticky sessions and prompt-cache-aware routing ([#124](https://github.com/kindlingai/cli/issues/124)) ([70165de](https://github.com/kindlingai/cli/commit/70165de27808fa1443fc920996485eb302a0c71c))
+* **proxy:** add upstream retries, replica failover, and passive health cooldowns ([#123](https://github.com/kindlingai/cli/issues/123)) ([8f877ee](https://github.com/kindlingai/cli/commit/8f877ee1aeda2e8eb272ffefb7a7d2b6b05967da))
+* **proxy:** make multipart request body limit configurable ([#121](https://github.com/kindlingai/cli/issues/121)) ([2bdde26](https://github.com/kindlingai/cli/commit/2bdde26638f15abf73465ea10d797fd9991dc5ce))
+* **sync:** report cached prompt tokens and live GPU/CPU utilization ([#120](https://github.com/kindlingai/cli/issues/120)) ([3212d15](https://github.com/kindlingai/cli/commit/3212d15dacccf3a83597534893648ebfd8ef49fd))
+
 ## [0.7.1](https://github.com/kindlingai/cli/compare/v0.7.0...v0.7.1) (2026-12-16)
 
 
