@@ -43,6 +43,10 @@ use tokio::sync::watch;
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Maximum in-flight request skew tolerated before a sticky session spills to the next-ranked replica.
+const STICKY_OVERLOAD_SKEW: usize = 4;
+/// Maximum prefix bytes hashed when deriving an automatic prompt-cache affinity key.
+const AFFINITY_PREFIX_MAX_BYTES: usize = 4096;
 pub const DEFAULT_MAX_RETRIES: usize = 2;
 pub const DEFAULT_UNHEALTHY_THRESHOLD: u32 = 3;
 pub const DEFAULT_COOLDOWN_SECS: u64 = 30;
@@ -311,6 +315,8 @@ pub struct Upstream {
     pub in_flight: Arc<AtomicUsize>,
     /// Record requests to this upstream in the `MetricsStore`.
     pub meter: bool,
+    /// Enable cache-aware sticky routing across replicas of this model (e.g. horizontally scaled LLMs).
+    pub sticky: bool,
 }
 
 /// Everything the proxy reads about the backends it fronts: the daemon's supervisor
@@ -370,6 +376,7 @@ impl RouteTable for SupervisorRouteTable {
                     bearer: ep.api_key,
                     model_card: ep.model_card,
                     meter: true,
+                    sticky: false,
                 })
                 .collect()
         })
@@ -879,12 +886,14 @@ async fn handle_non_status_request(
         SelectedTarget {
             target: local_target(ep),
             local_model: Some(ep.model_name.clone()),
+            affinity_key: None,
             body,
         }
     } else {
         match select_target(
             &parts,
             incoming_body,
+            &route_pattern,
             &local_candidates,
             &remote_routes,
             router_key.as_deref(),
@@ -1004,32 +1013,56 @@ fn is_safe_advertised_route(route: &str) -> bool {
 }
 
 /// The replica for an explicit `model`, or, without one, for the only model name present.
-/// Prefers healthy replicas with the fewest in-flight requests, failing open to cooled-down
-/// replicas when every candidate is in cooldown.
+/// Prefers healthy replicas, using deterministic rendezvous hashing with bounded-load spillover
+/// when sticky routing is enabled and an affinity key is present, or fewest in-flight requests
+/// otherwise. Fails open to cooled-down replicas when every candidate is in cooldown.
 fn resolve_local<'a>(
     candidates: &'a [Upstream],
     model: Option<&str>,
     health: &UpstreamHealth,
+    affinity_key: Option<&str>,
     now: Instant,
 ) -> Option<&'a Upstream> {
     let first = candidates.first()?;
     match model {
-        Some(m) => pick_upstream_with_health(candidates, m, health, &[], now),
+        Some(m) => pick_upstream_with_health(candidates, m, health, &[], affinity_key, now),
         None if candidates.iter().all(|c| c.model_name == first.model_name) => {
-            pick_upstream_with_health(candidates, &first.model_name, health, &[], now)
+            pick_upstream_with_health(
+                candidates,
+                &first.model_name,
+                health,
+                &[],
+                affinity_key,
+                now,
+            )
         }
         None => None,
     }
 }
 
-/// Among untried upstreams serving `model`, picks the healthy replica with the fewest in-flight
-/// requests (random among ties). If all untried replicas are in cooldown, fails open to the one
-/// whose cooldown expires soonest.
+/// Deterministic 64-bit rendezvous score for `(affinity_key, instance_id)` so independent gateway
+/// pods rank replicas identically without shared state.
+fn rendezvous_score(affinity_key: &str, instance_id: &str) -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(affinity_key.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(instance_id.as_bytes());
+    let digest = hasher.finalize();
+    u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ])
+}
+
+/// Among untried upstreams serving `model`, picks a healthy replica using cache-aware rendezvous
+/// hashing (with bounded-load spillover) when `sticky` is enabled and an affinity key is available,
+/// or fewest in-flight requests (random among ties) otherwise. If all untried replicas are in
+/// cooldown, fails open to the one whose cooldown expires soonest.
 fn pick_upstream_with_health<'a>(
     candidates: &'a [Upstream],
     model: &str,
     health: &UpstreamHealth,
     excluded: &[String],
+    affinity_key: Option<&str>,
     now: Instant,
 ) -> Option<&'a Upstream> {
     let eligible: Vec<&Upstream> = candidates
@@ -1040,12 +1073,35 @@ fn pick_upstream_with_health<'a>(
         return None;
     }
 
-    let healthy: Vec<&Upstream> = eligible
+    let mut healthy: Vec<&Upstream> = eligible
         .iter()
         .copied()
         .filter(|u| health.is_healthy(&u.instance_id, now))
         .collect();
     if !healthy.is_empty() {
+        if healthy.len() > 1
+            && healthy.iter().any(|u| u.sticky)
+            && let Some(key) = affinity_key
+        {
+            let min_in_flight = healthy
+                .iter()
+                .map(|u| u.in_flight.load(Ordering::SeqCst))
+                .min()?;
+            let max_allowed = min_in_flight.saturating_add(STICKY_OVERLOAD_SKEW);
+            healthy.sort_by(|a, b| {
+                rendezvous_score(key, &b.instance_id)
+                    .cmp(&rendezvous_score(key, &a.instance_id))
+                    .then_with(|| a.instance_id.cmp(&b.instance_id))
+            });
+            if let Some(chosen) = healthy
+                .iter()
+                .copied()
+                .find(|u| u.in_flight.load(Ordering::SeqCst) <= max_allowed)
+            {
+                return Some(chosen);
+            }
+            return healthy.first().copied();
+        }
         return pick_least_in_flight(&healthy);
     }
 
@@ -1063,6 +1119,182 @@ fn pick_upstream_with_health<'a>(
         None => eligible,
     };
     pick_least_in_flight(&soonest)
+}
+
+/// Extracts a deterministic session or prompt-prefix affinity key for cache-aware routing.
+///
+/// Precedence:
+/// 1. Explicit headers (`x-session-id`, `x-litellm-session-id`, `x-prompt-cache-key`, `x-affinity`).
+/// 2. Explicit JSON fields (`prompt_cache_key`, `session_id`, `metadata.session_id`).
+/// 3. Prompt-prefix conversation fingerprint on generation routes (system/developer + opening turn),
+///    staying stable across multi-turn follow-ups while spreading distinct conversations.
+/// 4. User identifier fallback (`user`, `metadata.user_id`).
+fn extract_affinity_key(
+    route_pattern: &str,
+    headers: &HeaderMap,
+    json_body: Option<&Value>,
+) -> Option<String> {
+    for hdr in [
+        "x-session-id",
+        "x-litellm-session-id",
+        "x-prompt-cache-key",
+        "x-affinity",
+    ] {
+        if let Some(val) = headers
+            .get(hdr)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(format!("hdr:{val}"));
+        }
+    }
+
+    let body = json_body?;
+    for key in ["prompt_cache_key", "session_id"] {
+        if let Some(val) = body
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(format!("key:{val}"));
+        }
+    }
+    if let Some(val) = body
+        .get("metadata")
+        .and_then(|m| m.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("key:{val}"));
+    }
+
+    if let Some(prefix) = extract_prompt_prefix_fingerprint(route_pattern, body) {
+        return Some(prefix);
+    }
+
+    if let Some(val) = body
+        .get("user")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("user:{val}"));
+    }
+    if let Some(val) = body
+        .get("metadata")
+        .and_then(|m| m.get("user_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("user:{val}"));
+    }
+
+    None
+}
+
+fn push_capped(buf: &mut String, piece: &str) {
+    if buf.len() >= AFFINITY_PREFIX_MAX_BYTES || piece.is_empty() {
+        return;
+    }
+    let remaining = AFFINITY_PREFIX_MAX_BYTES - buf.len();
+    if piece.len() <= remaining {
+        buf.push_str(piece);
+    } else {
+        let mut end = remaining;
+        while end > 0 && !piece.is_char_boundary(end) {
+            end -= 1;
+        }
+        buf.push_str(&piece[..end]);
+    }
+}
+
+fn push_value_capped(buf: &mut String, val: &Value) {
+    if buf.len() >= AFFINITY_PREFIX_MAX_BYTES {
+        return;
+    }
+    if let Some(s) = val.as_str() {
+        push_capped(buf, s);
+    } else if let Ok(s) = serde_json::to_string(val) {
+        push_capped(buf, &s);
+    }
+}
+
+/// Derives a conversation-stable prefix fingerprint from the leading system context plus the
+/// opening turn so follow-up turns hash identically while distinct threads spread across replicas.
+fn extract_prompt_prefix_fingerprint(route_pattern: &str, body: &Value) -> Option<String> {
+    let mut prefix = String::new();
+    match route_pattern {
+        "/v1/chat/completions" => {
+            let msgs = body.get("messages").and_then(Value::as_array)?;
+            for msg in msgs {
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+                push_capped(&mut prefix, role);
+                push_capped(&mut prefix, ":");
+                if let Some(content) = msg.get("content") {
+                    push_value_capped(&mut prefix, content);
+                }
+                push_capped(&mut prefix, "\n");
+                // Include leading system/developer prompts plus the first non-system turn.
+                if !matches!(role, "system" | "developer") {
+                    break;
+                }
+            }
+        }
+        "/v1/messages" => {
+            if let Some(sys) = body.get("system") {
+                push_capped(&mut prefix, "system:");
+                push_value_capped(&mut prefix, sys);
+                push_capped(&mut prefix, "\n");
+            }
+            if let Some(first) = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .and_then(|m| m.first())
+            {
+                push_value_capped(&mut prefix, first);
+            }
+        }
+        "/v1/responses" => {
+            if let Some(inst) = body.get("instructions") {
+                push_capped(&mut prefix, "instructions:");
+                push_value_capped(&mut prefix, inst);
+                push_capped(&mut prefix, "\n");
+            }
+            if let Some(input) = body.get("input") {
+                match input {
+                    Value::Array(items) => {
+                        if let Some(first) = items.first() {
+                            push_value_capped(&mut prefix, first);
+                        }
+                    }
+                    other => push_value_capped(&mut prefix, other),
+                }
+            }
+        }
+        "/v1/completions" => {
+            if let Some(prompt) = body.get("prompt") {
+                match prompt {
+                    Value::Array(items) => {
+                        if let Some(first) = items.first() {
+                            push_value_capped(&mut prefix, first);
+                        }
+                    }
+                    other => push_value_capped(&mut prefix, other),
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    if prefix.trim().is_empty() {
+        None
+    } else {
+        Some(format!("prefix:{route_pattern}:{prefix}"))
+    }
 }
 
 fn pick_least_in_flight<'a>(pool: &[&'a Upstream]) -> Option<&'a Upstream> {
@@ -1141,8 +1373,15 @@ async fn handle_realtime_request(
     } else {
         &candidates
     };
-    let Some(chosen) = resolve_local(pool, model.as_deref(), &ctx.health, Instant::now()).cloned()
-    else {
+    let affinity_key = extract_affinity_key("/v1/realtime", req.headers(), None);
+    let Some(chosen) = resolve_local(
+        pool,
+        model.as_deref(),
+        &ctx.health,
+        affinity_key.as_deref(),
+        Instant::now(),
+    )
+    .cloned() else {
         return model_not_found_response(pool, &[]);
     };
 
@@ -1427,67 +1666,84 @@ struct SelectedTarget {
     target: Target,
     /// Resolved local model name when targeting a local/cluster upstream (enables failover).
     local_model: Option<String>,
+    /// Extracted session/prompt-prefix affinity key for deterministic sticky failover.
+    affinity_key: Option<String>,
     body: ForwardBody,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn select_target(
     parts: &http::request::Parts,
     incoming_body: ProxyBody,
+    route_pattern: &str,
     local_candidates: &[Upstream],
     remote_routes: &[RouterRoute],
     router_key: Option<&str>,
     health: &UpstreamHealth,
     max_multipart_body_bytes: usize,
 ) -> Result<SelectedTarget, Response<ProxyBody>> {
-    // 1. Extract requested model from query string, multipart, or JSON body.
-    let (maybe_model, replay_body): (Option<String>, ForwardBody) = if let Some(query) =
-        parts.uri.query()
-        && let Some(model) = query_param(query, "model")
-    {
-        let body = if parts.method == Method::GET || parts.method == Method::HEAD {
-            ForwardBody::Buffered(Bytes::new())
+    // 1. Extract requested model and optional cache-affinity key from headers, query, multipart, or JSON body.
+    let (maybe_model, maybe_affinity, replay_body): (Option<String>, Option<String>, ForwardBody) =
+        if let Some(query) = parts.uri.query()
+            && let Some(model) = query_param(query, "model")
+        {
+            let body = if parts.method == Method::GET || parts.method == Method::HEAD {
+                ForwardBody::Buffered(Bytes::new())
+            } else {
+                ForwardBody::Streaming(Some(incoming_body))
+            };
+            let affinity = extract_affinity_key(route_pattern, &parts.headers, None);
+            (Some(model), affinity, body)
         } else {
-            ForwardBody::Streaming(Some(incoming_body))
-        };
-        (Some(model), body)
-    } else {
-        let content_type = parts
-            .headers
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let is_multipart = content_type
-            .to_ascii_lowercase()
-            .starts_with("multipart/form-data");
+            let content_type = parts
+                .headers
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let is_multipart = content_type
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data");
 
-        if is_multipart {
-            // Buffers multipart up to the configured limit to extract the `model` field.
-            let bytes = read_limited_body(incoming_body, max_multipart_body_bytes).await?;
-            let model = extract_multipart_model(content_type, bytes.clone()).await;
-            (model, ForwardBody::Buffered(bytes))
-        } else if parts.method == Method::GET || parts.method == Method::HEAD {
-            (None, ForwardBody::Buffered(Bytes::new()))
-        } else if content_type.to_ascii_lowercase().starts_with("image/") {
-            // Raw image payload cannot carry a JSON `model` field; avoid buffering/parsing it.
-            (None, ForwardBody::Streaming(Some(incoming_body)))
-        } else {
-            // JSON body up to 64 MiB.
-            let bytes = read_limited_body(incoming_body, MAX_JSON_BODY_BYTES).await?;
-            let model = serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
-            (model, ForwardBody::Buffered(bytes))
-        }
-    };
+            if is_multipart {
+                // Buffers multipart up to the configured limit to extract the `model` field.
+                let bytes = read_limited_body(incoming_body, max_multipart_body_bytes).await?;
+                let model = extract_multipart_model(content_type, bytes.clone()).await;
+                let affinity = extract_affinity_key(route_pattern, &parts.headers, None);
+                (model, affinity, ForwardBody::Buffered(bytes))
+            } else if parts.method == Method::GET || parts.method == Method::HEAD {
+                let affinity = extract_affinity_key(route_pattern, &parts.headers, None);
+                (None, affinity, ForwardBody::Buffered(Bytes::new()))
+            } else if content_type.to_ascii_lowercase().starts_with("image/") {
+                // Raw image payload cannot carry a JSON `model` field; avoid buffering/parsing it.
+                let affinity = extract_affinity_key(route_pattern, &parts.headers, None);
+                (None, affinity, ForwardBody::Streaming(Some(incoming_body)))
+            } else {
+                // JSON body up to 64 MiB.
+                let bytes = read_limited_body(incoming_body, MAX_JSON_BODY_BYTES).await?;
+                let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+                let model = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
+                let affinity = extract_affinity_key(route_pattern, &parts.headers, parsed.as_ref());
+                (model, affinity, ForwardBody::Buffered(bytes))
+            }
+        };
 
     let now = Instant::now();
 
     // 2. Resolve against local candidates first, then remote LAN routes.
     if let Some(model) = maybe_model {
-        if let Some(ep) = resolve_local(local_candidates, Some(&model), health, now) {
+        if let Some(ep) = resolve_local(
+            local_candidates,
+            Some(&model),
+            health,
+            maybe_affinity.as_deref(),
+            now,
+        ) {
             return Ok(SelectedTarget {
                 target: local_target(ep),
                 local_model: Some(ep.model_name.clone()),
+                affinity_key: maybe_affinity,
                 body: replay_body,
             });
         }
@@ -1503,6 +1759,7 @@ async fn select_target(
                     meter: false,
                 },
                 local_model: None,
+                affinity_key: None,
                 body: replay_body,
             });
         }
@@ -1516,24 +1773,37 @@ async fn select_target(
             .filter(|ep| !card_flag(ep, "realtime"));
         if let Some(first) = files.next()
             && files.all(|ep| ep.model_name == first.model_name)
-            && let Some(ep) =
-                pick_upstream_with_health(local_candidates, &first.model_name, health, &[], now)
+            && let Some(ep) = pick_upstream_with_health(
+                local_candidates,
+                &first.model_name,
+                health,
+                &[],
+                maybe_affinity.as_deref(),
+                now,
+            )
         {
             return Ok(SelectedTarget {
                 target: local_target(ep),
                 local_model: Some(ep.model_name.clone()),
+                affinity_key: maybe_affinity,
                 body: replay_body,
             });
         }
     }
     // No model specified in request: unambiguous when every local candidate serves one model.
     let voice_write = is_voice_write(&parts.method, parts.uri.path());
-    if let Some(ep) = resolve_local(local_candidates, None, health, now)
-        && !(voice_write && ep.workload != "speech")
+    if let Some(ep) = resolve_local(
+        local_candidates,
+        None,
+        health,
+        maybe_affinity.as_deref(),
+        now,
+    ) && !(voice_write && ep.workload != "speech")
     {
         return Ok(SelectedTarget {
             target: local_target(ep),
             local_model: Some(ep.model_name.clone()),
+            affinity_key: maybe_affinity,
             body: replay_body,
         });
     }
@@ -1551,6 +1821,7 @@ async fn select_target(
                 meter: false,
             },
             local_model: None,
+            affinity_key: None,
             body: replay_body,
         });
     }
@@ -1674,6 +1945,7 @@ async fn forward_to_upstream(
     let SelectedTarget {
         mut target,
         local_model,
+        affinity_key,
         mut body,
     } = selected;
 
@@ -1752,8 +2024,14 @@ async fn forward_to_upstream(
                 if retries_used < ctx.retry_policy.max_retries
                     && body.is_replayable()
                     && let Some(model) = local_model.as_deref()
-                    && let Some(next_ep) =
-                        pick_upstream_with_health(local_candidates, model, &ctx.health, &tried, now)
+                    && let Some(next_ep) = pick_upstream_with_health(
+                        local_candidates,
+                        model,
+                        &ctx.health,
+                        &tried,
+                        affinity_key.as_deref(),
+                        now,
+                    )
                 {
                     retries_used += 1;
                     target = local_target(next_ep);
@@ -1789,8 +2067,14 @@ async fn forward_to_upstream(
                 && retries_used < ctx.retry_policy.max_retries
                 && body.is_replayable()
                 && let Some(model) = local_model.as_deref()
-                && let Some(next_ep) =
-                    pick_upstream_with_health(local_candidates, model, &ctx.health, &tried, now)
+                && let Some(next_ep) = pick_upstream_with_health(
+                    local_candidates,
+                    model,
+                    &ctx.health,
+                    &tried,
+                    affinity_key.as_deref(),
+                    now,
+                )
             {
                 drop(upstream_resp);
                 drop(in_flight_guard);
@@ -2282,6 +2566,7 @@ mod tests {
             SelectedTarget {
                 target,
                 local_model: None,
+                affinity_key: None,
                 body: ForwardBody::Streaming(Some(body)),
             },
             &[],
@@ -2304,6 +2589,7 @@ mod tests {
             model_card: None,
             in_flight: Arc::new(AtomicUsize::new(in_flight)),
             meter: true,
+            sticky: false,
         }
     }
 
@@ -2320,6 +2606,7 @@ mod tests {
             let selected = select_target(
                 &parts,
                 body,
+                "/v1/chat/completions",
                 &candidates,
                 &[],
                 None,
@@ -2390,6 +2677,7 @@ mod tests {
             model_card: card,
             in_flight: Arc::new(AtomicUsize::new(0)),
             meter: true,
+            sticky: false,
         }
     }
 
@@ -2896,27 +3184,27 @@ mod tests {
         let now = Instant::now();
         let replicas = [ep("busy", "a", 3), ep("idle", "a", 0)];
         assert_eq!(
-            resolve_local(&replicas, None, &health, now)
+            resolve_local(&replicas, None, &health, None, now)
                 .unwrap()
                 .instance_id,
             "idle"
         );
         assert_eq!(
-            resolve_local(&replicas, Some("a"), &health, now)
+            resolve_local(&replicas, Some("a"), &health, None, now)
                 .unwrap()
                 .instance_id,
             "idle"
         );
-        assert!(resolve_local(&replicas, Some("b"), &health, now).is_none());
+        assert!(resolve_local(&replicas, Some("b"), &health, None, now).is_none());
         let names = [ep("x", "a", 0), ep("y", "b", 0)];
-        assert!(resolve_local(&names, None, &health, now).is_none());
+        assert!(resolve_local(&names, None, &health, None, now).is_none());
         assert_eq!(
-            resolve_local(&names, Some("b"), &health, now)
+            resolve_local(&names, Some("b"), &health, None, now)
                 .unwrap()
                 .instance_id,
             "y"
         );
-        assert!(resolve_local(&[], None, &health, now).is_none());
+        assert!(resolve_local(&[], None, &health, None, now).is_none());
     }
 
     #[test]
@@ -3239,6 +3527,7 @@ mod tests {
                 "routes": ["/v1/rerank", "/health", "/v1/models", "/v1/realtime", "/bad/../path"]
             })),
             meter: true,
+            sticky: false,
         };
         assert_eq!(
             advertised_route(&ep, "/v1/rerank").as_deref(),
@@ -3294,6 +3583,7 @@ mod tests {
                         in_flight: Arc::new(AtomicUsize::new(0)),
                         model_card: Some(json!({"routes": ["/v1/rerank"]})),
                         meter: true,
+                        sticky: false,
                     }]
                 })
             }
@@ -3355,7 +3645,7 @@ mod tests {
         health.record_failure("r0", &policy, t0);
         assert!(health.is_healthy("r0", t0));
         assert_eq!(
-            pick_upstream_with_health(&replicas, "m", &health, &[], t0)
+            pick_upstream_with_health(&replicas, "m", &health, &[], None, t0)
                 .unwrap()
                 .instance_id,
             "r0"
@@ -3365,7 +3655,7 @@ mod tests {
         health.record_failure("r0", &policy, t0);
         assert!(!health.is_healthy("r0", t0));
         assert_eq!(
-            pick_upstream_with_health(&replicas, "m", &health, &[], t0)
+            pick_upstream_with_health(&replicas, "m", &health, &[], None, t0)
                 .unwrap()
                 .instance_id,
             "r1"
@@ -3376,7 +3666,7 @@ mod tests {
         health.record_failure("r1", &policy, t1);
         health.record_failure("r1", &policy, t1);
         assert_eq!(
-            pick_upstream_with_health(&replicas, "m", &health, &[], t1)
+            pick_upstream_with_health(&replicas, "m", &health, &[], None, t1)
                 .unwrap()
                 .instance_id,
             "r0"
@@ -3464,6 +3754,7 @@ mod tests {
             model_card: None,
             in_flight: Arc::new(AtomicUsize::new(in_flight)),
             meter: true,
+            sticky: false,
         };
 
         let chat_req = || {
@@ -3577,6 +3868,7 @@ mod tests {
                             in_flight: Arc::new(AtomicUsize::new(0)),
                             model_card: None,
                             meter: true,
+                            sticky: false,
                         },
                         Upstream {
                             instance_id: "asr-b".into(),
@@ -3587,6 +3879,7 @@ mod tests {
                             in_flight: Arc::new(AtomicUsize::new(0)),
                             model_card: None,
                             meter: true,
+                            sticky: false,
                         },
                     ]
                 })
@@ -3649,5 +3942,250 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
 
         server.abort();
+    }
+
+    #[test]
+    fn sticky_rendezvous_pins_sessions_spills_on_overload_and_skips_unhealthy() {
+        let sticky_ep = |id: &str, in_flight: usize| {
+            let mut u = upstream(id, in_flight);
+            u.sticky = true;
+            u
+        };
+
+        let health = UpstreamHealth::default();
+        let now = Instant::now();
+        let replicas = [
+            sticky_ep("rep-0", 0),
+            sticky_ep("rep-1", 0),
+            sticky_ep("rep-2", 0),
+        ];
+
+        // Same key always lands on the exact same replica across repeated calls and permutations.
+        let primary =
+            pick_upstream_with_health(&replicas, "m", &health, &[], Some("hdr:sess-42"), now)
+                .unwrap()
+                .instance_id
+                .clone();
+        let reversed = [
+            sticky_ep("rep-2", 0),
+            sticky_ep("rep-1", 0),
+            sticky_ep("rep-0", 0),
+        ];
+        for _ in 0..25 {
+            assert_eq!(
+                pick_upstream_with_health(&replicas, "m", &health, &[], Some("hdr:sess-42"), now)
+                    .unwrap()
+                    .instance_id,
+                primary
+            );
+            assert_eq!(
+                pick_upstream_with_health(&reversed, "m", &health, &[], Some("hdr:sess-42"), now)
+                    .unwrap()
+                    .instance_id,
+                primary
+            );
+        }
+
+        // Distinct keys spread across all replicas.
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..40 {
+            let key = format!("hdr:session-{i}");
+            seen.insert(
+                pick_upstream_with_health(&replicas, "m", &health, &[], Some(&key), now)
+                    .unwrap()
+                    .instance_id
+                    .clone(),
+            );
+        }
+        assert_eq!(seen.len(), 3);
+
+        // Moderate skew (<= STICKY_OVERLOAD_SKEW) keeps the warm primary replica pinned.
+        let warm = replicas.iter().find(|u| u.instance_id == primary).unwrap();
+        warm.in_flight.store(STICKY_OVERLOAD_SKEW, Ordering::SeqCst);
+        assert_eq!(
+            pick_upstream_with_health(&replicas, "m", &health, &[], Some("hdr:sess-42"), now)
+                .unwrap()
+                .instance_id,
+            primary
+        );
+
+        // Exceeding STICKY_OVERLOAD_SKEW deterministically spills to the next HRW replica.
+        warm.in_flight
+            .store(STICKY_OVERLOAD_SKEW + 1, Ordering::SeqCst);
+        let spilled =
+            pick_upstream_with_health(&replicas, "m", &health, &[], Some("hdr:sess-42"), now)
+                .unwrap()
+                .instance_id
+                .clone();
+        assert_ne!(spilled, primary);
+        for _ in 0..10 {
+            assert_eq!(
+                pick_upstream_with_health(&replicas, "m", &health, &[], Some("hdr:sess-42"), now)
+                    .unwrap()
+                    .instance_id,
+                spilled
+            );
+        }
+
+        // Placing primary into health cooldown also fails over deterministically to the 2nd HRW replica.
+        warm.in_flight.store(0, Ordering::SeqCst);
+        let policy = RetryPolicy {
+            unhealthy_threshold: 1,
+            cooldown: Duration::from_secs(60),
+            ..Default::default()
+        };
+        health.record_failure(&primary, &policy, now);
+        assert_eq!(
+            pick_upstream_with_health(&replicas, "m", &health, &[], Some("hdr:sess-42"), now)
+                .unwrap()
+                .instance_id,
+            spilled
+        );
+    }
+
+    #[tokio::test]
+    async fn sticky_select_target_keeps_multi_turn_conversations_on_same_replica() {
+        let sticky_ep = |id: &str| {
+            let mut u = upstream(id, 0);
+            u.sticky = true;
+            u
+        };
+        let candidates = [sticky_ep("r0"), sticky_ep("r1"), sticky_ep("r2")];
+        let health = UpstreamHealth::default();
+
+        async fn pick(
+            candidates: &[Upstream],
+            health: &UpstreamHealth,
+            route: &str,
+            headers: &[(&str, &str)],
+            body: Value,
+        ) -> String {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri(route)
+                .header(CONTENT_TYPE, "application/json");
+            for &(k, v) in headers {
+                builder = builder.header(k, v);
+            }
+            let req = builder
+                .body(full_body(Bytes::from(body.to_string())))
+                .unwrap();
+            let (parts, req_body) = req.into_parts();
+            let selected = select_target(
+                &parts,
+                req_body,
+                route,
+                candidates,
+                &[],
+                None,
+                health,
+                DEFAULT_MAX_MULTIPART_BODY_BYTES,
+            )
+            .await
+            .ok()
+            .unwrap();
+            selected.target.instance_id.unwrap()
+        }
+
+        // 1. Multi-turn OpenAI chat completions stay pinned via system + first user message.
+        let turn1 = pick(
+            &candidates,
+            &health,
+            "/v1/chat/completions",
+            &[],
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "You are a concise assistant."},
+                    {"role": "user", "content": "Summarize RFC 9110."}
+                ]
+            }),
+        )
+        .await;
+        let turn2 = pick(
+            &candidates,
+            &health,
+            "/v1/chat/completions",
+            &[],
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "You are a concise assistant."},
+                    {"role": "user", "content": "Summarize RFC 9110."},
+                    {"role": "assistant", "content": "RFC 9110 defines HTTP semantics."},
+                    {"role": "user", "content": "What about caching headers?"}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(turn1, turn2);
+
+        // 2. Multi-turn Anthropic /v1/messages stays pinned via system + messages[0].
+        let anth1 = pick(
+            &candidates,
+            &health,
+            "/v1/messages",
+            &[],
+            json!({
+                "model": "m",
+                "system": "Be brief.",
+                "messages": [{"role": "user", "content": "Explain KV cache."}]
+            }),
+        )
+        .await;
+        let anth2 = pick(
+            &candidates,
+            &health,
+            "/v1/messages",
+            &[],
+            json!({
+                "model": "m",
+                "system": "Be brief.",
+                "messages": [
+                    {"role": "user", "content": "Explain KV cache."},
+                    {"role": "assistant", "content": "KV cache stores past keys and values."},
+                    {"role": "user", "content": "How does prefix caching work?"}
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(anth1, anth2);
+
+        // 3. Explicit prompt_cache_key and x-session-id override prompt text and pin deterministically.
+        let pck1 = pick(
+            &candidates,
+            &health,
+            "/v1/responses",
+            &[],
+            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "turn 1"}),
+        )
+        .await;
+        let pck2 = pick(
+            &candidates,
+            &health,
+            "/v1/responses",
+            &[],
+            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "completely different turn 2"}),
+        )
+        .await;
+        assert_eq!(pck1, pck2);
+
+        let hdr1 = pick(
+            &candidates,
+            &health,
+            "/v1/chat/completions",
+            &[("x-session-id", "sess-abc")],
+            json!({"model": "m", "messages": [{"role": "user", "content": "first"}]}),
+        )
+        .await;
+        let hdr2 = pick(
+            &candidates,
+            &health,
+            "/v1/chat/completions",
+            &[("x-session-id", "sess-abc")],
+            json!({"model": "m", "messages": [{"role": "user", "content": "unrelated"}]}),
+        )
+        .await;
+        assert_eq!(hdr1, hdr2);
     }
 }
