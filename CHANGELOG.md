@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/kindlingai/cli/compare/v0.6.2...v0.7.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** group system services under system, move link/unlink under auth, and unify status/ps ([#114](https://github.com/kindlingai/cli/issues/114))
+
+### Features
+
+* **cli:** group system services under system, move link/unlink under auth, and unify status/ps ([#114](https://github.com/kindlingai/cli/issues/114)) ([036a1bb](https://github.com/kindlingai/cli/commit/036a1bbd2291297971922a1b0b2a2b282da04a7b))
+
 ## [0.6.2](https://github.com/kindlingai/cli/compare/v0.6.1...v0.6.2) (2026-12-15)
 
 
