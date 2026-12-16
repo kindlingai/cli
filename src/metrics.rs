@@ -103,6 +103,7 @@ struct ScrapeTarget {
     api_key: String,
     last_prompt_tokens: Option<u64>,
     last_generation_tokens: Option<u64>,
+    last_cached_prompt_tokens: Option<u64>,
     last_voice: VoiceReading,
 }
 
@@ -111,6 +112,8 @@ struct ScrapeTarget {
 struct Scrape {
     prompt: u64,
     generation: u64,
+    /// `None` when the engine predates `tessera:prompt_tokens_cached_total`.
+    cached: Option<u64>,
     voice: VoiceReading,
 }
 
@@ -128,6 +131,7 @@ struct ActiveBucket {
     start: u64,
     prompt_tokens: u64,
     generation_tokens: u64,
+    cached_prompt_tokens: u64,
     busy_ms: u64,
     busy_intervals: Vec<(u64, u64)>,
     routes: BTreeMap<String, RouteAgg>,
@@ -144,6 +148,7 @@ impl ActiveBucket {
             start,
             prompt_tokens: 0,
             generation_tokens: 0,
+            cached_prompt_tokens: 0,
             busy_ms: 0,
             busy_intervals: Vec::new(),
             routes: BTreeMap::new(),
@@ -159,6 +164,7 @@ impl ActiveBucket {
         self.requests > 0
             || self.prompt_tokens > 0
             || self.generation_tokens > 0
+            || self.cached_prompt_tokens > 0
             || self.busy_ms > 0
             || self.voice != VoiceBucket::default()
     }
@@ -212,6 +218,7 @@ impl ActiveBucket {
             start: self.start,
             prompt_tokens: self.prompt_tokens,
             generation_tokens: self.generation_tokens,
+            cached_prompt_tokens: self.cached_prompt_tokens,
             busy_ms: self.busy_ms,
             routes,
             by_key: self.by_key.clone(),
@@ -238,6 +245,7 @@ impl ActiveBucket {
             start: self.start,
             prompt_tokens: self.prompt_tokens,
             generation_tokens: self.generation_tokens,
+            cached_prompt_tokens: self.cached_prompt_tokens,
             busy_ms: self.busy_ms,
             routes,
             by_key: self.by_key,
@@ -330,7 +338,7 @@ struct MetricsInner {
 
 fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_start: u64) {
     let (prompt, generation) = (scrape.prompt, scrape.generation);
-    let (dp, dg, dv) = if let Some(target) = inner.targets.get_mut(id) {
+    let (dp, dg, dc, dv) = if let Some(target) = inner.targets.get_mut(id) {
         let dp = match target.last_prompt_tokens {
             Some(prev) if prompt >= prev => prompt - prev,
             Some(_) => prompt,
@@ -343,6 +351,7 @@ fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_st
         };
         target.last_prompt_tokens = Some(prompt);
         target.last_generation_tokens = Some(generation);
+        let dc = counter_delta(&mut target.last_cached_prompt_tokens, scrape.cached);
         let dv = VoiceBucket {
             voice_to_voice_hist: hist_delta(&mut target.last_voice.hist, scrape.voice.hist),
             asr_chunks: counter_delta(&mut target.last_voice.asr_chunks, scrape.voice.asr_chunks),
@@ -350,12 +359,12 @@ fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_st
             barge_ins: counter_delta(&mut target.last_voice.barge_ins, scrape.voice.barge_ins),
             sessions: 0,
         };
-        (dp, dg, dv)
+        (dp, dg, dc, dv)
     } else {
-        (0, 0, VoiceBucket::default())
+        (0, 0, 0, VoiceBucket::default())
     };
 
-    if dp > 0 || dg > 0 || dv != VoiceBucket::default() {
+    if dp > 0 || dg > 0 || dc > 0 || dv != VoiceBucket::default() {
         let inst = inner.instances.entry(id.to_string()).or_default();
         // Attribute scraped token deltas to `current_start` when it already has activity
         // (or when no older unsealed bucket has activity); only attribute to the latest
@@ -379,6 +388,11 @@ fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_st
             .or_insert_with(|| ActiveBucket::new(target_start));
         bucket.prompt_tokens = bucket.prompt_tokens.saturating_add(dp);
         bucket.generation_tokens = bucket.generation_tokens.saturating_add(dg);
+        // Cached is a subset of prompt; clamp so a skewed scrape never reports more.
+        bucket.cached_prompt_tokens = bucket
+            .cached_prompt_tokens
+            .saturating_add(dc)
+            .min(bucket.prompt_tokens);
         merge_voice(&mut bucket.voice, &dv);
         bucket.revision = bucket.revision.saturating_add(1);
     }
@@ -413,10 +427,11 @@ impl MetricsStore {
             return None;
         }
         let text = resp.text().await.ok()?;
-        let (prompt, generation) = parse_prometheus_tokens(&text);
+        let (prompt, generation, cached) = parse_prometheus_tokens(&text);
         Some(Scrape {
             prompt,
             generation,
+            cached,
             voice: parse_prometheus_voice(&text),
         })
     }
@@ -435,6 +450,7 @@ impl MetricsStore {
                 api_key,
                 last_prompt_tokens: None,
                 last_generation_tokens: None,
+                last_cached_prompt_tokens: None,
                 last_voice: VoiceReading::default(),
             },
         );
@@ -670,9 +686,11 @@ impl MetricsStore {
     }
 }
 
-pub fn parse_prometheus_tokens(text: &str) -> (u64, u64) {
+/// Prompt, generation and cached prompt token counters; cached is `None` when absent.
+pub fn parse_prometheus_tokens(text: &str) -> (u64, u64, Option<u64>) {
     let mut prompt: u64 = 0;
     let mut generation: u64 = 0;
+    let mut cached: Option<u64> = None;
 
     for line in text.lines() {
         let trimmed = line.trim();
@@ -683,10 +701,13 @@ pub fn parse_prometheus_tokens(text: &str) -> (u64, u64) {
             prompt = prompt.saturating_add(val);
         } else if let Some(val) = parse_metric_value(trimmed, "tessera:generation_tokens_total") {
             generation = generation.saturating_add(val);
+        } else if let Some(val) = parse_metric_value(trimmed, "tessera:prompt_tokens_cached_total")
+        {
+            cached = Some(cached.unwrap_or(0).saturating_add(val));
         }
     }
 
-    (prompt, generation)
+    (prompt, generation, cached)
 }
 
 /// Index (0..=10) of the `le` bound of a voice-to-voice bucket line; other bounds give `None`.
@@ -870,15 +891,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn voice_deltas_survive_partial_scrapes_and_resets() {
-        let body = Arc::new(Mutex::new(String::new()));
+    /// Serves whatever `body` holds at request time.
+    async fn spawn_body_server(body: Arc<Mutex<String>>) -> (u16, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let served = Arc::clone(&body);
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let body = served.lock().unwrap().clone();
+                let body = body.lock().unwrap().clone();
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf).await;
                 let resp = format!(
@@ -889,6 +908,75 @@ mod tests {
                 let _ = stream.shutdown().await;
             }
         });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn cached_prompt_tokens_diff_like_prompt_and_stay_within_prompt() {
+        let body = Arc::new(Mutex::new(String::new()));
+        let (port, server) = spawn_body_server(Arc::clone(&body)).await;
+        let store = MetricsStore::new();
+        store
+            .register_scrape_target(
+                "inst1".into(),
+                format!("http://127.0.0.1:{port}"),
+                "k".into(),
+            )
+            .await;
+        let t_ms = (bucket_start_for(1_700_001_000) + 10) * 1000;
+        let mut step = 0;
+        let mut scrape = |p: u64, g: u64, c: Option<u64>| {
+            let mut text =
+                format!("tessera:prompt_tokens_total {p}\ntessera:generation_tokens_total {g}\n");
+            if let Some(c) = c {
+                text += &format!("tessera:prompt_tokens_cached_total {c}\n");
+            }
+            *body.lock().unwrap() = text;
+            step += 1;
+            let store = Arc::clone(&store);
+            async move {
+                let p = store.prepare_sync_buckets(t_ms + step * 1_000).await;
+                store.ack_sync_buckets(&p).await;
+                let b = &p.buckets[0];
+                (b.prompt_tokens, b.generation_tokens, b.cached_prompt_tokens)
+            }
+        };
+
+        assert_eq!(scrape(100, 10, Some(40)).await, (100, 10, 40));
+        // Older engine / partial scrape: no cached delta, prompt and generation still diff.
+        assert_eq!(scrape(150, 20, None).await, (150, 20, 40));
+        // Counter returns: only the increase since its last reading is added.
+        assert_eq!(scrape(200, 30, Some(70)).await, (200, 30, 70));
+        // Engine restart: smaller values are wholly new.
+        assert_eq!(scrape(20, 5, Some(10)).await, (220, 35, 80));
+        // A cached jump past prompt is clamped to the bucket's prompt tokens.
+        assert_eq!(scrape(25, 5, Some(500)).await, (225, 35, 225));
+
+        // Always serialized; a payload without it still parses (as 0).
+        let mut v = serde_json::to_value(UsageBucket {
+            instance_id: "i".into(),
+            start: 0,
+            prompt_tokens: 0,
+            generation_tokens: 0,
+            cached_prompt_tokens: 0,
+            busy_ms: 0,
+            routes: vec![],
+            by_key: BTreeMap::new(),
+            voice: None,
+        })
+        .unwrap();
+        assert_eq!(v["cached_prompt_tokens"], 0);
+        v.as_object_mut().unwrap().remove("cached_prompt_tokens");
+        let old: UsageBucket = serde_json::from_value(v).unwrap();
+        assert_eq!(old.cached_prompt_tokens, 0);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn voice_deltas_survive_partial_scrapes_and_resets() {
+        let body = Arc::new(Mutex::new(String::new()));
+        let (port, server) = spawn_body_server(Arc::clone(&body)).await;
         let store = MetricsStore::new();
         store
             .register_scrape_target(

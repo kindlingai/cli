@@ -640,7 +640,7 @@ async fn metrics_buckets_histograms_and_cap() {
     let prom = "# HELP tessera:prompt_tokens_total Prompt tokens\n\
                 tessera:prompt_tokens_total 42\n\
                 tessera:generation_tokens_total{model=\"x\"} 108\n";
-    assert_eq!(parse_prometheus_tokens(prom), (42, 108));
+    assert_eq!(parse_prometheus_tokens(prom), (42, 108, None));
 
     let store = MetricsStore::new();
     let base_s: u64 = 1_700_000_100; // multiple of 300
