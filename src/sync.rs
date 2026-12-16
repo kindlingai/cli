@@ -15,6 +15,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use sysinfo::System;
 use tokio::sync::{Notify, watch};
 
 const BACKOFF_SECS: [u64; 4] = [10, 20, 40, 60];
@@ -170,6 +171,7 @@ pub async fn run_control_loop_with_local(
         let mut interval_s: u64 = 10;
         let mut fail_streak: usize = 0;
         let mut last_device_free = probe.device_free_bytes;
+        let mut cpu_sys: Option<System> = None;
 
         loop {
             if *shutdown.borrow() {
@@ -185,8 +187,21 @@ pub async fn run_control_loop_with_local(
             }
 
             let pending_sync = metrics.prepare_sync_buckets(now_epoch_ms()).await;
-            last_device_free =
-                probe_live_device_free(supervisor.tesserax_bin(), &paths, last_device_free).await;
+            let (device_free, gpu_util_pct) = tokio::join!(
+                probe_live_device_free(supervisor.tesserax_bin(), &paths, last_device_free),
+                // Whole device: our own Tessera processes count as load in the CUDA fallback.
+                tokio::time::timeout(
+                    LIVE_PROBE_TIMEOUT,
+                    crate::gpu::utilization_with(&probe.inventory.backend, &|_| false),
+                ),
+            );
+            last_device_free = device_free;
+            // CPU usage is a diff between refreshes, so the first sample has no value yet.
+            let had_cpu_sample = cpu_sys.is_some();
+            let sys = cpu_sys.get_or_insert_with(System::new);
+            sys.refresh_cpu_usage();
+            let cpu_util_pct =
+                had_cpu_sample.then(|| sys.global_cpu_usage().round().clamp(0.0, 100.0) as u8);
 
             let live = LiveTelemetry {
                 host_available_bytes: host_available_bytes(),
@@ -194,6 +209,8 @@ pub async fn run_control_loop_with_local(
                 disk_free_bytes: disk_free_bytes(paths.root()),
                 weights: supervisor.cached_weights().await,
                 proxy_error: supervisor.proxy_error().await,
+                gpu_util_pct: gpu_util_pct.ok().flatten(),
+                cpu_util_pct,
             };
 
             let req_body = SyncRequest {

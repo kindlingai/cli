@@ -157,6 +157,12 @@ pub struct LiveTelemetry {
     pub disk_free_bytes: u64,
     pub weights: BTreeMap<String, u64>,
     pub proxy_error: Option<String>,
+    /// Whole-device GPU utilization 0..=100, own processes included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_util_pct: Option<u8>,
+    /// Whole-host CPU utilization 0..=100 since the previous sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_util_pct: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -230,6 +236,9 @@ pub struct UsageBucket {
     pub start: u64,
     pub prompt_tokens: u64,
     pub generation_tokens: u64,
+    /// Subset of `prompt_tokens` served from the prefix cache; 0 on engines without the counter.
+    #[serde(default)]
+    pub cached_prompt_tokens: u64,
     pub busy_ms: u64,
     pub routes: Vec<RouteBucket>,
     pub by_key: BTreeMap<String, u64>,
