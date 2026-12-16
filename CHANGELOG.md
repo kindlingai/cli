@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1](https://github.com/kindlingai/cli/compare/v0.7.0...v0.7.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **ci:** keep downloaded release dist out of checkout workspace and pack scoped npm dirs ([#116](https://github.com/kindlingai/cli/issues/116)) ([227f2d3](https://github.com/kindlingai/cli/commit/227f2d39d8b228bd7bf6109dc703a86d67b191b6))
+* **ci:** run npm pack inside each staged package dir ([#118](https://github.com/kindlingai/cli/issues/118)) ([62e10eb](https://github.com/kindlingai/cli/commit/62e10eb088ec6830782099cb7f6c8f1eec6d999f))
+
 ## [0.7.0](https://github.com/kindlingai/cli/compare/v0.6.2...v0.7.0) (2026-12-16)
 
 
