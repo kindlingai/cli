@@ -44,17 +44,19 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          dist_dir="$RUNNER_TEMP/dist"
+          rm -rf "$dist_dir"
           if [ -n "$BUILD_RUN" ]; then
-            if ! gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" -n release-dist -D dist 2>/dev/null; then
+            if ! gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" -n release-dist -D "$dist_dir" 2>/dev/null; then
               echo "No release-dist artifact in run $BUILD_RUN (no release cut); skipping"
               exit 0
             fi
-            version=$(tr -d ' \r\n' < dist/VERSION)
+            version=$(tr -d ' \r\n' < "$dist_dir/VERSION")
           else
             version="${INPUT_VERSION#v}"
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::invalid version: $INPUT_VERSION"; exit 1; }
-            mkdir -p dist
-            gh release download "v$version" --repo "$GITHUB_REPOSITORY" -D dist --pattern 'kindling-*.tar.gz' --pattern 'SHA256SUMS'
+            mkdir -p "$dist_dir"
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" -D "$dist_dir" --pattern 'kindling-*.tar.gz' --pattern 'SHA256SUMS'
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - if: steps.resolve.outputs.version != ''
@@ -73,14 +75,15 @@ jobs:
           VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           set -euo pipefail
-          node scripts/npm-stage.mjs --version "$VERSION" --dist "$PWD/dist" --out "$PWD/staged"
+          node scripts/npm-stage.mjs --version "$VERSION" --dist "$RUNNER_TEMP/dist" --out "$PWD/staged"
           mkdir -p packs
-          for dir in staged/*; do
-            pkg=$(jq -r .name "$dir/package.json")
+          while IFS= read -r pkg_json; do
+            dir=$(dirname "$pkg_json")
+            pkg=$(jq -r .name "$pkg_json")
             slug="${pkg#@}"; slug="${slug//\//-}"
             tgz=$(npm pack "$dir" --pack-destination "$PWD/packs" --silent | tail -n 1)
             mv "packs/$tgz" "packs/${slug}.tgz"
-          done
+          done < <(find staged -maxdepth 3 -name package.json | sort)
           ls -la packs
       - if: steps.resolve.outputs.version != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -93,7 +96,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checksums
-          path: dist/SHA256SUMS
+          path: ${{ runner.temp }}/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
       - if: steps.resolve.outputs.version != ''
