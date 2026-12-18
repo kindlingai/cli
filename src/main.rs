@@ -738,6 +738,7 @@ enum MeshRouterCommands {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum LoaderCommands {
     /// Start the managed model-loader daemon under `<state>/loader`.
     Up {
