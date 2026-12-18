@@ -45,6 +45,12 @@ mod unix {
                     peers = args[i + 1].clone();
                     i += 2;
                 }
+                "--p2p-rate" | "--p2p-seed-rate" | "--p2p-port" if i + 1 < args.len() => {
+                    i += 2;
+                }
+                "--no-p2p" | "--p2p-seed" | "--p2p-port-map" => {
+                    i += 1;
+                }
                 _ => {
                     i += 1;
                 }
@@ -154,14 +160,26 @@ mod unix {
         let (status, resp_body) = match (method, path_only) {
             ("GET", "/catalog") => {
                 let payload = json!({
-                    "models": catalog.models.iter().map(|m| json!({
-                        "name": m.name,
-                        "revision": m.revision,
-                        "source": {
-                            "type": m.source.kind,
-                            "repo": m.source.repo,
+                    "models": catalog.models.iter().map(|m| {
+                        let mut source = serde_json::Map::new();
+                        if let Some(ref kind) = m.source.kind {
+                            source.insert("type".to_string(), json!(kind));
                         }
-                    })).collect::<Vec<_>>()
+                        if let Some(ref repo) = m.source.repo {
+                            source.insert("repo".to_string(), json!(repo));
+                        }
+                        if let Some(ref magnet) = m.source.magnet {
+                            source.insert("magnet".to_string(), json!(magnet));
+                        }
+                        if let Some(ref url) = m.source.url {
+                            source.insert("url".to_string(), json!(url));
+                        }
+                        json!({
+                            "name": m.name,
+                            "revision": m.revision,
+                            "source": Value::Object(source),
+                        })
+                    }).collect::<Vec<_>>()
                 });
                 ("200 OK", payload.to_string())
             }

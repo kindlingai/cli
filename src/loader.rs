@@ -85,30 +85,131 @@ pub struct LoaderCatalogModel {
     pub source: LoaderCatalogSource,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LoaderCatalogSource {
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub repo: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
-/// Builds a `model-loader` v0.2.0 `catalog.toml` structure from every non-gated desired instance's
-/// pinned `weights.hf` and `weights.extra` repositories.
+/// Peer-to-peer options passed to `model-loader serve`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoaderP2pOptions {
+    /// Peer-to-peer downloads toggle (`None` -> enabled by default).
+    pub p2p: Option<bool>,
+    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    pub p2p_seed: Option<bool>,
+    /// Cap on peer-to-peer download rate in bytes/sec (e.g. `"50M"`).
+    pub p2p_rate: Option<String>,
+    /// Cap on peer-to-peer upload/seeding rate in bytes/sec (e.g. `"10M"`).
+    pub p2p_seed_rate: Option<String>,
+    /// Enable NAT-PMP port mapping for peer-to-peer (`None` -> disabled by default).
+    pub p2p_port_map: Option<bool>,
+    /// Peer-to-peer TCP listen port (`None` or `Some(0)` -> auto).
+    pub p2p_port: Option<u16>,
+}
+
+impl LoaderP2pOptions {
+    /// Effective peer-to-peer downloads setting (enabled by default).
+    pub fn p2p_enabled(&self) -> bool {
+        self.p2p.unwrap_or(true)
+    }
+
+    /// Effective peer-to-peer seeding setting (disabled by default).
+    pub fn p2p_seed_enabled(&self) -> bool {
+        self.p2p_seed.unwrap_or(false)
+    }
+}
+
+impl From<&DesiredModelLoader> for LoaderP2pOptions {
+    fn from(spec: &DesiredModelLoader) -> Self {
+        Self {
+            p2p: spec.p2p,
+            p2p_seed: spec.p2p_seed,
+            p2p_rate: spec.p2p_rate.clone(),
+            p2p_seed_rate: spec.p2p_seed_rate.clone(),
+            p2p_port_map: spec.p2p_port_map,
+            p2p_port: spec.p2p_port,
+        }
+    }
+}
+
+impl From<&StandaloneLoaderConfig> for LoaderP2pOptions {
+    fn from(cfg: &StandaloneLoaderConfig) -> Self {
+        Self {
+            p2p: cfg.p2p,
+            p2p_seed: cfg.p2p_seed,
+            p2p_rate: cfg.p2p_rate.clone(),
+            p2p_seed_rate: cfg.p2p_seed_rate.clone(),
+            p2p_port_map: cfg.p2p_port_map,
+            p2p_port: cfg.p2p_port,
+        }
+    }
+}
+
+/// Builds a `model-loader` `catalog.toml` structure from every non-gated desired instance's
+/// pinned `weights.hf`, `weights.extra`, `weights.magnet`, and `weights.extra_magnets`.
+/// Gated models are strictly excluded so private or gated repositories never emit magnets.
 pub fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
-    let mut pinned: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut entries: BTreeMap<(String, String), LoaderCatalogSource> = BTreeMap::new();
     for inst in desired_instances {
         if inst.gated {
             continue;
         }
-        if let Ok(validated) = validate_recipe(&inst.recipe_toml) {
-            for (repo, rev) in validated.pinned_repos {
-                pinned.insert((repo, rev));
+        let Ok(validated) = validate_recipe(&inst.recipe_toml) else {
+            continue;
+        };
+        for (repo, rev) in &validated.pinned_repos {
+            let name = loader_model_name(repo);
+            let src = entries.entry((name, rev.clone())).or_default();
+            src.kind = Some("huggingface".to_string());
+            src.repo = Some(repo.clone());
+        }
+        for pm in &validated.pinned_magnets {
+            match &pm.repo {
+                Some(repo) => {
+                    let name = loader_model_name(repo);
+                    let src = entries.entry((name, pm.revision.clone())).or_default();
+                    src.kind = Some("huggingface".to_string());
+                    src.repo = Some(repo.clone());
+                    src.magnet = Some(pm.magnet.clone());
+                }
+                None => {
+                    let raw_name = pm
+                        .name
+                        .as_deref()
+                        .or(validated.served_model_name.as_deref())
+                        .or(validated.name.as_deref())
+                        .unwrap_or(&inst.catalog_id);
+                    let name = loader_model_name(raw_name.trim());
+                    let name = if name.is_empty() {
+                        "p2p-model".to_string()
+                    } else {
+                        name
+                    };
+                    let src = entries.entry((name, pm.revision.clone())).or_default();
+                    src.magnet = Some(pm.magnet.clone());
+                }
             }
         }
     }
 
-    catalog_from_pins(pinned)
+    let models = entries
+        .into_iter()
+        .map(|((name, revision), source)| LoaderCatalogModel {
+            name,
+            revision,
+            source,
+        })
+        .collect();
+
+    LoaderCatalog { models }
 }
 
 pub(crate) fn catalog_from_pins(pinned: BTreeSet<(String, String)>) -> LoaderCatalog {
@@ -118,8 +219,10 @@ pub(crate) fn catalog_from_pins(pinned: BTreeSet<(String, String)>) -> LoaderCat
             name: loader_model_name(&repo),
             revision,
             source: LoaderCatalogSource {
-                kind: "huggingface".to_string(),
-                repo,
+                kind: Some("huggingface".to_string()),
+                repo: Some(repo),
+                magnet: None,
+                url: None,
             },
         })
         .collect();
@@ -142,8 +245,10 @@ pub fn read_catalog_name_to_repo(loader_dir: &Path) -> BTreeMap<String, String> 
     };
     cat.models
         .into_iter()
-        .filter(|m| m.source.kind == "huggingface" && !m.source.repo.is_empty())
-        .map(|m| (m.name, m.source.repo))
+        .filter_map(|m| {
+            let repo = m.source.repo.filter(|r| !r.is_empty())?;
+            Some((m.name, repo))
+        })
         .collect()
 }
 
@@ -280,7 +385,7 @@ async fn catalog_ready_over<S: AsyncRead + AsyncWrite + Unpin>(
     matches!(parse_http_response(&raw), Some((200, _)))
 }
 
-/// Builds the `model-loader serve` argument list matching `model-loader` v0.2.0.
+/// Builds the `model-loader serve` argument list.
 /// Uses `--discovery mentat --mentat-url <url>` when Mentat is running, falling back to
 /// `--discovery static [--peers <csv>]` when Mentat is not active.
 pub fn build_loader_serve_args(
@@ -289,6 +394,7 @@ pub fn build_loader_serve_args(
     listen: SocketAddrV4,
     peers: &[String],
     mentat_http_url: Option<&str>,
+    p2p: &LoaderP2pOptions,
 ) -> Vec<String> {
     let mut args = vec![
         "serve".to_string(),
@@ -320,6 +426,38 @@ pub fn build_loader_serve_args(
             args.push("--peers".to_string());
             args.push(peers.join(","));
         }
+    }
+
+    if !p2p.p2p_enabled() {
+        args.push("--no-p2p".to_string());
+    }
+    if p2p.p2p_seed_enabled() {
+        args.push("--p2p-seed".to_string());
+    }
+    if let Some(rate) = p2p
+        .p2p_rate
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--p2p-rate".to_string());
+        args.push(rate.to_string());
+    }
+    if let Some(rate) = p2p
+        .p2p_seed_rate
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--p2p-seed-rate".to_string());
+        args.push(rate.to_string());
+    }
+    if p2p.p2p_port_map == Some(true) {
+        args.push("--p2p-port-map".to_string());
+    }
+    if let Some(port) = p2p.p2p_port.filter(|&p| p > 0) {
+        args.push("--p2p-port".to_string());
+        args.push(port.to_string());
     }
 
     args
@@ -626,12 +764,14 @@ impl LoaderManager {
                 .active_mentat_http_url()
                 .await
                 .or_else(|| mentat_url.clone());
+            let p2p_opts = LoaderP2pOptions::from(&spec);
             let args = build_loader_serve_args(
                 &store_dir,
                 &catalog_path,
                 listen,
                 &peers,
                 effective_mentat_url.as_deref(),
+                &p2p_opts,
             );
             let mut cmd = Command::new(&bin_path);
             cmd.args(&args);
@@ -769,6 +909,24 @@ pub struct StandaloneLoaderConfig {
     pub discovery: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentat_url: Option<String>,
+    /// Peer-to-peer downloads toggle (`None` -> enabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p: Option<bool>,
+    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_seed: Option<bool>,
+    /// Cap on peer-to-peer download rate in bytes/sec (e.g. `"50M"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_rate: Option<String>,
+    /// Cap on peer-to-peer upload/seeding rate in bytes/sec (e.g. `"10M"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_seed_rate: Option<String>,
+    /// Enable NAT-PMP port mapping for peer-to-peer (`None` -> disabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_port_map: Option<bool>,
+    /// Peer-to-peer TCP listen port (`None` or `Some(0)` -> auto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_port: Option<u16>,
 }
 
 pub fn load_standalone_loader_config(paths: &Paths) -> Result<Option<StandaloneLoaderConfig>> {
@@ -1008,6 +1166,7 @@ mod tests {
             SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LOADER_PORT),
             &[],
             None,
+            &LoaderP2pOptions::default(),
         );
         let i = args.iter().position(|a| a == "--local-listen").unwrap();
         let want = if cfg!(windows) {
@@ -1016,6 +1175,73 @@ mod tests {
             "unix:model-loader.sock"
         };
         assert_eq!(args[i + 1], want);
+        assert!(!args.iter().any(|a| a == "--no-p2p"));
+        assert!(!args.iter().any(|a| a == "--p2p-seed"));
+    }
+
+    #[test]
+    fn serve_args_propagate_p2p_flags() {
+        let listen = SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LOADER_PORT);
+
+        // Default: peer-to-peer on, seeding off -> neither flag emitted.
+        let default_args = build_loader_serve_args(
+            Path::new("store"),
+            Path::new("catalog.toml"),
+            listen,
+            &[],
+            None,
+            &LoaderP2pOptions::default(),
+        );
+        assert!(!default_args.contains(&"--no-p2p".to_string()));
+        assert!(!default_args.contains(&"--p2p-seed".to_string()));
+        assert!(!default_args.contains(&"--p2p-rate".to_string()));
+        assert!(!default_args.contains(&"--p2p-seed-rate".to_string()));
+        assert!(!default_args.contains(&"--p2p-port-map".to_string()));
+        assert!(!default_args.contains(&"--p2p-port".to_string()));
+
+        // Disabled peer-to-peer -> --no-p2p emitted.
+        let no_p2p_args = build_loader_serve_args(
+            Path::new("store"),
+            Path::new("catalog.toml"),
+            listen,
+            &[],
+            None,
+            &LoaderP2pOptions {
+                p2p: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(no_p2p_args.contains(&"--no-p2p".to_string()));
+        assert!(!no_p2p_args.contains(&"--p2p-seed".to_string()));
+
+        // Seeding + rate limits + port mapping + custom port.
+        let full_args = build_loader_serve_args(
+            Path::new("store"),
+            Path::new("catalog.toml"),
+            listen,
+            &[],
+            None,
+            &LoaderP2pOptions {
+                p2p: Some(true),
+                p2p_seed: Some(true),
+                p2p_rate: Some("50M".to_string()),
+                p2p_seed_rate: Some("10M".to_string()),
+                p2p_port_map: Some(true),
+                p2p_port: Some(6881),
+            },
+        );
+        assert!(!full_args.contains(&"--no-p2p".to_string()));
+        assert!(full_args.contains(&"--p2p-seed".to_string()));
+        assert!(full_args.contains(&"--p2p-port-map".to_string()));
+        let rate_idx = full_args.iter().position(|a| a == "--p2p-rate").unwrap();
+        assert_eq!(full_args[rate_idx + 1], "50M");
+        let seed_rate_idx = full_args
+            .iter()
+            .position(|a| a == "--p2p-seed-rate")
+            .unwrap();
+        assert_eq!(full_args[seed_rate_idx + 1], "10M");
+        let port_idx = full_args.iter().position(|a| a == "--p2p-port").unwrap();
+        assert_eq!(full_args[port_idx + 1], "6881");
     }
 
     #[test]
@@ -1076,8 +1302,15 @@ mod tests {
         assert_eq!(catalog.models.len(), 2);
         assert_eq!(catalog.models[0].name, "Qwen--Qwen3-0.6B");
         assert_eq!(catalog.models[0].revision, rev1);
-        assert_eq!(catalog.models[0].source.kind, "huggingface");
-        assert_eq!(catalog.models[0].source.repo, "Qwen/Qwen3-0.6B");
+        assert_eq!(
+            catalog.models[0].source.kind.as_deref(),
+            Some("huggingface")
+        );
+        assert_eq!(
+            catalog.models[0].source.repo.as_deref(),
+            Some("Qwen/Qwen3-0.6B")
+        );
+        assert_eq!(catalog.models[0].source.magnet, None);
 
         assert_eq!(catalog.models[1].name, "Qwen--Qwen3-Draft");
         assert_eq!(catalog.models[1].revision, rev2);
@@ -1086,6 +1319,98 @@ mod tests {
         let reparsed: LoaderCatalog = toml::from_str(&rendered).unwrap();
         assert_eq!(reparsed, catalog);
         assert!(!rendered.contains("meta-llama"));
+    }
+
+    #[test]
+    fn catalog_includes_dual_and_p2p_only_magnets_and_excludes_gated() {
+        let rev1 = "0123456789abcdef0123456789abcdef01234567";
+        let rev2 = "fedcba9876543210fedcba9876543210fedcba98";
+        let v2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let v1 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let dual_magnet = format!("magnet:?xt=urn:btmh:1220{v2}&xt=urn:btih:{v1}");
+        let p2p_only_magnet = format!("magnet:?xt=urn:btmh:1220{v2}");
+        let gated_magnet = format!("magnet:?xt=urn:btih:{v1}");
+
+        let dual_inst = DesiredInstance {
+            instance_id: "inst00000010".to_string(),
+            start_seq: 1,
+            catalog_id: "dual".to_string(),
+            revision: 1,
+            workload: "llm".to_string(),
+            profile: None,
+            gated: false,
+            recipe_toml: format!(
+                "name = \"dual\"\n[weights]\nhf = \"kindlingai/dual-model@{rev1}\"\nmagnet = \"{dual_magnet}\"\n[serve]\ntask = \"generate\"\n"
+            ),
+            budget_bytes: 1 << 30,
+            disk_bytes: 0,
+            min_tesserax: None,
+            knobs: InstanceKnobs::default(),
+            cluster: None,
+        };
+        let p2p_only_inst = DesiredInstance {
+            instance_id: "inst00000011".to_string(),
+            start_seq: 1,
+            catalog_id: "p2p-cat".to_string(),
+            revision: 1,
+            workload: "llm".to_string(),
+            profile: None,
+            gated: false,
+            recipe_toml: format!(
+                "name = \"glm-5.3-exlr8\"\n[weights]\nmagnet = \"{p2p_only_magnet}\"\nrevision = \"abc1234\"\n[serve]\ntask = \"generate\"\n"
+            ),
+            budget_bytes: 1 << 30,
+            disk_bytes: 0,
+            min_tesserax: None,
+            knobs: InstanceKnobs::default(),
+            cluster: None,
+        };
+        let gated_inst = DesiredInstance {
+            instance_id: "inst00000012".to_string(),
+            start_seq: 1,
+            catalog_id: "gated".to_string(),
+            revision: 1,
+            workload: "llm".to_string(),
+            profile: None,
+            gated: true,
+            recipe_toml: format!(
+                "name = \"gated\"\n[weights]\nhf = \"meta-llama/Gated@{rev2}\"\nmagnet = \"{gated_magnet}\"\n[serve]\ntask = \"generate\"\n"
+            ),
+            budget_bytes: 1 << 30,
+            disk_bytes: 0,
+            min_tesserax: None,
+            knobs: InstanceKnobs::default(),
+            cluster: None,
+        };
+
+        let catalog = build_catalog(&[dual_inst, p2p_only_inst, gated_inst]);
+        assert_eq!(catalog.models.len(), 2);
+
+        let p2p = catalog
+            .models
+            .iter()
+            .find(|m| m.name == "glm-5.3-exlr8")
+            .expect("p2p-only model");
+        assert_eq!(p2p.revision, "abc1234");
+        assert_eq!(p2p.source.kind, None);
+        assert_eq!(p2p.source.repo, None);
+        assert_eq!(p2p.source.magnet.as_deref(), Some(p2p_only_magnet.as_str()));
+
+        let dual = catalog
+            .models
+            .iter()
+            .find(|m| m.name == "kindlingai--dual-model")
+            .expect("dual-source model");
+        assert_eq!(dual.revision, rev1);
+        assert_eq!(dual.source.kind.as_deref(), Some("huggingface"));
+        assert_eq!(dual.source.repo.as_deref(), Some("kindlingai/dual-model"));
+        assert_eq!(dual.source.magnet.as_deref(), Some(dual_magnet.as_str()));
+
+        let rendered = render_catalog_toml(&catalog).unwrap();
+        assert!(!rendered.contains("meta-llama"));
+        assert!(!rendered.contains(&gated_magnet));
+        let reparsed: LoaderCatalog = toml::from_str(&rendered).unwrap();
+        assert_eq!(reparsed, catalog);
     }
 
     #[test]
@@ -1106,6 +1431,7 @@ mod tests {
                 "8.8.8.8:7762".to_string(),
                 "not-an-addr".to_string(),
             ],
+            ..Default::default()
         };
         let (listen, peers) = validate_loader_network(&spec, &ifaces, false).unwrap();
         assert_eq!(listen.to_string(), "192.168.1.10:7762");
@@ -1115,6 +1441,7 @@ mod tests {
             version: "0.2.0".to_string(),
             listen: "8.8.8.8:7762".to_string(),
             peers: vec![],
+            ..Default::default()
         };
         assert!(validate_loader_network(&bad_listen, &ifaces, false).is_err());
     }

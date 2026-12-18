@@ -1104,6 +1104,7 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
                 auto_update: true,
                 realtime: false,
                 playground: false,
+                ..Default::default()
             },
             keys: vec![key_entry.clone()],
             instances: vec![make_instance("rt0000000001", "rt-model", 1, None)],
@@ -1158,6 +1159,7 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
                 auto_update: true,
                 realtime: true,
                 playground: false,
+                ..Default::default()
             },
             keys: vec![key_entry.clone()],
             instances: vec![make_instance("rt0000000001", "rt-model", 1, None)],
@@ -1528,6 +1530,7 @@ async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
                 auto_update: true,
                 realtime: false,
                 playground: true,
+                ..Default::default()
             },
             keys: vec![],
             ..Default::default()
@@ -1674,6 +1677,7 @@ async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
                 auto_update: true,
                 realtime: false,
                 playground: false,
+                ..Default::default()
             },
             ..Default::default()
         })

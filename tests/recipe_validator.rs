@@ -622,6 +622,111 @@ fn accepts_and_rejects_bounded_kv_serve_fields() {
 }
 
 #[test]
+fn weights_magnet_revision_and_extra_magnets() {
+    let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let v1_hex = "fedcba9876543210fedcba9876543210fedcba98";
+    let v1_b32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let rev = "1111111111111111111111111111111111111111";
+    let rev_draft = "2222222222222222222222222222222222222222";
+
+    // Dual-source weights (hf + hybrid magnet) and dual-source extra_magnets.
+    let dual = format!(
+        "name = \"dual\"\n\
+         [weights]\n\
+         hf = \"kindlingai/dual@{rev}\"\n\
+         magnet = \"magnet:?xt=urn:btmh:1220{v2}&xt=urn:btih:{v1_hex}\"\n\
+         [weights.extra]\n\
+         draft = \"kindlingai/draft@{rev_draft}\"\n\
+         [weights.extra_magnets]\n\
+         draft = \"magnet:?xt=urn:btih:{v1_b32}\"\n\
+         [serve]\n\
+         task = \"generate\"\n"
+    );
+    let parsed_dual = validate_recipe(&dual).expect("dual-source recipe must validate");
+    assert_eq!(parsed_dual.pinned_repos.len(), 2);
+    assert_eq!(parsed_dual.pinned_magnets.len(), 2);
+    assert!(!parsed_dual.has_p2p_only_weights());
+    assert!(parsed_dual.pinned_magnets.iter().any(|m| {
+        m.repo.as_deref() == Some("kindlingai/dual") && m.revision == rev && m.magnet.contains(v2)
+    }));
+    assert!(parsed_dual.pinned_magnets.iter().any(|m| {
+        m.repo.as_deref() == Some("kindlingai/draft")
+            && m.revision == rev_draft
+            && m.magnet.contains(v1_b32)
+    }));
+
+    // Peer-to-peer-only weights (magnet + explicit revision) and percent-encoded xt.
+    let p2p_only = format!(
+        "name = \"glm-5.3-exlr8\"\n\
+         [weights]\n\
+         magnet = \"magnet:?xt=urn%3Abtmh%3A1220{v2}\"\n\
+         revision = \"abc1234\"\n\
+         [serve]\n\
+         task = \"generate\"\n"
+    );
+    let parsed_p2p = validate_recipe(&p2p_only).expect("p2p-only recipe must validate");
+    assert!(parsed_p2p.repos.is_empty());
+    assert!(parsed_p2p.pinned_repos.is_empty());
+    assert!(parsed_p2p.has_p2p_only_weights());
+    assert_eq!(parsed_p2p.pinned_magnets.len(), 1);
+    assert_eq!(parsed_p2p.pinned_magnets[0].repo, None);
+    assert_eq!(
+        parsed_p2p.pinned_magnets[0].name.as_deref(),
+        Some("glm-5.3-exlr8")
+    );
+    assert_eq!(parsed_p2p.pinned_magnets[0].revision, "abc1234");
+
+    // Peer-to-peer-only weights without explicit revision falls back to magnet primary hash.
+    let p2p_no_rev = format!(
+        "name = \"hash-rev\"\n\
+         [weights]\n\
+         magnet = \"magnet:?xt=urn:btmh:1220{v2}\"\n"
+    );
+    let parsed_no_rev = validate_recipe(&p2p_no_rev).expect("magnet without revision validates");
+    assert_eq!(parsed_no_rev.pinned_magnets[0].revision, v2);
+    assert!(parsed_no_rev.has_p2p_only_weights());
+
+    // Malformed magnets, bad revisions, missing sources, and disallowed extra_magnets keys are rejected.
+    let bad = [
+        // Missing both hf and magnet.
+        "name = \"bad\"\n[weights]\nrevision = \"abc1234\"\n".to_string(),
+        // Non-magnet scheme.
+        "name = \"bad\"\n[weights]\nmagnet = \"https://example.com/file\"\n".to_string(),
+        // Missing xt hash.
+        "name = \"bad\"\n[weights]\nmagnet = \"magnet:?dn=missing-hash\"\n".to_string(),
+        // Truncated v2 hash (not 64 hex chars).
+        "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btmh:1220deadbeef\"\n".to_string(),
+        // Invalid v1 hash length.
+        "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:1234\"\n".to_string(),
+        // Non-base32 char in 32-char v1 hash ('0' and '1' are not RFC 4648 base32).
+        "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:00000000000000000000000000000000\"\n"
+            .to_string(),
+        // Control char in magnet URI.
+        format!("name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:{v1_hex}\\n\"\n"),
+        // Non-string magnet.
+        "name = \"bad\"\n[weights]\nmagnet = 42\n".to_string(),
+        // Bad revision (traversal / slash / empty).
+        format!("name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:{v1_hex}\"\nrevision = \"../escape\"\n"),
+        format!("name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:{v1_hex}\"\nrevision = \"a/b\"\n"),
+        format!("name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:{v1_hex}\"\nrevision = \"\"\n"),
+        // Disallowed extra_magnets key.
+        format!(
+            "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:{v1_hex}\"\n[weights.extra_magnets]\nscript = \"magnet:?xt=urn:btih:{v1_hex}\"\n"
+        ),
+        // Malformed extra_magnets URI.
+        format!(
+            "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:{v1_hex}\"\n[weights.extra_magnets]\ndraft = \"not-a-magnet\"\n"
+        ),
+    ];
+    for recipe in bad {
+        assert!(
+            validate_recipe(&recipe).is_err(),
+            "must reject invalid recipe:\n{recipe}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "set RECIPES_DIR to a kindlingai/recipes checkout"]
 fn corpus_validates() {
     let root = std::env::var("RECIPES_DIR").expect("RECIPES_DIR");

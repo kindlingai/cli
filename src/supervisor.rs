@@ -8,7 +8,7 @@ use crate::guard::{
     scan_weights_dir, should_use_mentat_cluster, tesserax_supports_live,
 };
 use crate::loader::LoaderManager;
-use crate::machine::instance_command;
+use crate::machine::{P2pEnv, instance_command};
 use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
@@ -525,6 +525,7 @@ impl Supervisor {
         // store is a separate cache, so using it here would fetch the same files again.
         if let Ok(validated) = validate_recipe(&inst.recipe_toml)
             && !validated.pinned_repos.is_empty()
+            && !validated.has_p2p_only_weights()
             && revisions_cached(&self.paths, &validated.pinned_repos)
         {
             return None;
@@ -568,6 +569,11 @@ impl Supervisor {
 
     pub async fn settings(&self) -> DesiredSettings {
         self.settings.read().await.clone()
+    }
+
+    async fn p2p_env(&self) -> P2pEnv {
+        let settings = self.settings.read().await;
+        P2pEnv::from_desired_settings(&settings)
     }
 
     pub fn tesserax_bin(&self) -> &Path {
@@ -723,6 +729,8 @@ impl Supervisor {
             in_use.extend(in_use_revisions(
                 self.instances.read().await.values().map(|m| &m.desired),
             ));
+            let p2p_env = P2pEnv::from_desired_settings(&desired.settings);
+            self.downloads.set_p2p(p2p_env);
             self.downloads.apply(desired.downloads.as_deref(), in_use);
 
             // Process requested weight removals (only valid, unused, unpinned repos) and refresh
@@ -747,9 +755,16 @@ impl Supervisor {
             // Update optional model-loader (Phase 10) before launching instances so non-gated instances
             // can immediately see the updated catalog/state.
             if let Some(loader) = self.loader.read().await.clone() {
-                loader
-                    .apply_desired(desired.model_loader.clone(), &desired.instances)
-                    .await;
+                let loader_spec = desired.model_loader.clone().map(|mut spec| {
+                    if spec.p2p.is_none() {
+                        spec.p2p = desired.settings.p2p;
+                    }
+                    if spec.p2p_seed.is_none() {
+                        spec.p2p_seed = desired.settings.p2p_seed;
+                    }
+                    spec
+                });
+                loader.apply_desired(loader_spec, &desired.instances).await;
             }
 
             // Update optional idle-time donation (Phase 8.4).
@@ -1611,6 +1626,7 @@ impl Supervisor {
             };
 
             let loader_store = self.loader_store_for_instance(&inst).await;
+            let p2p_env = self.p2p_env().await;
             let Some(mut cmd) = prepare_until_stop(
                 &mut stop_rx,
                 instance_command(
@@ -1618,6 +1634,7 @@ impl Supervisor {
                     &self.paths,
                     effective_budget,
                     loader_store.as_deref(),
+                    p2p_env,
                 ),
             )
             .await
@@ -1903,6 +1920,7 @@ impl Supervisor {
         };
 
         let loader_store = self.loader_store_for_instance(&inst).await;
+        let p2p_env = self.p2p_env().await;
         let effective_budget =
             need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
         let Some(mut cmd) = prepare_until_stop(
@@ -1912,6 +1930,7 @@ impl Supervisor {
                 &self.paths,
                 effective_budget,
                 loader_store.as_deref(),
+                p2p_env,
             ),
         )
         .await
@@ -2158,9 +2177,16 @@ impl Supervisor {
 
         let initial_repo_bytes = self.repo_bytes(&validated.repos);
 
+        let p2p_env = self.p2p_env().await;
         let Some(mut cmd) = prepare_until_stop(
             stop_rx,
-            instance_command(&self.tesserax_bin, &self.paths, budget_bytes, loader_store),
+            instance_command(
+                &self.tesserax_bin,
+                &self.paths,
+                budget_bytes,
+                loader_store,
+                p2p_env,
+            ),
         )
         .await
         else {

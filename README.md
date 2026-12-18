@@ -15,6 +15,7 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 | `kindling logs [target] [-n N] [-f]` | Show or follow daemon and model instance logs. |
 | `kindling recipes check <path>` | Validate a recipe TOML file or directory against the daemon allowlist. |
 | `kindling models hf-token set` | Store a Hugging Face token (masked interactive prompt or piped stdin) at mode `0600`. |
+| `kindling models pull <target>` | Pre-fetch model weights (`--no-p2p` disables peer-to-peer downloads; `--p2p-seed` opts in to seeding). |
 | `kindling auth login` | Sign in to your Kindling account. Use `--device` for a device code. |
 | `kindling auth whoami` | Show the signed-in user, Campfire handle, and machine link status. Use `--json` for scripts. |
 | `kindling auth logout` | Sign out and remove CLI credentials. Add `--machine` or `--all` to also unlink this machine. |
@@ -29,6 +30,15 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 | `kindling version` | Print the `kindling` and bundled `tesserax` versions. |
 
 Pass `--state-dir <path>` on state-dependent commands to override the default state directory.
+
+## Peer-to-peer downloads
+
+Peer-to-peer weight downloads are enabled by default for public models, and seeding verified files back to the public network is opt-in (off by default). Gated and private models never use peer-to-peer distribution.
+
+- Pass `--no-p2p` to `kindling run`, `kindling serve`, `kindling models pull`, or `kindling system loader up` to disable peer-to-peer downloads (sets `TESSERA_NO_P2P=1` for `tesserax` or `--no-p2p` for `model-loader`).
+- Pass `--p2p-seed` to opt in to seeding verified peer-to-peer files (sets `TESSERA_P2P_SEED=1` for `tesserax` or `--p2p-seed` for `model-loader`).
+- For `kindling system loader up`, optional bandwidth and port controls are available via `--p2p-rate <RATE>`, `--p2p-seed-rate <RATE>`, `--p2p-port-map`, and `--p2p-port <PORT>`.
+- In standalone mode, `p2p` and `p2p_seed` can also be persisted under `[settings]` in `<state>/local.toml`.
 
 ## Speech routing
 

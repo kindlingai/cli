@@ -1,7 +1,7 @@
 use crate::guard::{dir_size_bytes, is_valid_weight_repo, split_valid_weight_repo};
 use crate::loader::loader_model_name;
 use crate::local_state::load_local_config;
-use crate::machine::apply_tesserax_env;
+use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, system_user_name, write_atomic};
 use crate::recipe::validate_recipe;
 use crate::recipes_cli::resolve_recipe_target;
@@ -354,6 +354,89 @@ fn cleanup_empty_dir(dir: &Path) {
     }
 }
 
+/// Returns a clear, friendly error when peer-to-peer downloads are disabled and the recipe
+/// relies on peer-to-peer-only weights (no Hugging Face fallback).
+pub fn check_p2p_required(recipe_toml: &str, p2p_enabled: bool, target: &str) -> Result<()> {
+    if p2p_enabled {
+        return Ok(());
+    }
+    if let Ok(validated) = validate_recipe(recipe_toml)
+        && validated.has_p2p_only_weights()
+    {
+        bail!(
+            "`{target}` is only available via peer-to-peer downloads, but peer-to-peer is disabled. \
+             Remove `--no-p2p` (or set `p2p = true` in settings) to download it."
+        );
+    }
+    Ok(())
+}
+
+/// Detects whether `tesserax` output reported that peer-to-peer downloads are disabled.
+pub fn is_p2p_disabled_output(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "peer-to-peer is disabled",
+        "peer-to-peer downloads are disabled",
+        "peer-to-peer download is disabled",
+        "p2p is disabled",
+        "p2p disabled",
+        "p2p_disabled",
+        "tessera_no_p2p",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+async fn run_tesserax_fetch_checked(
+    cmd: &mut Command,
+    tesserax_bin: &Path,
+    target: &str,
+    p2p_enabled: bool,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to run {} fetch", tesserax_bin.display()))?;
+    let mut stderr = child.stderr.take();
+    let mut captured = String::new();
+
+    if let Some(ref mut err_pipe) = stderr {
+        let mut buf = [0u8; 4096];
+        let mut out = io::stderr();
+        loop {
+            let n = err_pipe.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            let _ = out.write_all(&buf[..n]);
+            let _ = out.flush();
+            if captured.len() < 16 * 1024 {
+                captured.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .await
+        .with_context(|| format!("failed to wait on {} fetch", tesserax_bin.display()))?;
+    if !status.success() {
+        if !p2p_enabled && is_p2p_disabled_output(&captured) {
+            bail!(
+                "`{target}` requires peer-to-peer downloads, which are currently disabled. \
+                 Remove `--no-p2p` (or set `p2p = true` in settings) to download it."
+            );
+        }
+        bail!("tesserax fetch exited with status {status}");
+    }
+    Ok(())
+}
+
 /// Pulls weights using `tesserax fetch`.
 /// Accepts a recipe ID, local recipe `.toml` / directory, pinned HF spec (`owner/name@<sha>`),
 /// or raw HF repo spec (`owner/name[@rev]`).
@@ -363,6 +446,7 @@ pub async fn pull_model(
     target: &str,
     repo: Option<&str>,
     git_ref: Option<&str>,
+    p2p: P2pEnv,
 ) -> Result<()> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
@@ -379,18 +463,13 @@ pub async fn pull_model(
     if looks_like_raw_hf {
         let mut cmd = Command::new(tesserax_bin);
         cmd.arg("fetch").arg(trimmed);
-        apply_tesserax_env(&mut cmd, paths, None, None);
-        let status = cmd
-            .status()
-            .await
-            .with_context(|| format!("failed to run {} fetch", tesserax_bin.display()))?;
-        if !status.success() {
-            bail!("tesserax fetch exited with status {status}");
-        }
-        return Ok(());
+        apply_tesserax_env(&mut cmd, paths, None, None, p2p);
+        return run_tesserax_fetch_checked(&mut cmd, tesserax_bin, trimmed, p2p.p2p).await;
     }
 
     let resolved = resolve_recipe_target(paths, trimmed, None, repo, git_ref).await?;
+    check_p2p_required(&resolved.recipe_toml, p2p.p2p, trimmed)?;
+
     let tmp_dir = std::env::temp_dir().join(format!(
         "kindling-pull-{}-{:016x}",
         std::process::id(),
@@ -401,17 +480,11 @@ pub async fn pull_model(
 
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(&tmp_dir).arg("fetch");
-    apply_tesserax_env(&mut cmd, paths, None, None);
+    apply_tesserax_env(&mut cmd, paths, None, None, p2p);
 
-    let status = cmd.status().await;
+    let res = run_tesserax_fetch_checked(&mut cmd, tesserax_bin, trimmed, p2p.p2p).await;
     let _ = fs::remove_dir_all(&tmp_dir);
-
-    let status =
-        status.with_context(|| format!("failed to run {} fetch", tesserax_bin.display()))?;
-    if !status.success() {
-        bail!("tesserax fetch exited with status {status}");
-    }
-    Ok(())
+    res
 }
 
 /// Writes a Hugging Face token to `<state>/hf_token` with mode `0600`.
@@ -969,6 +1042,88 @@ mod tests {
         assert!(clear_weights_dir(&paths).unwrap());
         assert!(!clear_weights_dir(&paths).unwrap());
         assert!(!weights_dir_status(&paths).custom);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_p2p_required_handles_p2p_only_and_dual_recipes() {
+        let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let rev = "1111111111111111111111111111111111111111";
+        let p2p_only = format!(
+            "name = \"p2p-only\"\n[weights]\nmagnet = \"magnet:?xt=urn:btmh:1220{v2}\"\nrevision = \"abc1234\"\n"
+        );
+        let dual = format!(
+            "name = \"dual\"\n[weights]\nhf = \"kindlingai/dual@{rev}\"\nmagnet = \"magnet:?xt=urn:btmh:1220{v2}\"\n"
+        );
+
+        assert!(check_p2p_required(&p2p_only, true, "p2p-only").is_ok());
+        let err = check_p2p_required(&p2p_only, false, "p2p-only")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("peer-to-peer"), "{err}");
+        assert!(err.contains("--no-p2p"), "{err}");
+
+        // Dual-source recipe falls back to Hub when peer-to-peer is disabled.
+        assert!(check_p2p_required(&dual, false, "dual").is_ok());
+    }
+
+    #[tokio::test]
+    async fn pull_model_errors_gracefully_for_p2p_only_with_no_p2p() {
+        let (dir, paths) = temp_paths("pull-no-p2p");
+        let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let recipe_path = dir.join("p2p-only.toml");
+        fs::write(
+            &recipe_path,
+            format!(
+                "name = \"p2p-only\"\n[weights]\nmagnet = \"magnet:?xt=urn:btmh:1220{v2}\"\nrevision = \"abc1234\"\n"
+            ),
+        )
+        .unwrap();
+
+        let err = pull_model(
+            &paths,
+            Path::new("/nonexistent/tesserax"),
+            recipe_path.to_str().unwrap(),
+            None,
+            None,
+            P2pEnv {
+                p2p: false,
+                p2p_seed: false,
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("peer-to-peer"), "{err}");
+        assert!(err.contains("--no-p2p"), "{err}");
+
+        #[cfg(unix)]
+        {
+            // Also verify tesserax returning a P2P-disabled stderr message surfaces cleanly.
+            let fake_bin = dir.join("fake-tesserax");
+            fs::write(
+                &fake_bin,
+                "#!/bin/sh\necho 'error: peer-to-peer is disabled via TESSERA_NO_P2P' >&2\nexit 1\n",
+            )
+            .unwrap();
+            fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let err = pull_model(
+                &paths,
+                &fake_bin,
+                "kindlingai/raw-model",
+                None,
+                None,
+                P2pEnv {
+                    p2p: false,
+                    p2p_seed: false,
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("requires peer-to-peer downloads"), "{err}");
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

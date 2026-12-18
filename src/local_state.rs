@@ -116,6 +116,24 @@ pub struct LocalSettings {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headroom_bytes: Option<u64>,
+    /// Peer-to-peer downloads toggle (`None` -> enabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p: Option<bool>,
+    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_seed: Option<bool>,
+}
+
+impl LocalSettings {
+    /// Effective peer-to-peer downloads setting (enabled by default).
+    pub fn p2p_enabled(&self) -> bool {
+        self.p2p.unwrap_or(true)
+    }
+
+    /// Effective peer-to-peer seeding setting (disabled by default).
+    pub fn p2p_seed_enabled(&self) -> bool {
+        self.p2p_seed.unwrap_or(false)
+    }
 }
 
 impl Default for LocalSettings {
@@ -124,6 +142,8 @@ impl Default for LocalSettings {
             bind: default_bind(),
             port: default_port(),
             headroom_bytes: None,
+            p2p: None,
+            p2p_seed: None,
         }
     }
 }
@@ -224,6 +244,8 @@ impl LocalConfig {
             // `/v1/realtime` is on only while a live instance can answer it.
             realtime: self.instances.iter().any(|i| i.workload == LIVE_WORKLOAD),
             playground: false,
+            p2p: self.settings.p2p,
+            p2p_seed: self.settings.p2p_seed,
         };
 
         // Compute default budget for instances that set budget_bytes == 0 so they fit
@@ -714,5 +736,35 @@ mod tests {
         assert!(cfg.to_desired_state(64 * GIB, true).settings.realtime);
         cfg.remove_matching("talk").unwrap();
         assert!(!cfg.to_desired_state(64 * GIB, true).settings.realtime);
+    }
+
+    #[test]
+    fn local_settings_p2p_defaults_and_round_trip() {
+        // Legacy local.toml without p2p fields deserializes cleanly with defaults (p2p on, seed off).
+        let legacy: LocalConfig =
+            toml::from_str("version = 1\n[settings]\nbind = \"127.0.0.1\"\nport = 8080\n").unwrap();
+        assert_eq!(legacy.settings.p2p, None);
+        assert_eq!(legacy.settings.p2p_seed, None);
+        assert!(legacy.settings.p2p_enabled());
+        assert!(!legacy.settings.p2p_seed_enabled());
+
+        let desired_legacy = legacy.to_desired_state(64 * GIB, true);
+        assert!(desired_legacy.settings.p2p_enabled());
+        assert!(!desired_legacy.settings.p2p_seed_enabled());
+
+        // Explicit opt-out and opt-in seeding persist and flow to DesiredSettings.
+        let mut cfg = LocalConfig::default();
+        cfg.settings.p2p = Some(false);
+        cfg.settings.p2p_seed = Some(true);
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let reparsed: LocalConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(reparsed.settings.p2p, Some(false));
+        assert_eq!(reparsed.settings.p2p_seed, Some(true));
+        assert!(!reparsed.settings.p2p_enabled());
+        assert!(reparsed.settings.p2p_seed_enabled());
+
+        let desired = reparsed.to_desired_state(64 * GIB, true);
+        assert_eq!(desired.settings.p2p, Some(false));
+        assert_eq!(desired.settings.p2p_seed, Some(true));
     }
 }

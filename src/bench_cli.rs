@@ -5,7 +5,8 @@ use crate::components::{
 };
 use crate::guard::append_knob_flags;
 use crate::machine::{
-    MachineProbe, apply_tesserax_env, detect_backend_native, fallback_native_probe, probe_machine,
+    MachineProbe, P2pEnv, apply_tesserax_env, detect_backend_native, fallback_native_probe,
+    probe_machine,
 };
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{InstanceKnobs, MachineInventory};
@@ -885,7 +886,13 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 .arg("--port")
                 .arg(bind_port.to_string());
             append_knob_flags(&mut cmd, &knobs);
-            apply_tesserax_env(&mut cmd, &paths, None, None);
+            apply_tesserax_env(
+                &mut cmd,
+                &paths,
+                None,
+                None,
+                P2pEnv::from_paths(&paths, false, false),
+            );
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit())

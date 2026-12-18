@@ -1,7 +1,7 @@
 use crate::PROTOCOL_VERSION;
 use crate::downloads::revisions_cached;
 use crate::guard::{all_repos_cached, append_recipe_args, parse_fetch_progress_line};
-use crate::machine::apply_tesserax_env;
+use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::metrics::now_epoch_ms;
 use crate::osproc::{kill_pid, terminate_pid};
 use crate::paths::{read_trimmed_secret, write_atomic};
@@ -818,8 +818,9 @@ impl TuneManager {
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> PreflightOutcome {
         let paths = self.supervisor.paths();
+        let p2p = P2pEnv::from_desired_settings(&self.supervisor.settings().await);
         let mut cmd = Command::new(self.supervisor.tesserax_bin());
-        apply_tesserax_env(&mut cmd, paths, None, None);
+        apply_tesserax_env(&mut cmd, paths, None, None, p2p);
         append_recipe_args(&mut cmd, tune_dir, profile);
         cmd.arg("fetch");
         cmd.stdin(Stdio::null())
@@ -934,7 +935,13 @@ pub fn build_tune_command(
     job: &DesiredTuneJob,
 ) -> Command {
     let mut cmd = Command::new(tesserax_bin);
-    apply_tesserax_env(&mut cmd, paths, None, None);
+    apply_tesserax_env(
+        &mut cmd,
+        paths,
+        None,
+        None,
+        P2pEnv::from_paths(paths, false, false),
+    );
     append_recipe_args(&mut cmd, tune_dir, job.profile.as_deref());
     cmd.arg("tune")
         .arg("--events-jsonl")
