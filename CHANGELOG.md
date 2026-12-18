@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.3](https://github.com/kindlingai/cli/compare/v0.7.2...v0.7.3) (2026-12-18)
+
+
+### Features
+
+* **recipe:** allow weights.extra.dense_overlay ([#127](https://github.com/kindlingai/cli/issues/127)) ([ebdb7c9](https://github.com/kindlingai/cli/commit/ebdb7c9e40fbb094bc34b6fe0d53cd5644a1628b))
+
 ## [0.7.2](https://github.com/kindlingai/cli/compare/v0.7.1...v0.7.2) (2026-12-16)
 
 
