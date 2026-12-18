@@ -261,11 +261,81 @@ pub fn apply_gpu_env_passthrough(cmd: &mut Command) {
     }
 }
 
+/// Peer-to-peer transfer policy propagated to `tesserax` child processes via environment variables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct P2pEnv {
+    /// Whether peer-to-peer downloads are enabled (default: `true`).
+    /// When `false`, sets `TESSERA_NO_P2P=1`.
+    pub p2p: bool,
+    /// Whether seeding verified peer-to-peer files is enabled (default: `false`).
+    /// When `true`, sets `TESSERA_P2P_SEED=1`.
+    pub p2p_seed: bool,
+}
+
+impl Default for P2pEnv {
+    fn default() -> Self {
+        Self {
+            p2p: true,
+            p2p_seed: false,
+        }
+    }
+}
+
+impl P2pEnv {
+    /// Layers explicit CLI flags (`--no-p2p`, `--p2p-seed`) over optional persisted settings.
+    pub fn resolve(
+        no_p2p_flag: bool,
+        p2p_seed_flag: bool,
+        settings_p2p: Option<bool>,
+        settings_p2p_seed: Option<bool>,
+    ) -> Self {
+        let p2p = if no_p2p_flag {
+            false
+        } else {
+            settings_p2p.unwrap_or(true)
+        };
+        let p2p_seed = if p2p_seed_flag {
+            true
+        } else if no_p2p_flag {
+            false
+        } else {
+            settings_p2p_seed.unwrap_or(false)
+        };
+        Self { p2p, p2p_seed }
+    }
+
+    /// Reads peer-to-peer policy from `DesiredSettings`.
+    pub fn from_desired_settings(settings: &crate::proto::DesiredSettings) -> Self {
+        Self {
+            p2p: settings.p2p_enabled(),
+            p2p_seed: settings.p2p_seed_enabled(),
+        }
+    }
+
+    /// Reads peer-to-peer policy from persisted state (`desired.json` when Portal-linked,
+    /// `local.toml` in standalone mode), then overlays explicit CLI flags.
+    pub fn from_paths(paths: &Paths, no_p2p_flag: bool, p2p_seed_flag: bool) -> Self {
+        let (settings_p2p, settings_p2p_seed) = if crate::local_state::is_linked(paths) {
+            crate::sync::load_persisted_desired(paths)
+                .map(|p| (p.desired.settings.p2p, p.desired.settings.p2p_seed))
+                .unwrap_or((None, None))
+        } else {
+            crate::local_state::load_local_config(paths)
+                .ok()
+                .flatten()
+                .map(|c| (c.settings.p2p, c.settings.p2p_seed))
+                .unwrap_or((None, None))
+        };
+        Self::resolve(no_p2p_flag, p2p_seed_flag, settings_p2p, settings_p2p_seed)
+    }
+}
+
 pub fn apply_tesserax_env(
     cmd: &mut Command,
     paths: &Paths,
     budget_bytes: Option<u64>,
     loader_store: Option<&Path>,
+    p2p: P2pEnv,
 ) {
     apply_base_env(cmd.as_std_mut(), paths.root());
     cmd.env("HF_HOME", paths.hf_dir());
@@ -275,6 +345,12 @@ pub fn apply_tesserax_env(
     }
     if let Some(store) = loader_store {
         cmd.env("MODEL_LOADER_STORE", store);
+    }
+    if !p2p.p2p {
+        cmd.env("TESSERA_NO_P2P", "1");
+    }
+    if p2p.p2p_seed {
+        cmd.env("TESSERA_P2P_SEED", "1");
     }
     if let Some(hf_token) = crate::paths::read_trimmed_secret(&paths.hf_token_file()) {
         cmd.env("HF_TOKEN", hf_token);
@@ -351,6 +427,7 @@ pub(crate) async fn instance_command(
     paths: &Paths,
     budget_bytes: u64,
     loader_store: Option<&Path>,
+    p2p: P2pEnv,
 ) -> Command {
     #[cfg(windows)]
     if let Some(store) = loader_store
@@ -359,7 +436,7 @@ pub(crate) async fn instance_command(
         match require_loader_owner(bin, paths.root()).await {
             Ok(verified_bin) => {
                 let mut cmd = Command::new(verified_bin);
-                apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), Some(store));
+                apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), Some(store), p2p);
                 cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
                 cmd.env("MODEL_LOADER_LOCAL_OWNER", session.owner_id());
                 cmd.env("MODEL_LOADER_LOCAL_TOKEN", session.token);
@@ -374,14 +451,14 @@ pub(crate) async fn instance_command(
     #[cfg(windows)]
     let loader_store = None;
     let mut cmd = Command::new(bin);
-    apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), loader_store);
+    apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), loader_store, p2p);
     cmd
 }
 
 pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<MachineProbe> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("machine");
-    apply_tesserax_env(&mut cmd, paths, None, None);
+    apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
 
     let output = cmd
         .output()
@@ -651,5 +728,70 @@ mod tests {
                 "GPU_ENV_PASS_THROUGH missing {var}"
             );
         }
+    }
+
+    #[test]
+    fn apply_tesserax_env_propagates_p2p_vars() {
+        let root = temp_root("p2p-env");
+        let paths = Paths::with_root(root.clone(), crate::paths::InstallMode::User);
+        let envs_of = |p2p: P2pEnv| {
+            let mut cmd = Command::new("tesserax");
+            apply_tesserax_env(&mut cmd, &paths, None, None, p2p);
+            cmd.as_std()
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v?.to_str()?.to_owned())))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+
+        // Default: peer-to-peer on, seeding off -> neither env var set.
+        let default_envs = envs_of(P2pEnv::default());
+        assert!(!default_envs.contains_key("TESSERA_NO_P2P"));
+        assert!(!default_envs.contains_key("TESSERA_P2P_SEED"));
+
+        // Opt-out: TESSERA_NO_P2P=1.
+        let no_p2p_envs = envs_of(P2pEnv {
+            p2p: false,
+            p2p_seed: false,
+        });
+        assert_eq!(
+            no_p2p_envs.get("TESSERA_NO_P2P").map(String::as_str),
+            Some("1")
+        );
+        assert!(!no_p2p_envs.contains_key("TESSERA_P2P_SEED"));
+
+        // Opt-in seeding: TESSERA_P2P_SEED=1.
+        let seed_envs = envs_of(P2pEnv {
+            p2p: true,
+            p2p_seed: true,
+        });
+        assert!(!seed_envs.contains_key("TESSERA_NO_P2P"));
+        assert_eq!(
+            seed_envs.get("TESSERA_P2P_SEED").map(String::as_str),
+            Some("1")
+        );
+
+        // Persisted local.toml settings propagate through P2pEnv::from_paths.
+        paths.ensure_layout().unwrap();
+        let mut cfg = crate::local_state::LocalConfig::default();
+        cfg.settings.p2p = Some(false);
+        cfg.settings.p2p_seed = Some(true);
+        crate::local_state::save_local_config(&paths, &cfg).unwrap();
+        assert_eq!(
+            P2pEnv::from_paths(&paths, false, false),
+            P2pEnv {
+                p2p: false,
+                p2p_seed: true,
+            }
+        );
+        // CLI --no-p2p overrides seeding from local.toml unless --p2p-seed is also passed.
+        assert_eq!(
+            P2pEnv::from_paths(&paths, true, false),
+            P2pEnv {
+                p2p: false,
+                p2p_seed: false,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -4,7 +4,7 @@ use kindling::PROTOCOL_VERSION;
 use kindling::components::ComponentError;
 use kindling::donate::ComponentResolver;
 use kindling::guard::{append_cluster_flags, should_use_mentat_cluster, tesserax_supports_mentat};
-use kindling::loader::{LoaderManager, build_loader_serve_args};
+use kindling::loader::{LoaderManager, LoaderP2pOptions, build_loader_serve_args};
 use kindling::mentat::{MentatManager, MentatState, validate_mentat_network};
 use kindling::net::Interface;
 use kindling::paths::{InstallMode, Paths};
@@ -318,6 +318,7 @@ async fn loader_argv_switches_between_mentat_and_static_discovery() {
         listen,
         &static_peers,
         Some("http://127.0.0.1:6380"),
+        &LoaderP2pOptions::default(),
     );
     assert!(
         mentat_args
@@ -332,7 +333,14 @@ async fn loader_argv_switches_between_mentat_and_static_discovery() {
     assert!(!mentat_args.iter().any(|a| a == "--peers"));
 
     // Pure argv helper: Mentat inactive -> --discovery static --peers ..., no --mentat-url.
-    let static_args = build_loader_serve_args(store, catalog, listen, &static_peers, None);
+    let static_args = build_loader_serve_args(
+        store,
+        catalog,
+        listen,
+        &static_peers,
+        None,
+        &LoaderP2pOptions::default(),
+    );
     assert!(
         static_args
             .windows(2)
@@ -373,6 +381,7 @@ async fn loader_argv_switches_between_mentat_and_static_discovery() {
         version: "0.2.0".to_string(),
         listen: format!("127.0.0.1:{loader_port}"),
         peers: vec!["192.168.1.20:7762".to_string()],
+        ..Default::default()
     };
     let instances: Vec<DesiredInstance> = vec![];
 

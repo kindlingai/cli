@@ -39,7 +39,7 @@ use kindling::link::{
 #[cfg(unix)]
 use kindling::loader::query_loader_catalog_sync;
 use kindling::loader::{
-    DEFAULT_LOADER_PORT, DEFAULT_LOADER_VERSION, LoaderCatalog, LoaderManager,
+    DEFAULT_LOADER_PORT, DEFAULT_LOADER_VERSION, LoaderCatalog, LoaderManager, LoaderP2pOptions,
     StandaloneLoaderConfig, build_loader_serve_args, query_loader_peers,
     query_standalone_loader_status, render_catalog_toml, resolve_loader_bin,
     save_standalone_loader_config, validate_loader_network,
@@ -50,7 +50,8 @@ use kindling::local_state::{
 };
 use kindling::logs;
 use kindling::machine::{
-    apply_base_env, apply_tesserax_env, detect_backend_native, fallback_native_probe, probe_machine,
+    P2pEnv, apply_base_env, apply_tesserax_env, detect_backend_native, fallback_native_probe,
+    probe_machine,
 };
 use kindling::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -62,9 +63,9 @@ use kindling::mentat::{
 };
 use kindling::metrics::{MetricsStore, run_metrics_flusher};
 use kindling::models_cli::{
-    check_hf_token_writable, clear_hf_token, clear_weights_dir, hf_token_status,
-    list_cached_models, pull_model, read_hf_token_from_stdin, remove_cached_model, set_hf_token,
-    set_weights_dir, weights_dir_status,
+    check_hf_token_writable, check_p2p_required, clear_hf_token, clear_weights_dir,
+    hf_token_status, list_cached_models, pull_model, read_hf_token_from_stdin, remove_cached_model,
+    set_hf_token, set_weights_dir, weights_dir_status,
 };
 use kindling::net::interfaces;
 use kindling::osproc;
@@ -154,6 +155,12 @@ enum Commands {
         /// Override recipes git ref (branch, tag, or commit).
         #[arg(long = "ref")]
         git_ref: Option<String>,
+        /// Disable peer-to-peer downloads.
+        #[arg(long)]
+        no_p2p: bool,
+        /// Opt in to seeding verified peer-to-peer files.
+        #[arg(long)]
+        p2p_seed: bool,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -205,6 +212,12 @@ enum Commands {
         /// Override recipes git ref.
         #[arg(long = "ref")]
         git_ref: Option<String>,
+        /// Disable peer-to-peer downloads.
+        #[arg(long)]
+        no_p2p: bool,
+        /// Opt in to seeding verified peer-to-peer files.
+        #[arg(long)]
+        p2p_seed: bool,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -748,6 +761,24 @@ enum LoaderCommands {
         /// Explicit path to the model-loader binary.
         #[arg(long)]
         loader_bin: Option<PathBuf>,
+        /// Disable peer-to-peer downloads.
+        #[arg(long)]
+        no_p2p: bool,
+        /// Opt in to seeding verified peer-to-peer files.
+        #[arg(long)]
+        p2p_seed: bool,
+        /// Cap on peer-to-peer download rate in bytes/sec (e.g. `50M`).
+        #[arg(long, value_name = "RATE")]
+        p2p_rate: Option<String>,
+        /// Cap on peer-to-peer upload/seeding rate in bytes/sec (e.g. `10M`).
+        #[arg(long, value_name = "RATE")]
+        p2p_seed_rate: Option<String>,
+        /// Enable NAT-PMP port mapping for peer-to-peer on home networks.
+        #[arg(long)]
+        p2p_port_map: bool,
+        /// Peer-to-peer TCP listen port (`0` chooses an available port).
+        #[arg(long, value_name = "PORT")]
+        p2p_port: Option<u16>,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -939,6 +970,12 @@ enum ModelCommands {
         /// Override recipes git ref.
         #[arg(long = "ref")]
         git_ref: Option<String>,
+        /// Disable peer-to-peer downloads.
+        #[arg(long)]
+        no_p2p: bool,
+        /// Opt in to seeding verified peer-to-peer files.
+        #[arg(long)]
+        p2p_seed: bool,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -1154,6 +1191,8 @@ async fn main() -> Result<()> {
             default_reasoning_effort,
             repo,
             git_ref,
+            no_p2p,
+            p2p_seed,
             state_dir,
             tesserax,
         } => {
@@ -1188,6 +1227,8 @@ async fn main() -> Result<()> {
                     parsed_knobs,
                     repo,
                     git_ref,
+                    no_p2p,
+                    p2p_seed,
                     state_dir,
                     tesserax,
                 )
@@ -1219,6 +1260,8 @@ async fn main() -> Result<()> {
             budget_gb,
             repo,
             git_ref,
+            no_p2p,
+            p2p_seed,
             state_dir,
             tesserax,
         } => {
@@ -1242,6 +1285,8 @@ async fn main() -> Result<()> {
                 budget_gb,
                 repo,
                 git_ref,
+                no_p2p,
+                p2p_seed,
                 state_dir,
                 tesserax,
             )
@@ -1942,11 +1987,14 @@ async fn cmd_run_model(
     knobs: InstanceKnobs,
     repo: Option<String>,
     git_ref: Option<String>,
+    no_p2p: bool,
+    p2p_seed: bool,
     state_dir: Option<PathBuf>,
     tesserax: Option<PathBuf>,
 ) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?.for_local_run()?;
     paths.ensure_layout()?;
+    let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     let resolved = resolve_recipe_target(
         &paths,
@@ -1956,6 +2004,7 @@ async fn cmd_run_model(
         git_ref.as_deref(),
     )
     .await?;
+    check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
     require_live_engine(
         &paths,
         tesserax.as_deref(),
@@ -1982,7 +2031,7 @@ async fn cmd_run_model(
         .arg("--port")
         .arg(bind_port.to_string());
     append_knob_flags(&mut cmd, &knobs);
-    apply_tesserax_env(&mut cmd, &paths, None, None);
+    apply_tesserax_env(&mut cmd, &paths, None, None, p2p);
     cmd.stdin(Stdio::null());
     if prompt.is_some() {
         cmd.stdout(Stdio::null());
@@ -2206,6 +2255,8 @@ async fn cmd_serve(
     budget_gb: Option<u64>,
     repo: Option<String>,
     git_ref: Option<String>,
+    no_p2p: bool,
+    p2p_seed: bool,
     state_dir: Option<PathBuf>,
     tesserax: Option<PathBuf>,
 ) -> Result<()> {
@@ -2231,12 +2282,14 @@ async fn cmd_serve(
             (budget_gb.is_some(), "--budget-gb"),
             (repo.is_some(), "--repo"),
             (git_ref.is_some(), "--ref"),
+            (no_p2p, "--no-p2p"),
+            (p2p_seed, "--p2p-seed"),
         ] {
             if set {
                 bail!(
                     "`{flag}` is not supported with `kindling serve -d` on a Portal-linked machine: \
-                     Portal selects the recipe revision and memory budget. Drop `{flag}`, or run \
-                     `kindling serve` without `-d` for an unmanaged local session."
+                     Portal manages machine settings, recipe revisions, and memory budgets. Drop `{flag}`, \
+                     or run `kindling serve` without `-d` for an unmanaged local session."
                 );
             }
         }
@@ -2279,6 +2332,8 @@ async fn cmd_serve(
         validate_standalone_bind(&host)?;
     }
 
+    let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
+
     let resolved = resolve_recipe_target(
         &paths,
         &model,
@@ -2287,6 +2342,7 @@ async fn cmd_serve(
         git_ref.as_deref(),
     )
     .await?;
+    check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
     require_live_engine(
         &paths,
         tesserax.as_deref(),
@@ -2315,6 +2371,8 @@ async fn cmd_serve(
                     knobs,
                     bind: Some(host.clone()),
                     port: Some(port),
+                    p2p: no_p2p.then_some(false),
+                    p2p_seed: p2p_seed.then_some(true),
                 },
             )
             .await?;
@@ -2333,6 +2391,12 @@ async fn cmd_serve(
         let mut cfg = load_or_default_local_config(&paths)?;
         cfg.settings.bind = host.clone();
         cfg.settings.port = port;
+        if no_p2p {
+            cfg.settings.p2p = Some(false);
+        }
+        if p2p_seed {
+            cfg.settings.p2p_seed = Some(true);
+        }
         let created = cfg.upsert_instance(LocalInstance {
             id: generate_instance_id(),
             model_name: resolved.model_name.clone(),
@@ -2393,7 +2457,7 @@ async fn cmd_serve(
         .arg("--port")
         .arg(port.to_string());
     append_knob_flags(&mut cmd, &knobs);
-    apply_tesserax_env(&mut cmd, &paths, budget_bytes, None);
+    apply_tesserax_env(&mut cmd, &paths, budget_bytes, None, p2p);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::inherit());
     cmd.stderr(Stdio::inherit());
@@ -2898,11 +2962,14 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
             target,
             repo,
             git_ref,
+            no_p2p,
+            p2p_seed,
             state_dir,
             tesserax,
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             paths.ensure_layout()?;
+            let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
             pull_model(
                 &paths,
@@ -2910,6 +2977,7 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
                 &target,
                 repo.as_deref(),
                 git_ref.as_deref(),
+                p2p,
             )
             .await?;
             println!("Pulled weights for `{target}`.");
@@ -4651,6 +4719,12 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             mentat_url,
             version,
             loader_bin,
+            no_p2p,
+            p2p_seed,
+            p2p_rate,
+            p2p_seed_rate,
+            p2p_port_map,
+            p2p_port,
             state_dir,
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
@@ -4681,10 +4755,38 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                     }
                 }
             };
+            let local_settings = load_local_config(&paths).ok().flatten().map(|c| c.settings);
+            let effective_p2p = if no_p2p {
+                Some(false)
+            } else {
+                local_settings.as_ref().and_then(|s| s.p2p)
+            };
+            let effective_p2p_seed = if p2p_seed {
+                Some(true)
+            } else if no_p2p {
+                Some(false)
+            } else {
+                local_settings.as_ref().and_then(|s| s.p2p_seed)
+            };
+            let clean_p2p_rate = p2p_rate
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let clean_p2p_seed_rate = p2p_seed_rate
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let clean_p2p_port_map = p2p_port_map.then_some(true);
+            let clean_p2p_port = p2p_port.filter(|&p| p > 0);
+
             let spec = DesiredModelLoader {
                 version: version.clone(),
                 listen: listen_str.clone(),
                 peers,
+                p2p: effective_p2p,
+                p2p_seed: effective_p2p_seed,
+                p2p_rate: clean_p2p_rate.clone(),
+                p2p_seed_rate: clean_p2p_seed_rate.clone(),
+                p2p_port_map: clean_p2p_port_map,
+                p2p_port: clean_p2p_port,
             };
             let (listen_addr, filtered_peers) =
                 validate_loader_network(&spec, &ifaces, cfg!(debug_assertions))
@@ -4758,6 +4860,12 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                     "static".to_string()
                 },
                 mentat_url: effective_mentat_url.clone(),
+                p2p: effective_p2p,
+                p2p_seed: effective_p2p_seed,
+                p2p_rate: clean_p2p_rate,
+                p2p_seed_rate: clean_p2p_seed_rate,
+                p2p_port_map: clean_p2p_port_map,
+                p2p_port: clean_p2p_port,
             };
             save_standalone_loader_config(&paths, &cfg)?;
 
@@ -4765,12 +4873,14 @@ async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             let (stdout_file, stderr_file) = open_truncated_log(&log_path)
                 .map_err(|e| anyhow::anyhow!("failed to open {}: {e}", log_path.display()))?;
 
+            let p2p_opts = LoaderP2pOptions::from(&cfg);
             let args = build_loader_serve_args(
                 &loader_dir,
                 &catalog_path,
                 listen_addr,
                 &filtered_peers,
                 effective_mentat_url.as_deref(),
+                &p2p_opts,
             );
             let mut cmd = std::process::Command::new(&bin_path);
             osproc::detach(&mut cmd);
@@ -5287,6 +5397,77 @@ mod tests {
             cli.command,
             Commands::Recipes {
                 action: RecipeCommands::Bench(_)
+            }
+        ));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "system",
+            "loader",
+            "up",
+            "--no-p2p",
+            "--p2p-seed",
+            "--p2p-rate",
+            "50M",
+            "--p2p-seed-rate",
+            "10M",
+            "--p2p-port-map",
+            "--p2p-port",
+            "6881",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::System {
+                action: SystemCommands::Loader {
+                    action: LoaderCommands::Up {
+                        no_p2p: true,
+                        p2p_seed: true,
+                        p2p_port_map: true,
+                        p2p_port: Some(6881),
+                        ..
+                    }
+                }
+            }
+        ));
+
+        let cli = Cli::try_parse_from([
+            "kindling",
+            "models",
+            "pull",
+            "demo",
+            "--no-p2p",
+            "--p2p-seed",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Models {
+                action: ModelCommands::Pull {
+                    no_p2p: true,
+                    p2p_seed: true,
+                    ..
+                }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "run", "demo", "--no-p2p"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Run {
+                no_p2p: true,
+                p2p_seed: false,
+                ..
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["kindling", "serve", "demo", "--p2p-seed"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::Serve {
+                no_p2p: false,
+                p2p_seed: true,
+                ..
             }
         ));
     }

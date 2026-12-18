@@ -1,6 +1,6 @@
 use crate::donate::DonateManager;
 use crate::loader::loader_model_name;
-use crate::machine::{MachineProbe, apply_tesserax_env, probe_machine};
+use crate::machine::{MachineProbe, P2pEnv, apply_tesserax_env, probe_machine};
 use crate::paths::{InstallMode, Paths};
 use crate::proto::{
     ClusterSpec, DesiredInstance, InstanceKnobs, InstanceReason, MentatClusterSpec,
@@ -272,7 +272,13 @@ pub async fn probe_size(
     if let Some(c) = cluster {
         append_cluster_flags(&mut cmd, c, mentat_control_addr, tesserax_version);
     }
-    apply_tesserax_env(&mut cmd, paths, budget_bytes, None);
+    apply_tesserax_env(
+        &mut cmd,
+        paths,
+        budget_bytes,
+        None,
+        P2pEnv::from_paths(paths, false, false),
+    );
 
     let output = cmd
         .output()

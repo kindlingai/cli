@@ -18,7 +18,7 @@ use kindling::guard::{
 };
 use kindling::link::ActiveLink;
 use kindling::loader::{LoaderCatalog, LoaderManager, loader_model_name};
-use kindling::machine::{MachineProbe, apply_tesserax_env, is_supported_backend};
+use kindling::machine::{MachineProbe, P2pEnv, apply_tesserax_env, is_supported_backend};
 use kindling::metrics::MetricsStore;
 use kindling::net::Interface;
 use kindling::paths::{InstallMode, Paths, write_atomic};
@@ -444,7 +444,13 @@ fn intel_backend_is_supported_and_env_passthrough_includes_intel_vars() {
     let (root, paths) = temp_paths("intel-env");
     let mut cmd_with = tokio::process::Command::new("/usr/bin/env");
     let store = paths.loader_dir();
-    apply_tesserax_env(&mut cmd_with, &paths, Some(4 * GIB), Some(&store));
+    apply_tesserax_env(
+        &mut cmd_with,
+        &paths,
+        Some(4 * GIB),
+        Some(&store),
+        P2pEnv::default(),
+    );
     let std_with = cmd_with.as_std();
     let envs_with: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> =
         std_with.get_envs().collect();
@@ -455,7 +461,13 @@ fn intel_backend_is_supported_and_env_passthrough_includes_intel_vars() {
     );
 
     let mut cmd_without = tokio::process::Command::new("/usr/bin/env");
-    apply_tesserax_env(&mut cmd_without, &paths, Some(4 * GIB), None);
+    apply_tesserax_env(
+        &mut cmd_without,
+        &paths,
+        Some(4 * GIB),
+        None,
+        P2pEnv::default(),
+    );
     let std_without = cmd_without.as_std();
     assert!(
         !std_without
@@ -958,6 +970,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
                 auto_update: false,
                 realtime: false,
                 playground: false,
+                ..Default::default()
             },
             instances: vec![DesiredInstance {
                 instance_id: "inst00000001".to_string(),
@@ -1092,6 +1105,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
                 auto_update: false,
                 realtime: false,
                 playground: false,
+                ..Default::default()
             },
             instances: vec![DesiredInstance {
                 instance_id: "inst00000001".to_string(),
@@ -1196,6 +1210,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
                 version: "0.2.0".to_string(),
                 listen: "8.8.8.8:7762".to_string(),
                 peers: vec![],
+                ..Default::default()
             }),
             &[],
         )
@@ -1245,6 +1260,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
             "192.168.50.20:7762".to_string(),
             "203.0.113.5:7762".to_string(), // off-network -> must be dropped!
         ],
+        ..Default::default()
     };
 
     // Start loader first and wait until it reaches Running.
@@ -1276,8 +1292,11 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
     assert_eq!(cat.models.len(), 1);
     assert_eq!(cat.models[0].name, "Qwen--Qwen3-0.6B");
     assert_eq!(cat.models[0].revision, REV_A);
-    assert_eq!(cat.models[0].source.kind, "huggingface");
-    assert_eq!(cat.models[0].source.repo, "Qwen/Qwen3-0.6B");
+    assert_eq!(cat.models[0].source.kind.as_deref(), Some("huggingface"));
+    assert_eq!(
+        cat.models[0].source.repo.as_deref(),
+        Some("Qwen/Qwen3-0.6B")
+    );
 
     // Verify PUT /requests/{name} and GET /catalog on the unix socket work.
     {
@@ -1409,5 +1428,128 @@ async fn standalone_gate_allows_rests_and_pauses_without_a_child() {
     clock.advance(600);
     assert_eq!(gate.tick(&mut shutdown).await, DonateState::Paused);
     assert!(gate.busy_file().exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn model_loader_propagates_p2p_flags_and_magnet_catalog() {
+    let (root, paths) = temp_paths("loader-p2p");
+    let fake_loader_bin = find_test_binary("fake_model_loader");
+    let ifaces = vec![Interface {
+        name: "eth0".to_string(),
+        addrs: vec![(Ipv4Addr::new(192, 168, 50, 10), 24)],
+        default_route: true,
+        rdma: vec![],
+    }];
+    let loader = LoaderManager::with_deps(
+        paths.clone(),
+        "http://127.0.0.1:1".to_string(),
+        "metal".to_string(),
+        StaticComponentResolver::ok(fake_loader_bin),
+        true,
+        Arc::new(move || ifaces.clone()),
+    );
+
+    let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let v1 = "fedcba9876543210fedcba9876543210fedcba98";
+    let dual_magnet = format!("magnet:?xt=urn:btmh:1220{v2}&xt=urn:btih:{v1}");
+    let p2p_magnet = format!("magnet:?xt=urn:btmh:1220{v2}");
+
+    let dual_inst = DesiredInstance {
+        instance_id: "dual00000001".to_string(),
+        start_seq: 1,
+        catalog_id: "dual-cat".to_string(),
+        revision: 1,
+        workload: "llm".to_string(),
+        profile: None,
+        gated: false,
+        recipe_toml: format!(
+            "name = \"dual\"\n[weights]\nhf = \"kindlingai/dual@{REV_A}\"\nmagnet = \"{dual_magnet}\"\n[serve]\ntask = \"generate\"\n"
+        ),
+        budget_bytes: 8 * GIB,
+        disk_bytes: 0,
+        min_tesserax: None,
+        knobs: InstanceKnobs::default(),
+        cluster: None,
+    };
+    let p2p_inst = DesiredInstance {
+        instance_id: "p2po00000002".to_string(),
+        start_seq: 1,
+        catalog_id: "p2p-cat".to_string(),
+        revision: 1,
+        workload: "llm".to_string(),
+        profile: None,
+        gated: false,
+        recipe_toml: format!(
+            "name = \"p2p-only\"\n[weights]\nmagnet = \"{p2p_magnet}\"\nrevision = \"abc1234\"\n[serve]\ntask = \"generate\"\n"
+        ),
+        budget_bytes: 8 * GIB,
+        disk_bytes: 0,
+        min_tesserax: None,
+        knobs: InstanceKnobs::default(),
+        cluster: None,
+    };
+    let gated_inst = DesiredInstance {
+        instance_id: "gate00000003".to_string(),
+        start_seq: 1,
+        catalog_id: "gated-cat".to_string(),
+        revision: 1,
+        workload: "llm".to_string(),
+        profile: None,
+        gated: true,
+        recipe_toml: format!(
+            "name = \"gated\"\n[weights]\nhf = \"meta-llama/Secret@{REV_B}\"\nmagnet = \"magnet:?xt=urn:btih:{v1}\"\n[serve]\ntask = \"generate\"\n"
+        ),
+        budget_bytes: 8 * GIB,
+        disk_bytes: 0,
+        min_tesserax: None,
+        knobs: InstanceKnobs::default(),
+        cluster: None,
+    };
+
+    let spec = DesiredModelLoader {
+        version: "0.3.4".to_string(),
+        listen: "127.0.0.1:17762".to_string(),
+        peers: vec![],
+        p2p: Some(true),
+        p2p_seed: Some(true),
+        p2p_rate: Some("50M".to_string()),
+        p2p_seed_rate: Some("10M".to_string()),
+        p2p_port_map: Some(true),
+        p2p_port: Some(6881),
+    };
+
+    loader
+        .apply_desired(Some(spec), &[dual_inst, p2p_inst, gated_inst])
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while loader.state().await != LoaderState::Running && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(loader.state().await, LoaderState::Running);
+
+    let started: Value =
+        serde_json::from_str(&fs::read_to_string(paths.loader_dir().join("started.json")).unwrap())
+            .unwrap();
+    let args: Vec<String> = started["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(!args.contains(&"--no-p2p".to_string()));
+    assert!(args.contains(&"--p2p-seed".to_string()));
+    assert!(args.contains(&"--p2p-port-map".to_string()));
+    assert!(args.windows(2).any(|w| w == ["--p2p-rate", "50M"]));
+    assert!(args.windows(2).any(|w| w == ["--p2p-seed-rate", "10M"]));
+    assert!(args.windows(2).any(|w| w == ["--p2p-port", "6881"]));
+    assert_eq!(started["models_count"], Value::Number(2.into()));
+
+    let cat_raw = fs::read_to_string(loader.catalog_file()).unwrap();
+    assert!(!cat_raw.contains("meta-llama"));
+    let cat: LoaderCatalog = toml::from_str(&cat_raw).unwrap();
+    assert_eq!(cat.models.len(), 2);
+
+    loader.stop().await;
     let _ = fs::remove_dir_all(&root);
 }

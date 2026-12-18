@@ -392,12 +392,30 @@ pub struct DesiredDonate {
     pub cache_gb: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesiredModelLoader {
     pub version: String,
     pub listen: String,
     #[serde(default)]
     pub peers: Vec<String>,
+    /// Peer-to-peer downloads toggle (`None` -> enabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p: Option<bool>,
+    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_seed: Option<bool>,
+    /// Cap on peer-to-peer download rate in bytes/sec (e.g. `"50M"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_rate: Option<String>,
+    /// Cap on peer-to-peer upload/seeding rate in bytes/sec (e.g. `"10M"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_seed_rate: Option<String>,
+    /// Enable NAT-PMP port mapping for peer-to-peer (`None` -> disabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_port_map: Option<bool>,
+    /// Peer-to-peer TCP listen port (`None` or `Some(0)` chooses an available port).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -487,6 +505,24 @@ pub struct DesiredSettings {
     pub realtime: bool,
     #[serde(default)]
     pub playground: bool,
+    /// Peer-to-peer downloads toggle (`None` -> enabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p: Option<bool>,
+    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_seed: Option<bool>,
+}
+
+impl DesiredSettings {
+    /// Effective peer-to-peer downloads setting (enabled by default).
+    pub fn p2p_enabled(&self) -> bool {
+        self.p2p.unwrap_or(true)
+    }
+
+    /// Effective peer-to-peer seeding setting (disabled by default).
+    pub fn p2p_seed_enabled(&self) -> bool {
+        self.p2p_seed.unwrap_or(false)
+    }
 }
 
 impl Default for DesiredSettings {
@@ -498,6 +534,8 @@ impl Default for DesiredSettings {
             auto_update: true,
             realtime: false,
             playground: false,
+            p2p: None,
+            p2p_seed: None,
         }
     }
 }
@@ -604,5 +642,27 @@ mod tests {
         assert_eq!(default_headroom_bytes(8 * GIB, true), 2 * GIB);
         assert_eq!(default_headroom_bytes(16 * GIB, true), 2 * GIB);
         assert_eq!(default_headroom_bytes(128 * GIB, true), 2 * GIB);
+    }
+
+    #[test]
+    fn desired_p2p_fields_are_backwards_compatible() {
+        let legacy_settings: DesiredSettings = serde_json::from_str(
+            r#"{"bind":"127.0.0.1","port":8080,"headroom_bytes":0,"auto_update":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_settings.p2p, None);
+        assert_eq!(legacy_settings.p2p_seed, None);
+        assert!(legacy_settings.p2p_enabled());
+        assert!(!legacy_settings.p2p_seed_enabled());
+
+        let legacy_loader: DesiredModelLoader =
+            serde_json::from_str(r#"{"version":"0.2.2","listen":"192.168.1.10:7762","peers":[]}"#)
+                .unwrap();
+        assert_eq!(legacy_loader.p2p, None);
+        assert_eq!(legacy_loader.p2p_seed, None);
+        assert_eq!(legacy_loader.p2p_rate, None);
+        assert_eq!(legacy_loader.p2p_seed_rate, None);
+        assert_eq!(legacy_loader.p2p_port_map, None);
+        assert_eq!(legacy_loader.p2p_port, None);
     }
 }

@@ -105,6 +105,10 @@ pub struct AddInstanceRequest {
     pub bind: Option<String>,
     #[serde(default)]
     pub port: Option<u16>,
+    #[serde(default)]
+    pub p2p: Option<bool>,
+    #[serde(default)]
+    pub p2p_seed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -542,6 +546,24 @@ async fn handle_control_request(
             && port > 0
         {
             cfg.settings.port = port;
+        }
+        if let Some(p2p) = add_req.p2p {
+            cfg.settings.p2p = Some(p2p);
+        }
+        if let Some(p2p_seed) = add_req.p2p_seed {
+            cfg.settings.p2p_seed = Some(p2p_seed);
+        }
+        if !cfg.settings.p2p_enabled() && validated.has_p2p_only_weights() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({
+                    "error": "p2p_disabled",
+                    "message": format!(
+                        "`{}` is only available via peer-to-peer downloads, but peer-to-peer is disabled",
+                        add_req.model_name
+                    ),
+                }),
+            );
         }
 
         let id = add_req
@@ -1257,6 +1279,8 @@ mod tests {
             knobs: InstanceKnobs::default(),
             bind: Some("0.0.0.0".to_string()),
             port: Some(8091),
+            p2p: None,
+            p2p_seed: None,
         };
         let err = client_add_instance(&sock, &request).await.unwrap_err();
         assert!(err.to_string().contains("--host 127.0.0.1"));
@@ -1308,6 +1332,8 @@ mod tests {
             knobs: InstanceKnobs::default(),
             bind: None,
             port: None,
+            p2p: None,
+            p2p_seed: None,
         };
         let err = client_add_instance(&sock, &profiled("missing"))
             .await
@@ -1337,6 +1363,8 @@ mod tests {
                 knobs: InstanceKnobs::default(),
                 bind: None,
                 port: None,
+                p2p: None,
+                p2p_seed: None,
             },
         )
         .await
@@ -1356,6 +1384,8 @@ mod tests {
                 knobs: InstanceKnobs::default(),
                 bind: None,
                 port: None,
+                p2p: None,
+                p2p_seed: None,
             },
         )
         .await
@@ -1381,6 +1411,8 @@ mod tests {
                 knobs: InstanceKnobs::default(),
                 bind: None,
                 port: None,
+                p2p: None,
+                p2p_seed: None,
             },
         )
         .await

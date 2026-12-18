@@ -1,5 +1,5 @@
 use crate::proto::{DesiredInstance, InstanceKnobs};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
@@ -29,7 +29,15 @@ const ALLOWED_TOP_LEVEL: &[&str] = &[
     "profile",
 ];
 
-const ALLOWED_WEIGHTS: &[&str] = &["hf", "extra", "width", "file"];
+const ALLOWED_WEIGHTS: &[&str] = &[
+    "hf",
+    "magnet",
+    "revision",
+    "extra",
+    "extra_magnets",
+    "width",
+    "file",
+];
 
 const ALLOWED_WEIGHTS_EXTRA: &[&str] = &[
     "asr",
@@ -161,6 +169,37 @@ impl fmt::Display for RecipeError {
 
 impl std::error::Error for RecipeError {}
 
+/// Parsed info-hashes extracted from a peer-to-peer magnet URI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MagnetHashes {
+    /// 64-char lowercase hex v2 SHA-256 info-hash (`urn:btmh:1220...`), if present.
+    pub v2: Option<String>,
+    /// 40-char lowercase hex v1 SHA-1 info-hash (`urn:btih:...`), if present.
+    pub v1: Option<String>,
+}
+
+impl MagnetHashes {
+    /// Preferred canonical hash identifier (v2 if present, otherwise v1).
+    pub fn primary(&self) -> Option<&str> {
+        self.v2.as_deref().or(self.v1.as_deref())
+    }
+}
+
+/// A peer-to-peer magnet weight reference extracted from a recipe's `[weights]` or
+/// `[profile.<name>.weights]` table.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PinnedMagnet {
+    /// Hugging Face `owner/name` repository when paired with `[weights].hf` / `[weights.extra]`,
+    /// or `None` for peer-to-peer-only weights.
+    pub repo: Option<String>,
+    /// Optional model name hint for peer-to-peer-only weights.
+    pub name: Option<String>,
+    /// Pinned revision (`hf` commit SHA, explicit `[weights].revision`, or magnet primary hash).
+    pub revision: String,
+    /// Validated peer-to-peer magnet URI (`magnet:?...`).
+    pub magnet: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedRecipe {
     pub name: Option<String>,
@@ -171,6 +210,9 @@ pub struct ValidatedRecipe {
     /// Unique `(owner/name, 40-hex revision)` pairs referenced by `[weights].{hf,extra}`
     /// and any `[profile.<name>.weights].{hf,extra}`.
     pub pinned_repos: Vec<(String, String)>,
+    /// Unique peer-to-peer magnet entries referenced by `[weights].{magnet,extra_magnets}`
+    /// and any `[profile.<name>.weights].{magnet,extra_magnets}`.
+    pub pinned_magnets: Vec<PinnedMagnet>,
     /// Names of the `[profile.<name>]` tables the recipe defines.
     pub profiles: Vec<String>,
     /// Profiles whose effective config (base overlaid by the profile) runs `task = "live"`.
@@ -181,6 +223,12 @@ pub struct ValidatedRecipe {
 }
 
 impl ValidatedRecipe {
+    /// Returns true when the recipe references at least one peer-to-peer-only weight source
+    /// (a magnet URI with no Hugging Face repository fallback).
+    pub fn has_p2p_only_weights(&self) -> bool {
+        self.pinned_magnets.iter().any(|m| m.repo.is_none())
+    }
+
     /// Whether `profile`, or with `None` the config tesserax picks unprompted, runs a live
     /// server. A recipe whose candidates mix live and other tasks needs an explicit profile.
     pub fn live_for(&self, profile: Option<&str>) -> Result<bool, RecipeError> {
@@ -256,6 +304,129 @@ fn is_hf_segment(seg: &str) -> bool {
         return false;
     }
     bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Checks a `[weights].revision` identifier: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+pub fn is_valid_weights_revision(rev: &str) -> bool {
+    !rev.is_empty() && rev.len() <= 128 && is_hf_segment(rev)
+}
+
+fn percent_decode_magnet_value(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_base32_hash(s: &str) -> bool {
+    s.bytes()
+        .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'2'..=b'7'))
+}
+
+fn decode_base32_20(s: &str) -> Option<[u8; 20]> {
+    let mut out = [0u8; 20];
+    let mut bits: u32 = 0;
+    let mut nbits: u8 = 0;
+    let mut idx = 0usize;
+    for b in s.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a',
+            b'2'..=b'7' => b - b'2' + 26,
+            _ => return None,
+        };
+        bits = (bits << 5) | u32::from(val);
+        nbits += 5;
+        if nbits >= 8 {
+            nbits -= 8;
+            if idx < 20 {
+                out[idx] = ((bits >> nbits) & 0xff) as u8;
+                idx += 1;
+            }
+        }
+    }
+    (idx == 20).then_some(out)
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Parses and validates a peer-to-peer magnet URI (`magnet:?` with at least one valid
+/// `xt=urn:btmh:1220<64-hex>` or `xt=urn:btih:<40-hex|32-base32>`).
+pub fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
+    if uri.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("magnet URI must not contain control characters".to_string());
+    }
+    let trimmed = uri.trim();
+    let Some(query) = trimmed.strip_prefix("magnet:?") else {
+        return Err("magnet URI must start with \"magnet:?\"".to_string());
+    };
+    let mut out = MagnetHashes::default();
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k != "xt" && !k.starts_with("xt.") {
+            continue;
+        }
+        let val = percent_decode_magnet_value(v);
+        if let Some(rest) = val.strip_prefix("urn:btmh:1220") {
+            if rest.len() == 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                out.v2 = Some(rest.to_ascii_lowercase());
+            } else {
+                return Err(format!(
+                    "invalid v2 info-hash in magnet URI: expected 64 hex chars after urn:btmh:1220, got `{rest}`"
+                ));
+            }
+        } else if let Some(rest) = val.strip_prefix("urn:btih:") {
+            if rest.len() == 40 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                out.v1 = Some(rest.to_ascii_lowercase());
+            } else if rest.len() == 32 && is_base32_hash(rest) {
+                let decoded = decode_base32_20(rest)
+                    .ok_or_else(|| format!("invalid base32 v1 info-hash `{rest}`"))?;
+                out.v1 = Some(encode_hex_lower(&decoded));
+            } else {
+                return Err(format!(
+                    "invalid v1 info-hash in magnet URI: expected 40 hex or 32 base32 chars, got `{rest}`"
+                ));
+            }
+        }
+    }
+    if out.v2.is_none() && out.v1.is_none() {
+        return Err(
+            "magnet URI must include at least one xt=urn:btmh:1220<sha256> or xt=urn:btih:<sha1> hash"
+                .to_string(),
+        );
+    }
+    Ok(out)
 }
 
 /// Checks a `[config]` direct child key: `<seg>` or `<seg>/<seg>`,
@@ -445,40 +616,106 @@ fn validate_about(val: &toml::Value, ctx: &str) -> Result<(), RecipeError> {
     Ok(())
 }
 
+#[derive(Default)]
+struct BaseWeightsContext {
+    hf: Option<(String, String)>,
+    revision: Option<String>,
+    extra: BTreeMap<String, (String, String)>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn validate_weights_table(
     weights: &toml::Table,
     ctx: &str,
-    require_hf: bool,
+    require_source: bool,
+    recipe_name: Option<&str>,
+    base: Option<&BaseWeightsContext>,
     repos: &mut BTreeSet<String>,
     pinned_repos: &mut BTreeSet<(String, String)>,
-) -> Result<(), RecipeError> {
+    pinned_magnets: &mut BTreeSet<PinnedMagnet>,
+) -> Result<BaseWeightsContext, RecipeError> {
     for key in weights.keys() {
         if !ALLOWED_WEIGHTS.contains(&key.as_str()) {
             return Err(RecipeError::new(format!("disallowed key `{ctx}.{key}`")));
         }
     }
 
-    match weights.get("hf") {
-        Some(hf_val) => {
-            let hf = hf_val
-                .as_str()
-                .ok_or_else(|| RecipeError::new(format!("`{ctx}.hf` must be a string")))?;
-            let (repo, rev) = parse_pinned_hf_parts(hf).ok_or_else(|| {
-                RecipeError::new(format!(
-                    "`{ctx}.hf` must match `owner/name@<40-hex-commit>`"
-                ))
-            })?;
-            repos.insert(repo.to_string());
-            pinned_repos.insert((repo.to_string(), rev.to_string()));
-        }
-        None if require_hf => {
-            return Err(RecipeError::new(format!(
-                "missing required string `{ctx}.hf`"
-            )));
-        }
-        None => {}
+    let mut local_hf: Option<(String, String)> = None;
+    if let Some(hf_val) = weights.get("hf") {
+        let hf = hf_val
+            .as_str()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}.hf` must be a string")))?;
+        let (repo, rev) = parse_pinned_hf_parts(hf).ok_or_else(|| {
+            RecipeError::new(format!(
+                "`{ctx}.hf` must match `owner/name@<40-hex-commit>`"
+            ))
+        })?;
+        repos.insert(repo.to_string());
+        pinned_repos.insert((repo.to_string(), rev.to_string()));
+        local_hf = Some((repo.to_string(), rev.to_string()));
     }
 
+    let mut local_revision: Option<String> = None;
+    if let Some(rev_val) = weights.get("revision") {
+        let rev = rev_val
+            .as_str()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}.revision` must be a string")))?;
+        if !is_valid_weights_revision(rev) {
+            return Err(RecipeError::new(format!(
+                "`{ctx}.revision` must match `^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$`"
+            )));
+        }
+        local_revision = Some(rev.to_string());
+    }
+
+    let mut local_magnet: Option<(String, MagnetHashes)> = None;
+    if let Some(magnet_val) = weights.get("magnet") {
+        let magnet = magnet_val
+            .as_str()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}.magnet` must be a string")))?;
+        let hashes = parse_magnet_hashes(magnet)
+            .map_err(|err| RecipeError::new(format!("invalid `{ctx}.magnet`: {err}")))?;
+        local_magnet = Some((magnet.trim().to_string(), hashes));
+    }
+
+    if require_source && local_hf.is_none() && local_magnet.is_none() {
+        return Err(RecipeError::new(format!(
+            "missing required `{ctx}.hf` or `{ctx}.magnet`"
+        )));
+    }
+
+    if let Some((magnet, hashes)) = local_magnet {
+        let effective_hf = local_hf
+            .as_ref()
+            .or_else(|| base.and_then(|b| b.hf.as_ref()));
+        match effective_hf {
+            Some((repo, rev)) => {
+                pinned_magnets.insert(PinnedMagnet {
+                    repo: Some(repo.clone()),
+                    name: None,
+                    revision: rev.clone(),
+                    magnet,
+                });
+            }
+            None => {
+                let revision = local_revision
+                    .clone()
+                    .or_else(|| base.and_then(|b| b.revision.clone()))
+                    .or_else(|| hashes.primary().map(str::to_string))
+                    .ok_or_else(|| {
+                        RecipeError::new(format!("`{ctx}.magnet` requires a revision or info-hash"))
+                    })?;
+                pinned_magnets.insert(PinnedMagnet {
+                    repo: None,
+                    name: recipe_name.map(str::to_string),
+                    revision,
+                    magnet,
+                });
+            }
+        }
+    }
+
+    let mut local_extra: BTreeMap<String, (String, String)> = BTreeMap::new();
     if let Some(extra_val) = weights.get("extra") {
         let extra = extra_val
             .as_table()
@@ -499,6 +736,60 @@ fn validate_weights_table(
             })?;
             repos.insert(repo.to_string());
             pinned_repos.insert((repo.to_string(), rev.to_string()));
+            local_extra.insert(k.clone(), (repo.to_string(), rev.to_string()));
+        }
+    }
+
+    if let Some(extra_magnets_val) = weights.get("extra_magnets") {
+        let extra_magnets = extra_magnets_val
+            .as_table()
+            .ok_or_else(|| RecipeError::new(format!("`{ctx}.extra_magnets` must be a table")))?;
+        for (k, v) in extra_magnets {
+            if !ALLOWED_WEIGHTS_EXTRA.contains(&k.as_str()) {
+                return Err(RecipeError::new(format!(
+                    "disallowed key `{ctx}.extra_magnets.{k}`"
+                )));
+            }
+            let magnet = v.as_str().ok_or_else(|| {
+                RecipeError::new(format!("`{ctx}.extra_magnets.{k}` must be a string"))
+            })?;
+            let hashes = parse_magnet_hashes(magnet).map_err(|err| {
+                RecipeError::new(format!("invalid `{ctx}.extra_magnets.{k}`: {err}"))
+            })?;
+            let paired_hf = local_extra
+                .get(k)
+                .or_else(|| base.and_then(|b| b.extra.get(k)));
+            match paired_hf {
+                Some((repo, rev)) => {
+                    pinned_magnets.insert(PinnedMagnet {
+                        repo: Some(repo.clone()),
+                        name: None,
+                        revision: rev.clone(),
+                        magnet: magnet.trim().to_string(),
+                    });
+                }
+                None => {
+                    let revision = local_revision
+                        .clone()
+                        .or_else(|| base.and_then(|b| b.revision.clone()))
+                        .or_else(|| hashes.primary().map(str::to_string))
+                        .ok_or_else(|| {
+                            RecipeError::new(format!(
+                                "`{ctx}.extra_magnets.{k}` requires a revision or info-hash"
+                            ))
+                        })?;
+                    let extra_name = match recipe_name {
+                        Some(base_name) => format!("{base_name}-{k}"),
+                        None => k.clone(),
+                    };
+                    pinned_magnets.insert(PinnedMagnet {
+                        repo: None,
+                        name: Some(extra_name),
+                        revision,
+                        magnet: magnet.trim().to_string(),
+                    });
+                }
+            }
         }
     }
 
@@ -514,13 +805,20 @@ fn validate_weights_table(
     }
 
     for (wk, wv) in weights {
-        if wk == "hf" || wk == "extra" || wk == "file" {
+        if matches!(
+            wk.as_str(),
+            "hf" | "magnet" | "revision" | "extra" | "extra_magnets" | "file"
+        ) {
             continue;
         }
         check_strings_recursive(wv, &format!("{ctx}.{wk}"), false)?;
     }
 
-    Ok(())
+    Ok(BaseWeightsContext {
+        hf: local_hf,
+        revision: local_revision,
+        extra: local_extra,
+    })
 }
 
 fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>, RecipeError> {
@@ -691,10 +989,16 @@ fn effective_tables(root: &toml::Table, profile: Option<&str>) -> (toml::Table, 
     let table = |v: Option<&toml::Value>| v.and_then(|v| v.as_table()).cloned().unwrap_or_default();
     let mut serve = table(root.get("serve"));
     let mut extra = table(root.get("weights").and_then(|w| w.get("extra")));
+    extra.extend(table(
+        root.get("weights").and_then(|w| w.get("extra_magnets")),
+    ));
     let Some(prof) = profile.and_then(|p| root.get("profile")?.get(p)) else {
         return (serve, extra);
     };
     extra.extend(table(prof.get("weights").and_then(|w| w.get("extra"))));
+    extra.extend(table(
+        prof.get("weights").and_then(|w| w.get("extra_magnets")),
+    ));
     for key in prof
         .get("unset")
         .and_then(|u| u.as_array())
@@ -974,11 +1278,15 @@ fn globs_may_overlap(a: &str, b: &str) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_profiles_table(
     profiles: &toml::Table,
     default_profile: Option<&str>,
+    recipe_name: Option<&str>,
+    base_weights: &BaseWeightsContext,
     repos: &mut BTreeSet<String>,
     pinned_repos: &mut BTreeSet<(String, String)>,
+    pinned_magnets: &mut BTreeSet<PinnedMagnet>,
 ) -> Result<Option<String>, RecipeError> {
     let mut default_served_model_name = None;
     for (profile_name, profile_val) in profiles {
@@ -1011,8 +1319,11 @@ fn validate_profiles_table(
                         weights,
                         &format!("[profile.{profile_name}.weights]"),
                         false,
+                        recipe_name,
+                        Some(base_weights),
                         repos,
                         pinned_repos,
+                        pinned_magnets,
                     )?;
                 }
                 "lower" => {
@@ -1128,7 +1439,17 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
 
     let mut repos = BTreeSet::new();
     let mut pinned_repos = BTreeSet::new();
-    validate_weights_table(weights, "[weights]", true, &mut repos, &mut pinned_repos)?;
+    let mut pinned_magnets = BTreeSet::new();
+    let base_weights = validate_weights_table(
+        weights,
+        "[weights]",
+        true,
+        name.as_deref(),
+        None,
+        &mut repos,
+        &mut pinned_repos,
+        &mut pinned_magnets,
+    )?;
 
     let mut served_model_name = None;
     if let Some(serve_val) = table.get("serve") {
@@ -1170,9 +1491,15 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
                 "`default_profile` `{dp}` does not match any defined `[profile.<name>]`"
             )));
         }
-        if let Some(profile_served) =
-            validate_profiles_table(profiles, default_profile, &mut repos, &mut pinned_repos)?
-        {
+        if let Some(profile_served) = validate_profiles_table(
+            profiles,
+            default_profile,
+            name.as_deref(),
+            &base_weights,
+            &mut repos,
+            &mut pinned_repos,
+            &mut pinned_magnets,
+        )? {
             served_model_name = Some(profile_served);
         }
         check_filter_ties(profiles)?;
@@ -1223,6 +1550,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         served_model_name,
         repos: repos.into_iter().collect(),
         pinned_repos: pinned_repos.into_iter().collect(),
+        pinned_magnets: pinned_magnets.into_iter().collect(),
         profiles,
         live_profiles,
         unnamed_live,

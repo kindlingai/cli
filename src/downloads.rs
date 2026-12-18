@@ -10,7 +10,7 @@ use crate::guard::{
     DiskReader, check_live_disk_space, dir_size_bytes, parse_fetch_progress_line,
     split_valid_weight_repo,
 };
-use crate::machine::apply_tesserax_env;
+use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, write_atomic};
 use crate::proto::DesiredInstance;
 use crate::recipe::validate_recipe;
@@ -265,6 +265,7 @@ struct State {
     jobs: BTreeMap<Key, JobInfo>,
     active: Option<Active>,
     snapshot: Option<DownloadInventory>,
+    p2p: P2pEnv,
 }
 
 pub struct DownloadManager {
@@ -323,6 +324,11 @@ impl DownloadManager {
             }
         }
         self.wake.notify_one();
+    }
+
+    /// Updates the peer-to-peer download/seeding policy applied to `tesserax fetch`.
+    pub fn set_p2p(&self, p2p: P2pEnv) {
+        self.lock().p2p = p2p;
     }
 
     /// Updates only the in-use set (instances changed or stopped).
@@ -574,10 +580,11 @@ impl DownloadManager {
             return Outcome::Failed("could not prepare download".into());
         }
 
+        let p2p = self.lock().p2p;
         let mut cmd = Command::new(&self.tesserax_bin);
         cmd.arg("--recipe").arg(&dir).arg("fetch");
         // No loader store: the managed cache is the only store, and a token never reaches a loader.
-        apply_tesserax_env(&mut cmd, &self.paths, None, None);
+        apply_tesserax_env(&mut cmd, &self.paths, None, None, p2p);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -679,6 +686,15 @@ fn classify_failure<'a>(lines: impl Iterator<Item = &'a str>) -> String {
         "Hugging Face token required on this machine"
     } else if has(&["404", "not found", "revision"]) {
         "revision not found"
+    } else if has(&[
+        "peer-to-peer is disabled",
+        "peer-to-peer downloads are disabled",
+        "p2p is disabled",
+        "p2p disabled",
+        "p2p_disabled",
+        "tessera_no_p2p",
+    ]) {
+        "peer-to-peer downloads are disabled"
     } else if has(&["no space", "disk full"]) {
         "not enough disk space"
     } else {

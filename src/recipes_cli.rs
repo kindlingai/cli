@@ -1,6 +1,6 @@
 use crate::guard::{TesseraxSizeOutput, parse_size_json};
 use crate::local_state::{sanitize_model_name, synthesize_pinned_hf_recipe};
-use crate::machine::apply_tesserax_env;
+use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, write_atomic};
 use crate::recipe::{parse_pinned_hf_parts, validate_recipe};
 use anyhow::{Context, Result, bail};
@@ -1095,7 +1095,13 @@ pub async fn run_recipe_size(
         cmd.arg("--profile").arg(p);
     }
     cmd.arg("size");
-    apply_tesserax_env(&mut cmd, paths, None, None);
+    apply_tesserax_env(
+        &mut cmd,
+        paths,
+        None,
+        None,
+        P2pEnv::from_paths(paths, false, false),
+    );
 
     let output = cmd.output().await;
     let _ = fs::remove_dir_all(&tmp_dir);
