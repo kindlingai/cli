@@ -40,6 +40,7 @@ const ALLOWED_WEIGHTS_EXTRA: &[&str] = &[
     "vad",
     "diarizer",
     "clip",
+    "dense_overlay",
 ];
 
 // Safe fields of `tessera_recipe::Profile`.
