@@ -40,7 +40,8 @@ pub(crate) fn load_persisted_desired(paths: &Paths) -> Option<PersistedDesired> 
 
 fn save_persisted_desired(paths: &Paths, persisted: &PersistedDesired) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(persisted)?;
-    write_atomic(&paths.desired_file(), &bytes, false)
+    // Desired state can hold lending tunnel tokens.
+    write_atomic(&paths.desired_file(), &bytes, true)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -67,6 +67,9 @@ fn run_args() {
         );
     }
     assert!(lend_run_args(&spec, "metal", dir).is_err());
+    spec.label = "-v".into();
+    assert!(lend_run_args(&spec, "cuda", dir).is_err());
+    spec.label = "spark-abc234".into();
     spec.image = "ghcr.io/kindlingai/lend-other:cuda".into();
     assert!(lend_run_args(&spec, "cuda", dir).is_err());
 }
@@ -244,6 +247,14 @@ async fn orphan() {
     m.tick(1).await.unwrap();
     assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
     assert!(!m.dir().exists());
+    // Foreign names stay, and idle ticks skip docker.
+    let mut names = vec!["kindling-lend-mine".to_string()];
+    *m.docker.names.lock().unwrap() = names.clone();
+    m.tick(2).await.unwrap();
+    names.push(NAME.into());
+    *m.docker.names.lock().unwrap() = names.clone();
+    m.tick(3).await.unwrap();
+    assert_eq!(*m.docker.names.lock().unwrap(), names);
     m.cleanup();
 }
 

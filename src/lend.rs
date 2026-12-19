@@ -4,6 +4,7 @@ use crate::proto::{
 use serde_json::json;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::process::Command;
 
 use crate::paths::{Paths, write_atomic};
@@ -39,6 +40,15 @@ pub fn lend_run_args(
     ensure!(
         session.image.starts_with("ghcr.io/kindlingai/lend:"),
         "invalid lending image"
+    );
+    let label = session.label.as_bytes();
+    ensure!(
+        (1..=27).contains(&label.len())
+            && label[0] != b'-'
+            && label
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-'),
+        "invalid lending label"
     );
     let mut args = vec![
         "run".into(),
@@ -230,6 +240,7 @@ pub(crate) struct LendManager<D = Docker> {
     backend: String,
     docker: D,
     desired: Mutex<Option<DesiredLend>>,
+    swept: AtomicBool,
     sessions: Mutex<Vec<Session>>,
 }
 
@@ -240,6 +251,7 @@ impl<D: LendDocker> LendManager<D> {
             backend,
             docker,
             desired: Mutex::default(),
+            swept: AtomicBool::new(false),
             sessions: Mutex::default(),
         }
     }
@@ -272,9 +284,13 @@ impl<D: LendDocker> LendManager<D> {
             self.set_desired(None);
         }
         let desired = self.desired.lock().unwrap().clone();
+        let mut previous = self.sessions.lock().unwrap().clone();
+        // Idle machines sweep leftovers once, then skip docker.
+        if desired.is_none() && previous.is_empty() && self.swept.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
         let names = self.docker.list().await?;
         let root = self.paths.root().join("lend");
-        let mut previous = self.sessions.lock().unwrap().clone();
         let mut sessions = Vec::new();
         let wanted = |id: &str| {
             desired
@@ -283,25 +299,20 @@ impl<D: LendDocker> LendManager<D> {
         };
         for name in &names {
             if let Some(id) = name.strip_prefix(PREFIX)
+                && valid_id(id)
                 && !wanted(id)
             {
                 if let Err(err) = self.docker.stop_rm(name).await {
                     eprintln!("kindling: stopping {name}: {err}");
                     continue;
                 }
-                if valid_id(id) && root.join(id).exists() {
-                    fs::remove_dir_all(root.join(id))?;
-                }
+                remove_dir(&root.join(id));
             }
         }
         for s in &previous {
             let id = &s.status.id;
-            if !wanted(id)
-                && valid_id(id)
-                && !names.contains(&format!("{PREFIX}{id}"))
-                && root.join(id).exists()
-            {
-                fs::remove_dir_all(root.join(id))?;
+            if !wanted(id) && valid_id(id) && !names.contains(&format!("{PREFIX}{id}")) {
+                remove_dir(&root.join(id));
             }
         }
         if let Some(desired) = &desired {
@@ -352,7 +363,7 @@ impl<D: LendDocker> LendManager<D> {
             }
             session.status.state = State::Stopped;
             session.port = None;
-        } else if !exists && session.status.host_key.is_none() {
+        } else if !exists && !dir.join("session.json").exists() {
             if let Err(err) = self.start(spec, key, &dir).await {
                 session.finish(
                     State::Failed,
@@ -392,6 +403,14 @@ impl<D: LendDocker> LendManager<D> {
             false,
         )?;
         self.docker.run(&args).await
+    }
+}
+
+fn remove_dir(dir: &Path) {
+    if dir.exists()
+        && let Err(err) = fs::remove_dir_all(dir)
+    {
+        eprintln!("kindling: removing {}: {err}", dir.display());
     }
 }
 
