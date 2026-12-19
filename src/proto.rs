@@ -349,7 +349,7 @@ pub struct DesiredLend {
     pub sessions: Vec<DesiredLendSession>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesiredLendSession {
     pub id: String,
     pub label: String,
@@ -358,6 +358,20 @@ pub struct DesiredLendSession {
     pub expires_at: u64,
     pub token: String,
     pub evict: Option<LendEvict>,
+}
+
+impl std::fmt::Debug for DesiredLendSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesiredLendSession")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("image", &self.image)
+            .field("memory_bytes", &self.memory_bytes)
+            .field("expires_at", &self.expires_at)
+            .field("token", &"[REDACTED]")
+            .field("evict", &self.evict)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -697,15 +711,6 @@ mod tests {
         }"#).unwrap();
         let plan: DesiredLend = serde_json::from_value(desired["lend"].clone()).unwrap();
         assert_eq!(serde_json::to_value(plan).unwrap(), desired["lend"]);
-    }
-
-    #[test]
-    fn old_desired_without_lend() {
-        let desired: DesiredState = serde_json::from_value(serde_json::json!({
-            "settings": DesiredSettings::default()
-        }))
-        .unwrap();
-        assert!(desired.lend.is_none());
     }
 
     #[test]

@@ -416,7 +416,7 @@ enum SystemCommands {
 
 #[derive(Subcommand)]
 enum LendCommands {
-    /// Enable GPU lending (requires Linux and Docker).
+    /// Enable GPU lending (Linux only).
     On {
         /// Override the state directory path.
         #[arg(long)]
@@ -1370,10 +1370,11 @@ async fn main() -> Result<()> {
             SystemCommands::Lend { action } => match action {
                 LendCommands::On { state_dir } => {
                     let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                    kindling::lend::set_lend_enabled(&paths, true)?;
                     eprintln!(
                         "People you invite will run their own code in a GPU container on this machine. A container is not a security boundary."
                     );
-                    kindling::lend::set_lend_enabled(&paths, true)
+                    Ok(())
                 }
                 LendCommands::Off { state_dir } => {
                     let paths = Paths::resolve_cli_state_dir(state_dir)?;
