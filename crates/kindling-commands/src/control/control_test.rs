@@ -182,48 +182,29 @@ async fn socket_serves_commands() {
     client_delete_instance(&sock, "prof-model").await.unwrap();
 
     // Add two instances and test POST /stop-all.
-    client_add_instance(
-        &sock,
-        &AddInstanceRequest {
-            id: Some("bbbb1111cccc".to_string()),
-            model_name: "model-a".to_string(),
-            recipe_source: None,
-            recipe_toml: sample_recipe("model-a"),
-            workload: None,
-            profile: None,
-            budget_bytes: None,
-            disk_bytes: None,
-            gated: false,
-            knobs: InstanceKnobs::default(),
-            bind: None,
-            port: None,
-            p2p: None,
-            p2p_seed: None,
-        },
-    )
-    .await
-    .unwrap();
-    client_add_instance(
-        &sock,
-        &AddInstanceRequest {
-            id: Some("cccc1111dddd".to_string()),
-            model_name: "model-b".to_string(),
-            recipe_source: None,
-            recipe_toml: sample_recipe("model-b"),
-            workload: None,
-            profile: None,
-            budget_bytes: None,
-            disk_bytes: None,
-            gated: false,
-            knobs: InstanceKnobs::default(),
-            bind: None,
-            port: None,
-            p2p: None,
-            p2p_seed: None,
-        },
-    )
-    .await
-    .unwrap();
+    for (id, model) in [("bbbb1111cccc", "model-a"), ("cccc1111dddd", "model-b")] {
+        client_add_instance(
+            &sock,
+            &AddInstanceRequest {
+                id: Some(id.into()),
+                model_name: model.into(),
+                recipe_source: None,
+                recipe_toml: sample_recipe(model),
+                workload: None,
+                profile: None,
+                budget_bytes: None,
+                disk_bytes: None,
+                gated: false,
+                knobs: InstanceKnobs::default(),
+                bind: None,
+                port: None,
+                p2p: None,
+                p2p_seed: None,
+            },
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{model}: {err}"));
+    }
     let stopped = client_stop_all(&sock).await.unwrap();
     assert_eq!(stopped, 2);
     assert!(client_get_instances(&sock).await.unwrap().is_empty());
@@ -342,63 +323,23 @@ fn system_authorization_rules() {
     let allowed_gids = [350, 80]; // e.g., _kindling and admin
     let allowed_members = vec!["alice".to_string()];
 
-    // Root and daemon user are always authorized.
-    assert!(is_peer_authorized_system(
-        0,
-        0,
-        350,
-        Some("root"),
-        &[0],
-        &allowed_gids,
-        &allowed_members
-    ));
-    assert!(is_peer_authorized_system(
-        350,
-        350,
-        350,
-        Some("_kindling"),
-        &[350],
-        &allowed_gids,
-        &allowed_members
-    ));
-    // Primary GID match.
-    assert!(is_peer_authorized_system(
-        501,
-        350,
-        350,
-        Some("bob"),
-        &[350],
-        &allowed_gids,
-        &allowed_members
-    ));
-    // Supplementary GID match (e.g. admin / sudo / wheel / kindling).
-    assert!(is_peer_authorized_system(
-        501,
-        20,
-        350,
-        Some("bob"),
-        &[20, 80],
-        &allowed_gids,
-        &allowed_members
-    ));
-    // Group member name match.
-    assert!(is_peer_authorized_system(
-        502,
-        20,
-        350,
-        Some("alice"),
-        &[20],
-        &allowed_gids,
-        &allowed_members
-    ));
-    // Unprivileged user not in any allowed group is rejected.
-    assert!(!is_peer_authorized_system(
-        503,
-        20,
-        350,
-        Some("guest"),
-        &[20, 12],
-        &allowed_gids,
-        &allowed_members
-    ));
+    for (uid, gid, name, groups, allowed) in [
+        (0, 0, "root", &[0][..], true),
+        (350, 350, "_kindling", &[350], true),
+        (501, 350, "bob", &[350], true),
+        (501, 20, "bob", &[20, 80], true),
+        (502, 20, "alice", &[20], true),
+        (503, 20, "guest", &[20, 12], false),
+    ] {
+        let authorized = is_peer_authorized_system(
+            uid,
+            gid,
+            350,
+            Some(name),
+            groups,
+            &allowed_gids,
+            &allowed_members,
+        );
+        assert_eq!(authorized, allowed, "{name} gid={gid} groups={groups:?}");
+    }
 }

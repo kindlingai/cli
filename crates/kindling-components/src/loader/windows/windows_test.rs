@@ -1,6 +1,23 @@
 use super::*;
 use crate::paths::InstallMode;
 
+fn temp_paths() -> Paths {
+    let root = std::env::temp_dir().join(format!("kindling-loader-{}", rand::random::<u64>()));
+    Paths::with_root(root, InstallMode::User)
+}
+
+fn write_session(paths: &Paths, pid: u32) -> (OwnedHandle, Session, Vec<u8>) {
+    let (handle, created) = process(pid, 0).unwrap().unwrap();
+    let session = Session {
+        pid,
+        created,
+        token: "active".into(),
+    };
+    let bytes = serde_json::to_vec(&session).unwrap();
+    write_atomic(&paths.loader_local_token_file(), &bytes, true).unwrap();
+    (handle, session, bytes)
+}
+
 #[tokio::test]
 async fn stop_waits_validated() {
     use std::process::{Command, Stdio};
@@ -10,17 +27,9 @@ async fn stop_waits_validated() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let root = std::env::temp_dir().join(format!("kindling-loader-{}", rand::random::<u64>()));
-    let paths = Paths::with_root(root.clone(), InstallMode::User);
+    let paths = temp_paths();
     let pid = child.id();
-    let (query_only, created) = process(pid, 0).unwrap().unwrap();
-    let session = Session {
-        pid,
-        created,
-        token: "active".into(),
-    };
-    let bytes = serde_json::to_vec(&session).unwrap();
-    write_atomic(&paths.loader_local_token_file(), &bytes, true).unwrap();
+    let (query_only, _, bytes) = write_session(&paths, pid);
     fs::write(paths.loader_pid_file(), "0").unwrap();
     assert!(terminate(query_only).await.is_err());
     assert!(stop(&paths).await.is_err());
@@ -33,7 +42,7 @@ async fn stop_waits_validated() {
     assert!(child.try_wait().unwrap().is_some());
     assert!(!paths.loader_local_token_file().exists());
     assert!(!paths.loader_pid_file().exists());
-    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(paths.root()).unwrap();
 }
 
 #[test]
@@ -51,8 +60,7 @@ fn checks_loopback_owner() {
 #[tokio::test]
 async fn readiness_requires_auth() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let root = std::env::temp_dir().join(format!("kindling-loader-{}", rand::random::<u64>()));
-    let paths = Paths::with_root(root.clone(), InstallMode::User);
+    let paths = temp_paths();
     fs::create_dir_all(paths.loader_dir()).unwrap();
     let launch = Launch {
         _lock: lock(&paths).unwrap(),
@@ -89,22 +97,13 @@ async fn readiness_requires_auth() {
     }
     drop(launch);
     assert!(!paths.loader_local_token_file().exists());
-    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(paths.root()).unwrap();
 }
 
 #[test]
 fn rejects_reused_pid() {
-    let root = std::env::temp_dir().join(format!("kindling-loader-{}", rand::random::<u64>()));
-    let paths = Paths::with_root(root.clone(), InstallMode::User);
-    let pid = std::process::id();
-    let (_, created) = process(pid, 0).unwrap().unwrap();
-    let mut session = Session {
-        pid,
-        created,
-        token: "active".into(),
-    };
-    let bytes = serde_json::to_vec(&session).unwrap();
-    write_atomic(&paths.loader_local_token_file(), &bytes, true).unwrap();
+    let paths = temp_paths();
+    let (_, mut session, bytes) = write_session(&paths, std::process::id());
     let guard = lock(&paths).unwrap();
     assert!(Launch::begin(&paths).is_err());
     drop(guard);
@@ -112,5 +111,5 @@ fn rejects_reused_pid() {
     assert_eq!(fs::read(paths.loader_local_token_file()).unwrap(), bytes);
     session.created -= 1;
     assert!(session.owner(0).unwrap().is_none());
-    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(paths.root()).unwrap();
 }
