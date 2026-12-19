@@ -589,6 +589,8 @@ pub async fn resolve_v2(
     }
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
+    // A client that cannot write the daemon's recipe cache resolves into its own.
+    cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
     let output = cmd
         .output()
         .await

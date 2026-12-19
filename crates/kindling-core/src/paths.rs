@@ -153,6 +153,15 @@ impl Paths {
             .unwrap_or_else(|| self.root.join("recipes"))
     }
 
+    /// The recipe cache this user can write: the state dir's, else their own.
+    pub fn client_recipes_dir(&self) -> PathBuf {
+        let dir = self.recipes_dir();
+        if dir_writable(&dir) {
+            return dir;
+        }
+        default_state_dir(InstallMode::User).map_or(dir, |user| user.join("recipes"))
+    }
+
     pub fn recipes_hf_dir(&self) -> PathBuf {
         self.recipes_dir().join("hf")
     }
