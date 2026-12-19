@@ -232,7 +232,7 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
 }
 
 #[cfg(unix)]
-fn allowed_system_group_names() -> Vec<&'static str> {
+fn allowed_group_names() -> Vec<&'static str> {
     let svc = crate::paths::system_user_name();
     #[cfg(target_os = "macos")]
     {
@@ -346,7 +346,7 @@ fn is_stream_peer_authorized(stream: &ipc::ServerStream, mode: InstallMode) -> b
 
     let mut allowed_gids = Vec::new();
     let mut allowed_members = Vec::new();
-    for group_name in allowed_system_group_names() {
+    for group_name in allowed_group_names() {
         if let Ok(Some(group)) = Group::from_name(group_name) {
             allowed_gids.push(group.gid.as_raw());
             allowed_members.extend(group.mem);

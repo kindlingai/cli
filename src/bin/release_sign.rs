@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use kindling::update::{
-    ML_DSA_87_PUBKEY_LEN, ReleaseKeyring, decode_hex_32, derive_mldsa87_pubkey,
-    sign_manifest_mldsa87, verify_manifest_signature,
+    ML_DSA_87_PUBKEY_LEN, ReleaseKeyring, derive_mldsa87_pubkey, sign_manifest_mldsa87,
+    verify_manifest_signature,
 };
+use kindling_components::update::decode_hex_32;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;

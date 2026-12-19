@@ -42,7 +42,41 @@ pub fn resolve_installed_tesserax_version(
         .unwrap_or_else(|| tesserax_version().to_string())
 }
 
-pub fn resolve_tesserax_bin_from(
+const TESSERAX_BIN_ENV: &str = "KINDLING_TESSERAX_BIN";
+
+/// Finds `tesserax`: explicit/env, components, legacy sibling, then `PATH`.
+pub fn resolve_tesserax_bin(paths: &paths::Paths) -> Option<PathBuf> {
+    resolve_bin_with(paths, None)
+}
+
+pub fn resolve_bin_with(paths: &paths::Paths, explicit: Option<&Path>) -> Option<PathBuf> {
+    let env_override = std::env::var(TESSERAX_BIN_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            #[cfg(debug_assertions)]
+            {
+                std::env::var("KINDLING_TESSERAX")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                None
+            }
+        });
+    let exe = std::env::current_exe().ok();
+    let path_env = std::env::var_os("PATH");
+    resolve_tesserax_bin_from(
+        paths,
+        explicit,
+        env_override.as_deref(),
+        exe.as_deref(),
+        path_env.as_deref(),
+    )
+}
+
+pub(crate) fn resolve_tesserax_bin_from(
     paths: &paths::Paths,
     explicit: Option<&Path>,
     env_override: Option<&str>,

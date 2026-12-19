@@ -1,7 +1,7 @@
 use super::*;
 use crate::local_state::load_local_config;
-use crate::metrics::MetricsStore;
 use crate::proto::{GIB, MachineInventory};
+use kindling_core::metrics::MetricsStore;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

@@ -12,10 +12,10 @@ use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 pub use kindling_components::update::{
     LEGACY_ED25519_PUBKEY, ML_DSA_87_PUBKEY_LEN, RELEASE_MLDSA87_PUBKEYS_RAW, ReleaseKeyring,
-    SignatureAlgorithm, current_platform, decode_hex_32, derive_mldsa87_pubkey, release_keyring,
-    sign_manifest_mldsa87, verify_manifest_signature,
+    SignatureAlgorithm, derive_mldsa87_pubkey, release_keyring, sign_manifest_mldsa87,
+    verify_manifest_signature,
 };
-use kindling_components::update::{validate_asset_url, verify_sha256_hex};
+use kindling_components::update::{current_platform, validate_asset_url, verify_sha256_hex};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

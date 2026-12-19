@@ -10,24 +10,24 @@ use hyper::body::Bytes;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use kindling::components::{
-    COMPONENT_TESSERAX, ComponentAsset, ComponentChannelPointer, ComponentManifest,
-    component_channel_fallback, read_component_current_version,
-};
-use kindling::install_origin::{HOMEBREW_UPGRADE_CMD, InstallOrigin, NPM_UPGRADE_CMD};
-use kindling::metrics::MetricsStore;
-use kindling::paths::{InstallMode, Paths};
-use kindling::proto::UpdateSpec;
-use kindling::proxy::IdleTracker;
-use kindling::supervisor::Supervisor;
-use kindling::update::{
+use kindling_commands::update::{
     CliUpdateOutcome, LEGACY_ED25519_PUBKEY, ML_DSA_87_PUBKEY_LEN, RELEASE_MLDSA87_PUBKEYS_RAW,
     ReleaseAsset, ReleaseKeyring, ReleaseManifest, SignatureAlgorithm, apply_verified_update,
     derive_mldsa87_pubkey, release_keyring, resolve_channel, run_cli_update,
     run_update_watcher_full, semver_gt, sign_manifest_mldsa87, verify_manifest_signature,
     wait_until_idle, watch_with_origin,
 };
-use kindling::{resolve_installed_tesserax_version, tesserax_version};
+use kindling_components::components::{
+    COMPONENT_TESSERAX, ComponentAsset, ComponentChannelPointer, ComponentManifest,
+    component_channel_fallback, read_component_current_version,
+};
+use kindling_components::{resolve_installed_tesserax_version, tesserax_version};
+use kindling_core::install_origin::{HOMEBREW_UPGRADE_CMD, InstallOrigin, NPM_UPGRADE_CMD};
+use kindling_core::metrics::MetricsStore;
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_core::proto::UpdateSpec;
+use kindling_daemon::proxy::IdleTracker;
+use kindling_runtime::supervisor::Supervisor;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;

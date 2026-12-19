@@ -87,13 +87,14 @@ use kindling::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use kindling::sync::run_control_with;
 use kindling::uninstall::{self, HostEnv, OsCommandRunner};
 use kindling::update::{
-    CliUpdateOutcome, current_platform, release_keyring, resolve_channel, run_cli_update,
-    run_update_watcher, semver_gt,
+    CliUpdateOutcome, release_keyring, resolve_channel, run_cli_update, run_update_watcher,
+    semver_gt,
 };
 use kindling::{
     DAEMON_VERSION, portal_url, resolve_bin_with, resolve_installed_tesserax_version,
     tesserax_version,
 };
+use kindling_components::update::current_platform;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::fs;

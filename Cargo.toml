@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon"]
+members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands"]
 
 [package]
 name = "kindling"
@@ -20,6 +20,7 @@ name = "release-sign"
 path = "src/bin/release_sign.rs"
 
 [dependencies]
+kindling-commands = { path = "crates/kindling-commands" }
 kindling-components = { path = "crates/kindling-components" }
 kindling-core = { path = "crates/kindling-core" }
 kindling-daemon = { path = "crates/kindling-daemon" }
@@ -27,7 +28,6 @@ kindling-runtime = { path = "crates/kindling-runtime" }
 anyhow = "1"
 base64 = "0.22"
 bytes = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 ed25519-dalek = "2"
 flate2 = "1"
@@ -43,15 +43,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 subtle = "2"
-sysinfo = "0.38"
 tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
 nix = { version = "0.29", features = ["signal", "user", "fs", "hostname", "net", "term"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading"] }
