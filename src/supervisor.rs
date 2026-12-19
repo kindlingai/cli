@@ -36,8 +36,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
@@ -223,6 +223,7 @@ pub struct Supervisor {
     server_offset_ms: AtomicI64,
     net_probe: Mutex<LinkProbeManager>,
     router: RwLock<Option<RouterSpec>>,
+    lend: OnceLock<crate::lend::LendManager>,
     donate: RwLock<Option<Arc<DonateManager>>>,
     loader: RwLock<Option<Arc<LoaderManager>>>,
     mentat: RwLock<Option<Arc<MentatManager>>>,
@@ -367,6 +368,7 @@ impl Supervisor {
             server_offset_ms: AtomicI64::new(0),
             net_probe: Mutex::new(LinkProbeManager::default()),
             router: RwLock::new(None),
+            lend: OnceLock::new(),
             donate: RwLock::new(None),
             loader: RwLock::new(None),
             mentat: RwLock::new(None),
@@ -375,6 +377,37 @@ impl Supervisor {
             tune_quiesce_lock: Arc::new(Mutex::new(())),
             last_desired: RwLock::new(None),
         })
+    }
+
+    pub(crate) fn attach_lend(&self, backend: String) {
+        self.lend.get_or_init(|| {
+            crate::lend::LendManager::new(self.paths.clone(), backend, crate::lend::Docker)
+        });
+    }
+
+    pub(crate) fn lend_status(&self) -> Option<crate::proto::LendStatus> {
+        self.lend.get().map(|manager| crate::proto::LendStatus {
+            enabled: crate::lend::lend_enabled(&self.paths),
+            sessions: manager.status(),
+        })
+    }
+
+    pub(crate) async fn run_lend(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        let Some(manager) = self.lend.get() else {
+            return;
+        };
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while !*shutdown.borrow() {
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = interval.tick() => {
+                    if let Err(err) = manager.tick(self.server_now_ms() / 1000).await {
+                        eprintln!("kindling: lending: {err}");
+                    }
+                }
+            }
+        }
     }
 
     pub async fn attach_donate(&self, donate: Arc<DonateManager>) {
@@ -754,6 +787,10 @@ impl Supervisor {
                     spec
                 });
                 loader.apply_desired(loader_spec, &desired.instances).await;
+            }
+
+            if let Some(lend) = self.lend.get() {
+                lend.set_desired(desired.lend.clone());
             }
 
             // Update optional idle-time donation (Phase 8.4).
@@ -1369,6 +1406,9 @@ impl Supervisor {
     }
 
     pub async fn handle_machine_revoked(&self) {
+        if let Some(lend) = self.lend.get() {
+            lend.set_desired(None);
+        }
         self.stop_all().await;
         // Stop pinned downloads. Cached files stay on disk.
         self.downloads.apply(Some(&[]), BTreeSet::new());
