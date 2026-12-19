@@ -118,7 +118,7 @@ filter = {{ backend = "cuda", arch = "sm_121*", gpus = {nodes} }}
     )
 }
 
-pub fn qwen_5090(small_default: bool) -> String {
+fn qwen_5090(small_default: bool) -> String {
     let default = if small_default { "small" } else { "full" };
     format!(
         r#"name = "qwen4-35b-a3b-exlr8-rtx5090"
@@ -168,7 +168,7 @@ kv_cache_tokens = 262144
     )
 }
 
-pub fn fixture() -> (PathBuf, Paths) {
+fn fixture() -> (PathBuf, Paths) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "kindling-public-recipes-{}-{}",
@@ -204,11 +204,11 @@ pub fn fixture() -> (PathBuf, Paths) {
     (dir, paths)
 }
 
-pub fn repo_arg(dir: &Path) -> String {
+fn repo_arg(dir: &Path) -> String {
     format!("file://{}", dir.display())
 }
 
-pub fn ids(index: &RecipeIndex, filters: &ListFilters) -> Vec<String> {
+fn ids(index: &RecipeIndex, filters: &ListFilters) -> Vec<String> {
     filter_recipes(index, filters)
         .into_iter()
         .map(|r| r.id.clone())
@@ -289,4 +289,164 @@ pub fn assert_index_consistent(root: &Path, index: &RecipeIndex) {
         failures.len(),
         failures.join("\n")
     );
+}
+
+pub async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
+    kindling_testkit::serve_recipes(mock_index(), None, MOCK_RECIPE_TOML, "PORT=8080\n").await
+}
+
+fn mock_index() -> String {
+    kindling_testkit::recipe_index(
+        Some("sm_120"),
+        &[
+            r#"{
+      "id": "demo-rtx-5090-lowram",
+      "path": "demo/rtx-5090/1x/lowram",
+      "model": "demo",
+      "hardware": "rtx-5090",
+      "hardware_name": "RTX 5090",
+      "count": 1,
+      "status": "stable",
+      "kindling": {
+        "title": "Demo Model (low RAM)",
+        "tessera": { "backend": "cuda", "arch": "sm_120", "auto_select": false }
+      }
+    }"#,
+            r#"{
+      "id": "old-retired-recipe",
+      "path": "old/mac-mini-m4/1x/base",
+      "model": "old",
+      "hardware": "mac-mini-m4",
+      "hardware_name": "Mac mini (M4)",
+      "count": 1,
+      "status": "retired",
+      "kindling": {
+        "title": "Old Model",
+        "tessera": { "backend": "metal" }
+      }
+    }"#,
+        ],
+    )
+}
+
+const MOCK_RECIPE_TOML: &str = r#"name = "demo-rtx-5090"
+about = "Demo recipe"
+
+[weights]
+hf = "kindlingai/demo@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+task = "generate"
+served_model_name = "demo"
+max_model_len = 8192
+slots = 2
+"#;
+pub const QWEN: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx5090";
+pub const MANUAL: &str = "qwen4-35b-a3b-exlr8-small-tessera-1x-rtx5090";
+pub const AMPERE: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx3090";
+pub const TIERS: [(&str, &str, u32, u32); 2] = [
+    (
+        "kimi-k3.1-pro-exlr8-tessera-3x-spark",
+        "kimi-k3.1-pro/dgx-spark/3x/exlr8-tessera",
+        32768,
+        3,
+    ),
+    (
+        "kimi-k3.1-pro-exlr8-tessera-6x-spark",
+        "kimi-k3.1-pro/dgx-spark/6x/exlr8-tessera",
+        114688,
+        6,
+    ),
+];
+pub struct Tree {
+    pub dir: PathBuf,
+    pub index: RecipeIndex,
+    paths: Paths,
+    repo: String,
+}
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+impl Tree {
+    pub async fn load() -> Self {
+        let (dir, paths) = fixture();
+        let repo = repo_arg(&dir);
+        let index = kindling_commands::recipes_cli::fetch_index(&paths, Some(&repo), None)
+            .await
+            .unwrap();
+        Self {
+            dir,
+            index,
+            paths,
+            repo,
+        }
+    }
+    pub fn ids(&self, model: &str, arch: Option<&str>) -> Vec<String> {
+        ids(
+            &self.index,
+            &ListFilters {
+                model: Some(model.into()),
+                arch: arch.map(str::to_string),
+                ..Default::default()
+            },
+        )
+    }
+    pub async fn resolve(&self, id: &str) -> kindling_commands::recipes_cli::ResolvedRecipe {
+        kindling_commands::recipes_cli::resolve_recipe_target(
+            &self.paths,
+            id,
+            None,
+            Some(&self.repo),
+            None,
+        )
+        .await
+        .unwrap()
+    }
+    pub fn statuses(&self, include_retired: bool) -> BTreeSet<String> {
+        filter_recipes(
+            &self.index,
+            &ListFilters {
+                include_retired,
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .map(|r| r.status.clone())
+        .collect()
+    }
+    pub fn written(&self) -> RecipeIndex {
+        let dir = &self.dir;
+        let index = &self.index;
+        let mut trimmed = index.clone();
+        trimmed
+            .recipes
+            .retain(|e| dir.join(&e.path).join("recipe.toml").is_file() || e.status == "retired");
+        trimmed
+    }
+    pub fn duplicate(&self, trimmed: &RecipeIndex) -> RecipeIndex {
+        let dir = &self.dir;
+        let mut dup = trimmed.clone();
+        let mut twin = dup
+            .recipes
+            .iter()
+            .find(|e| e.id.ends_with("-1x-rtx5090"))
+            .unwrap()
+            .clone();
+        twin.id.push_str("-twin");
+        twin.path.push_str("-twin");
+        fs::create_dir_all(dir.join(&twin.path)).unwrap();
+        fs::write(dir.join(&twin.path).join("recipe.toml"), qwen_5090(true)).unwrap();
+        dup.recipes.push(twin);
+        dup
+    }
+}
+pub fn invalid_filters(raw: &str) -> (String, String) {
+    let tied = raw.replace(
+        "filter = { min_host_gib = 56.0, arch = \"sm_120*\" }",
+        "filter = { min_host_gib = 88.0 }",
+    );
+    let stringly = raw.replace("min_host_gib = 56.0,", "min_host_gib = \"56\",");
+    (tied, stringly)
 }

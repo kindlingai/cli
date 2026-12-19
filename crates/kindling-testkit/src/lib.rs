@@ -38,14 +38,11 @@ pub mod keys_lan;
 #[cfg(unix)]
 pub mod mentat;
 pub mod portal;
-pub mod recipes;
 #[cfg(unix)]
 pub mod standalone;
 pub mod tune;
 #[cfg(unix)]
 pub mod uninstall;
-#[cfg(unix)]
-pub mod update;
 pub mod validation;
 pub mod windows;
 pub mod workloads;

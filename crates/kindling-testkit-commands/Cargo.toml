@@ -1,0 +1,27 @@
+[package]
+name = "kindling-testkit-commands"
+version = "0.7.8"
+edition = "2024"
+description = "Control, recipe and update fixtures for Kindling commands"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+kindling-testkit = { path = "../kindling-testkit" }
+kindling-commands = { path = "../kindling-commands" }
+kindling-components = { path = "../kindling-components" }
+kindling-core = { path = "../kindling-core" }
+kindling-daemon = { path = "../kindling-daemon" }
+kindling-runtime = { path = "../kindling-runtime" }
+anyhow = "1"
+base64 = "0.22"
+ed25519-dalek = "2"
+flate2 = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "client", "client-legacy", "http1"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }

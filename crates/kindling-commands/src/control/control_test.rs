@@ -1,124 +1,47 @@
 use super::*;
 use crate::local_state::load_local_config;
-use crate::proto::{GIB, MachineInventory};
-use kindling_core::metrics::MetricsStore;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-use tokio::sync::RwLock;
+use crate::proto::GIB;
+use kindling_testkit_commands::{sample_recipe, start_control, temp_paths};
 
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn temp_paths(label: &str, mode: InstallMode) -> (PathBuf, Paths) {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    // Keep path short for macOS/Linux sun_path 104-byte limit.
-    let dir = std::env::temp_dir().join(format!("kd-ctl-{label}-{}-{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    let paths = Paths::with_root(dir.clone(), mode);
-    paths.ensure_layout().unwrap();
-    (dir, paths)
-}
-
-fn dummy_probe() -> MachineProbe {
-    MachineProbe {
-        inventory: MachineInventory {
-            hostname: "test-host".to_string(),
-            os: "linux".to_string(),
-            arch: "x86_64".to_string(),
-            device: "Test GPU".to_string(),
-            backend: "cuda".to_string(),
-            device_arch: "sm_90".to_string(),
-            driver: "580.0".to_string(),
-            shares_host_memory: false,
-            device_memory_bytes: 32 * GIB,
-            host_memory_bytes: 64 * GIB,
-        },
-        device_free_bytes: Some(30 * GIB),
-        host_available_bytes: 60 * GIB,
-        class: String::new(),
-        ram_step: 0,
-        supported: false, // keep supervisor from trying to execute nonexistent tesserax binary
+fn add(id: Option<&str>, name: &str) -> AddInstanceRequest {
+    AddInstanceRequest {
+        id: id.map(str::to_owned),
+        model_name: name.into(),
+        recipe_source: None,
+        recipe_toml: sample_recipe(name),
+        workload: None,
+        profile: None,
+        budget_bytes: None,
+        disk_bytes: None,
+        gated: false,
+        knobs: InstanceKnobs::default(),
+        bind: None,
+        port: None,
+        p2p: None,
+        p2p_seed: None,
     }
 }
-
-fn sample_recipe(name: &str) -> String {
-    format!(
-        "name = \"{name}\"\n\n[weights]\nhf = \"kindlingai/{name}@0123456789abcdef0123456789abcdef01234567\"\n\n[serve]\ntask = \"generate\"\nserved_model_name = \"{name}\"\n"
-    )
-}
-
-async fn start_control(
-    dir: &Path,
-    paths: &Paths,
-) -> (PathBuf, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
-    let probe = dummy_probe();
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        dir.join("nonexistent-tesserax"),
-        "0.6.11".to_string(),
-        false,
-        probe.inventory.device_memory_bytes,
-        probe.inventory.shares_host_memory,
-        MetricsStore::new(),
-    );
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let ctx = ControlContext::new(
-        paths.clone(),
-        probe,
-        "0.6.11".to_string(),
-        supervisor,
-        Arc::new(RwLock::new(None)),
-        Arc::new(Notify::new()),
-        shutdown_tx.clone(),
-    );
-    let server = tokio::spawn(run_control_server(ctx, shutdown_rx));
-    let sock = paths.control_sock_file();
-    for _ in 0..50 {
-        if is_socket_reachable(&sock).await {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    (sock, shutdown_tx, server)
-}
-
 #[tokio::test]
 async fn socket_serves_commands() {
-    let (dir, paths) = temp_paths("crud", InstallMode::User);
+    let (dir, paths) = temp_paths("crud");
     let (sock, shutdown_tx, server) = start_control(&dir, &paths).await;
     assert!(is_socket_reachable(&sock).await);
-
-    // User mode socket must be 0600.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
-
-    // GET /status
     let status = client_get_status(&sock).await.unwrap();
     assert_eq!(status.mode, "standalone");
     assert!(!status.linked);
     assert!(status.instances.is_empty());
-
-    // POST /instances
-    let mut request = AddInstanceRequest {
-        id: Some("aaaa1111bbbb".to_string()),
-        model_name: "demo-llm".to_string(),
-        recipe_source: Some("demo-recipe".to_string()),
-        recipe_toml: sample_recipe("demo-llm"),
-        workload: Some("llm".to_string()),
-        profile: None,
-        budget_bytes: None,
-        disk_bytes: None,
-        gated: false,
-        knobs: InstanceKnobs::default(),
-        bind: Some("0.0.0.0".to_string()),
-        port: Some(8091),
-        p2p: None,
-        p2p_seed: None,
-    };
+    let config = || load_local_config(&paths).unwrap().unwrap();
+    let mut request = add(Some("aaaa1111bbbb"), "demo-llm");
+    request.recipe_source = Some("demo-recipe".into());
+    request.workload = Some("llm".into());
+    request.bind = Some("0.0.0.0".into());
+    request.port = Some(8091);
     let err = client_add_instance(&sock, &request).await.unwrap_err();
     assert!(err.to_string().contains("--host 127.0.0.1"));
     assert!(load_local_config(&paths).unwrap().is_none());
@@ -127,50 +50,24 @@ async fn socket_serves_commands() {
     let added = client_add_instance(&sock, &request).await.unwrap();
     assert_eq!(added.id, "aaaa1111bbbb");
     assert_eq!(added.model_name, "demo-llm");
-
-    // local.toml must persist the new instance and port setting.
-    let cfg = load_local_config(&paths).unwrap().unwrap();
+    let cfg = config();
     assert_eq!(cfg.settings.port, 8091);
     assert_eq!(cfg.instances.len(), 1);
-
-    // GET /instances shows it.
     let instances = client_get_instances(&sock).await.unwrap();
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].instance_id, "aaaa1111bbbb");
     assert_eq!(instances[0].model_name, "demo-llm");
-
-    // DELETE /instances/:id.
     let removed = client_delete_instance(&sock, "demo-llm").await.unwrap();
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].id, "aaaa1111bbbb");
-    assert!(
-        load_local_config(&paths)
-            .unwrap()
-            .unwrap()
-            .instances
-            .is_empty()
-    );
-
-    // Profile is persisted, validated, and sets the workload.
-    let profiled_recipe = format!(
-        "{}\n[profile.fast.serve]\ntask = \"embed\"\n",
-        sample_recipe("prof-model")
-    );
-    let profiled = |profile: &str| AddInstanceRequest {
-        id: Some("dddd1111eeee".to_string()),
-        model_name: "prof-model".to_string(),
-        recipe_source: None,
-        recipe_toml: profiled_recipe.clone(),
-        workload: None,
-        profile: Some(profile.to_string()),
-        budget_bytes: Some(4 * GIB),
-        disk_bytes: None,
-        gated: false,
-        knobs: InstanceKnobs::default(),
-        bind: None,
-        port: None,
-        p2p: None,
-        p2p_seed: None,
+    assert!(config().instances.is_empty());
+    let profiled = |profile: &str| {
+        let mut req = add(Some("dddd1111eeee"), "prof-model");
+        req.recipe_toml
+            .push_str("\n[profile.fast.serve]\ntask = \"embed\"\n");
+        req.profile = Some(profile.into());
+        req.budget_bytes = Some(4 * GIB);
+        req
     };
     let err = client_add_instance(&sock, &profiled("missing"))
         .await
@@ -178,69 +75,24 @@ async fn socket_serves_commands() {
     assert!(err.to_string().contains("no profile `missing`"), "{err}");
     assert!(client_get_instances(&sock).await.unwrap().is_empty());
     client_add_instance(&sock, &profiled("fast")).await.unwrap();
-    let cfg = load_local_config(&paths).unwrap().unwrap();
+    let cfg = config();
     assert_eq!(cfg.instances[0].profile.as_deref(), Some("fast"));
     assert_eq!(cfg.instances[0].workload, "embed");
     assert_eq!(cfg.instances[0].budget_bytes, 4 * GIB);
     client_delete_instance(&sock, "prof-model").await.unwrap();
-
-    // Add two instances and test POST /stop-all.
     for (id, model) in [("bbbb1111cccc", "model-a"), ("cccc1111dddd", "model-b")] {
-        client_add_instance(
-            &sock,
-            &AddInstanceRequest {
-                id: Some(id.into()),
-                model_name: model.into(),
-                recipe_source: None,
-                recipe_toml: sample_recipe(model),
-                workload: None,
-                profile: None,
-                budget_bytes: None,
-                disk_bytes: None,
-                gated: false,
-                knobs: InstanceKnobs::default(),
-                bind: None,
-                port: None,
-                p2p: None,
-                p2p_seed: None,
-            },
-        )
-        .await
-        .unwrap_or_else(|err| panic!("{model}: {err}"));
+        client_add_instance(&sock, &add(Some(id), model))
+            .await
+            .unwrap();
     }
     let stopped = client_stop_all(&sock).await.unwrap();
     assert_eq!(stopped, 2);
     assert!(client_get_instances(&sock).await.unwrap().is_empty());
-
-    // Linked mode: POST /instances fails with portal_managed.
     fs::write(paths.token_file(), "kdm_linked_token\n").unwrap();
-    let err = client_add_instance(
-        &sock,
-        &AddInstanceRequest {
-            id: None,
-            model_name: "blocked".to_string(),
-            recipe_source: None,
-            recipe_toml: sample_recipe("blocked"),
-            workload: None,
-            profile: None,
-            budget_bytes: None,
-            disk_bytes: None,
-            gated: false,
-            knobs: InstanceKnobs::default(),
-            bind: None,
-            port: None,
-            p2p: None,
-            p2p_seed: None,
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        err.to_string().contains("Portal"),
-        "expected Portal error, got: {err}"
-    );
-
-    // GET/PUT/DELETE /hf-token round-trip through the daemon (works even when linked).
+    let err = client_add_instance(&sock, &add(None, "blocked"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Portal"));
     let hf0 = get_token_status(&sock).await.unwrap();
     assert!(!hf0.configured);
     let hf_set = client_set_hf_token(&sock, "hf_control_secret_9876543210")
@@ -275,7 +127,9 @@ async fn socket_serves_commands() {
 #[cfg(unix)]
 #[tokio::test]
 async fn system_socket_auth() {
-    let (dir, paths) = temp_paths("sysperm", InstallMode::System);
+    let dir = kindling_testkit::temp_state_dir("sysperm");
+    let paths = Paths::with_root(dir.clone(), InstallMode::System);
+    paths.ensure_layout().unwrap();
     let (sock, shutdown_tx, server) = start_control(&dir, &paths).await;
     #[cfg(unix)]
     {
@@ -283,8 +137,6 @@ async fn system_socket_auth() {
         let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o666);
     }
-
-    // Current process matches daemon UID, so peer-cred authorization allows requests.
     let hf = get_token_status(&sock).await.unwrap();
     assert!(!hf.configured);
 

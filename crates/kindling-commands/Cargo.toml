@@ -31,6 +31,7 @@ tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }
 
 [dev-dependencies]
+kindling-testkit-commands = { path = "../kindling-testkit-commands" }
 kindling-testkit = { path = "../kindling-testkit" }
 base64 = "0.22"
 ed25519-dalek = "2"
