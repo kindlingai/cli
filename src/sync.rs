@@ -88,12 +88,20 @@ pub async fn run_control_with(
 ) {
     let mut applied_generation: u64 = 0;
 
+    if cfg!(target_os = "linux") {
+        supervisor.attach_lend(probe.inventory.backend.clone());
+    }
+
     // Linked: apply desired.json before first sync (offline resilience).
     if read_trimmed_secret(&paths.token_file()).is_some()
         && let Some(persisted) = load_persisted_desired(&paths)
     {
         applied_generation = persisted.generation;
         supervisor.apply_desired(persisted.desired).await;
+    }
+
+    if cfg!(target_os = "linux") {
+        tokio::spawn(Arc::clone(&supervisor).run_lend(shutdown.clone()));
     }
 
     // Attach after replay: stale tunes must await Portal confirmation.
@@ -228,10 +236,7 @@ pub async fn run_control_with(
                 net: Some(to_net_inventory()),
                 links: supervisor.link_reports().await,
                 donate: supervisor.donate_status().await,
-                lend: cfg!(target_os = "linux").then(|| crate::proto::LendStatus {
-                    enabled: crate::lend::lend_enabled(&paths),
-                    sessions: vec![],
-                }),
+                lend: supervisor.lend_status(),
                 loader: supervisor.loader_status().await,
                 mentat: supervisor.mentat_status().await,
                 download_inventory: Some(supervisor.download_inventory().await),
