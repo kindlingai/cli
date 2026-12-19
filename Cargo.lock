@@ -1164,7 +1164,6 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-tungstenite",
- "toml",
 ]
 
 [[package]]
