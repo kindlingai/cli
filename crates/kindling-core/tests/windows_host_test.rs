@@ -1,6 +1,7 @@
 //! Host probes with Windows arms, run on every OS.
 
 use kindling_core::machine::{detect_backend_from_fs, disk_free_bytes, get_hostname};
+use kindling_testkit::windows::tempfile_dir;
 
 #[test]
 fn backend_follows_smi() {
@@ -22,13 +23,4 @@ fn backend_follows_smi() {
 fn host_facts_populated() {
     assert!(!get_hostname().trim().is_empty());
     assert!(disk_free_bytes(&std::env::temp_dir()) > 0);
-}
-
-fn tempfile_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-windows-host-{tag}-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }

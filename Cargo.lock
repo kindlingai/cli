@@ -1095,6 +1095,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "junction",
+ "kindling-testkit",
  "nix",
  "rand 0.9.5",
  "reqwest",
@@ -1157,14 +1158,31 @@ dependencies = [
 name = "kindling-testkit"
 version = "0.7.8"
 dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "ed25519-dalek",
+ "flate2",
+ "futures-util",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "kindling",
+ "kindling-commands",
+ "kindling-components",
  "kindling-core",
+ "kindling-daemon",
+ "kindling-runtime",
  "nix",
  "reqwest",
+ "serde",
  "serde_json",
+ "sha2",
+ "tar",
  "tokio",
+ "tokio-tungstenite",
+ "toml",
 ]
 
 [[package]]

@@ -19,6 +19,56 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
+#[cfg(unix)]
+pub mod auth;
+#[cfg(unix)]
+pub mod bench;
+#[cfg(unix)]
+pub mod campfire;
+pub mod cluster;
+#[cfg(unix)]
+pub mod components;
+#[cfg(unix)]
+pub mod donate;
+#[cfg(unix)]
+pub mod downloads;
+#[cfg(unix)]
+pub mod guard;
+pub mod keys_lan;
+#[cfg(unix)]
+pub mod mentat;
+pub mod portal;
+pub mod recipes;
+#[cfg(unix)]
+pub mod standalone;
+pub mod tune;
+#[cfg(unix)]
+pub mod uninstall;
+#[cfg(unix)]
+pub mod update;
+pub mod validation;
+pub mod windows;
+pub mod workloads;
+
+// Cargo sets the binary path only for integration tests.
+fn kindling_bin() -> &'static str {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        std::env::var_os("CARGO_BIN_EXE_kindling")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let test = std::env::current_exe().expect("locate test executable");
+                let profile = test
+                    .parent()
+                    .and_then(Path::parent)
+                    .expect("locate Cargo profile directory");
+                profile.join(kindling_core::paths::KINDLING_BIN)
+            })
+    })
+    .to_str()
+    .expect("UTF-8 kindling path")
+}
+
 /// Creates a fresh state directory for a test.
 pub fn temp_state_dir(prefix: &str) -> PathBuf {
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -112,7 +162,7 @@ pub struct DaemonProc {
     kill_on_stop: bool,
 }
 
-pub fn spawn_daemon(
+fn spawn_daemon(
     bin: &str,
     state_dir: &Path,
     portal_url: &str,
@@ -275,7 +325,7 @@ pub fn recipe_index(arch: Option<&str>, rows: &[&str]) -> String {
     .to_string()
 }
 
-pub fn make_recipe(repo_name: &str, model_name: &str, max_model_len: u64) -> String {
+fn make_recipe(repo_name: &str, model_name: &str, max_model_len: u64) -> String {
     format!(
         r#"name = "{model_name}"
 about = "Test recipe for {model_name}"
@@ -389,7 +439,7 @@ impl PortalSync {
     }
 }
 
-pub async fn serve_portal<S: Send + Sync + 'static, F>(
+async fn serve_portal<S: Send + Sync + 'static, F>(
     bind_error: &str,
     upgrades: bool,
     state: &Arc<S>,

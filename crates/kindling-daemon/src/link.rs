@@ -82,7 +82,7 @@ pub struct DirectMachineLinkResponse {
 }
 
 /// Files get chowned to service user. Root may leave leftovers.
-fn warn_if_root_link(paths: &Paths) {
+fn warn_root_link(paths: &Paths) {
     #[cfg(unix)]
     {
         use crate::paths::root_in_foreign_dir;
@@ -112,7 +112,7 @@ pub async fn link_with_token(
     name: Option<String>,
     adopt_local: Option<Vec<AdoptLocalInstance>>,
 ) -> Result<DirectMachineLinkResponse> {
-    warn_if_root_link(paths);
+    warn_root_link(paths);
     let url = format!("{}/api/v1/machines/link", portal_url.trim_end_matches('/'));
     let req_body = DirectMachineLinkRequest {
         name: name.and_then(|s| {
@@ -246,7 +246,7 @@ pub async fn run_device_link_flow(
     active_link: &ActiveLink,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<Option<String>> {
-    warn_if_root_link(paths);
+    warn_root_link(paths);
     let code_url = format!("{portal_url}/api/v1/device/code");
     let token_url = format!("{portal_url}/api/v1/device/token");
     let mut retry_delay = Duration::from_secs(2);

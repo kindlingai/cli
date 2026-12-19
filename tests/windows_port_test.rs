@@ -1,35 +1,10 @@
 //! Cross-platform checks for filesystem helpers Windows relies on.
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use kindling::components::{read_component_current_version, repoint_component_current};
-use kindling::paths::{InstallMode, KINDLING_BIN, Paths};
+use kindling::paths::KINDLING_BIN;
 use kindling::update::{repoint_and_prune, unpack_and_stage_version};
+use kindling_testkit::windows::{kindling_tarball, temp_paths};
 use std::fs;
-
-fn kindling_tarball() -> Vec<u8> {
-    let data = b"not a real binary";
-    let mut header = tar::Header::new_gnu();
-    header.set_size(data.len() as u64);
-    header.set_mode(0o755);
-    header.set_cksum();
-    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
-    builder
-        .append_data(&mut header, KINDLING_BIN, &data[..])
-        .unwrap();
-    builder.into_inner().unwrap().finish().unwrap()
-}
-
-fn temp_paths(label: &str) -> (std::path::PathBuf, Paths) {
-    let root = std::env::temp_dir().join(format!(
-        "kindling-windows-port-{label}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    let paths = Paths::with_root(root.clone(), InstallMode::User);
-    paths.ensure_layout().unwrap();
-    (root, paths)
-}
 
 #[cfg(windows)]
 #[test]

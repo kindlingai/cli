@@ -5,7 +5,7 @@ async fn pickup_streams_events() {
     let state_dir = temp_state_dir("pickup");
     let proxy_port = pick_free_port();
     let tune_log = state_dir.join("tune-args.log");
-    let job = sample_tune_job("tr_pickup_01", "qwen-tune", false);
+    let job: DesiredTuneJob = sample_tune_job("tr_pickup_01", "qwen-tune", false);
     let portal = tune_portal(proxy_port, job).await;
     let daemon = start_pickup(&state_dir, &portal, &tune_log);
     wait_finish(&portal, &daemon, 15).await;
@@ -27,7 +27,7 @@ async fn pause_auto_resumes() {
     let inst = sample_instance("inst00000001", "serve-model", 1);
     let env = [("FAKE_TUNE_DELAY_MS", "350")];
     let (portal, daemon) = start_serving(&state_dir, proxy_port, &inst, &env).await;
-    let job = sample_tune_job("tr_quiesce_01", "serve-model", true);
+    let job: DesiredTuneJob = sample_tune_job("tr_quiesce_01", "serve-model", true);
     dispatch_tune(&portal, proxy_port, inst, job).await;
     wait_paused(&portal, &daemon).await;
     wait_finish(&portal, &daemon, 15).await;
@@ -44,7 +44,7 @@ async fn no_pause_keeps() {
     let env = [("FAKE_TUNE_DELAY_MS", "300")];
     let (portal, daemon) = start_serving(&state_dir, proxy_port, &inst, &env).await;
     let sync_before_tune = portal.sync_payloads().await.len();
-    let job = sample_tune_job("tr_no_pause_01", "keep-alive-model", false);
+    let job: DesiredTuneJob = sample_tune_job("tr_no_pause_01", "keep-alive-model", false);
     dispatch_tune(&portal, proxy_port, inst, job).await;
     wait_finish(&portal, &daemon, 15).await;
     check_uninterrupted(&portal, sync_before_tune).await;
@@ -59,7 +59,7 @@ async fn remote_cancel_resumes() {
     let inst = sample_instance("inst00000003", "cancel-model", 1);
     let env = [("FAKE_TUNE_MODE", "slow"), ("FAKE_TUNE_DELAY_MS", "50")];
     let (portal, daemon) = start_serving(&state_dir, proxy_port, &inst, &env).await;
-    let job = sample_tune_job("tr_cancel_01", "cancel-model", true);
+    let job: DesiredTuneJob = sample_tune_job("tr_cancel_01", "cancel-model", true);
     dispatch_tune(&portal, proxy_port, inst, job).await;
     wait_trying(&portal, &daemon).await;
 
@@ -81,7 +81,7 @@ async fn remote_cancel_resumes() {
 async fn reconnects_and_retries() {
     let state_dir = temp_state_dir("rr");
     let proxy_port = pick_free_port();
-    let job = sample_tune_job("tr_retry_01", "retry-model", false);
+    let job: DesiredTuneJob = sample_tune_job("tr_retry_01", "retry-model", false);
     let portal = tune_portal(proxy_port, job).await;
     let daemon = start_retry(&state_dir, &portal).await;
     wait_finish(&portal, &daemon, 20).await;

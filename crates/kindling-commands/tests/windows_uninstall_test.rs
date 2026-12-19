@@ -1,19 +1,9 @@
 //! Windows uninstall plan. Pure `build_plan` runs everywhere.
-use kindling_commands::uninstall::{CommandSpec, HostEnv, Platform, build_plan};
-use kindling_core::paths::InstallMode;
-use std::path::PathBuf;
 
-fn windows_env() -> HostEnv {
-    HostEnv {
-        platform: Platform::Windows,
-        home: Some(PathBuf::from("home")),
-        xdg_data_home: None,
-        xdg_config_home: None,
-        uid: 1,
-        euid: 1,
-        effective_user: None,
-    }
-}
+use kindling_commands::uninstall::{CommandSpec, build_plan};
+use kindling_core::paths::InstallMode;
+use kindling_testkit::windows::windows_env;
+use std::path::PathBuf;
 
 #[test]
 fn plan_removes_task() {

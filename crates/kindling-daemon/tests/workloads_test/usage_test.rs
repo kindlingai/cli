@@ -56,7 +56,8 @@ async fn usage_before_rollover() {
     let (portal_port, received_syncs, portal_stop_tx, portal_handle) =
         serve_usage(proxy_port).await;
     let (update_tx, _update_rx) = watch::channel(None);
-    let (sup, shutdown_tx, proxy_handle, sync_handle) = start_sync(&paths, portal_port, update_tx);
+    let (sup, shutdown_tx, proxy_handle, sync_handle) =
+        start_sync(&paths, portal_port, update_tx, ActiveLink::default());
     wait_for_running_models(proxy_port, &["live-llm"]).await;
     live_request(proxy_port).await;
     wait_usage(&received_syncs).await;

@@ -4,19 +4,8 @@ use kindling_core::proto::InstanceKnobs;
 use kindling_core::recipe::{
     parse_knobs, validate_knobs, validate_profile_choice, validate_recipe,
 };
-use std::path::{Path, PathBuf};
-
-const BASE: &str = r#"name = "t"
-
-[weights]
-hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
-"#;
-
-fn check(extra: &str) -> Result<(), String> {
-    validate_recipe(&format!("{BASE}\n{extra}"))
-        .map(|_| ())
-        .map_err(|e| e.message)
-}
+use kindling_testkit::validation::{ASR, BASE, TTS, VAD, check, collect};
+use std::path::Path;
 
 #[test]
 fn accepts_draft_tables() {
@@ -210,10 +199,6 @@ fn rejects_unsafe_draft_tables() {
     );
 }
 
-const ASR: &str = "kindlingai/asr@1111111111111111111111111111111111111111";
-const TTS: &str = "kindlingai/tts@2222222222222222222222222222222222222222";
-const VAD: &str = "kindlingai/vad@3333333333333333333333333333333333333333";
-
 #[test]
 fn accepts_live_recipes() {
     let ok = [
@@ -388,19 +373,6 @@ fn speech_pins_once() {
     assert_eq!(v.pinned_repos.len(), 5);
     let revs = |repo: &str| v.pinned_repos.iter().filter(|(r, _)| r == repo).count();
     assert_eq!((revs("kindlingai/asr"), revs("kindlingai/tts")), (2, 1));
-}
-
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            if path.file_name().is_some_and(|n| n != ".git") {
-                collect(&path, out);
-            }
-        } else if path.file_name().is_some_and(|n| n == "recipe.toml") {
-            out.push(path);
-        }
-    }
 }
 
 #[test]
