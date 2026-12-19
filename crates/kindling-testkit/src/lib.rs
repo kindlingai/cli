@@ -102,10 +102,46 @@ pub fn fake_tesserax_bin() -> PathBuf {
 pub fn find_test_binary(name: &str) -> PathBuf {
     static CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(p) = cache.lock().unwrap().get(name).cloned() {
-        return p;
-    }
+    let mut cache = cache.lock().unwrap();
+    cache
+        .entry(name.to_owned())
+        .or_insert_with(|| shared_binary(name))
+        .clone()
+}
 
+// Build once per run before Cargo replaces executable links.
+fn shared_binary(name: &str) -> PathBuf {
+    use std::io::{Read, Seek, Write};
+    let Ok(run) = std::env::var("NEXTEST_RUN_ID") else {
+        return build_binary(name);
+    };
+    let exe = std::env::current_exe().expect("locate test process");
+    let stamp = exe.with_file_name(format!("kindling-{name}.json"));
+    let mut file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(stamp)
+        .expect("open fake binary cache");
+    file.lock().expect("lock fake binary cache");
+    let mut saved = Vec::new();
+    file.read_to_end(&mut saved).unwrap();
+    if let Ok((id, path)) = serde_json::from_slice::<(String, PathBuf)>(&saved)
+        && id == run
+        && path.is_file()
+    {
+        return path;
+    }
+    let path = build_binary(name);
+    file.rewind().unwrap();
+    file.set_len(0).unwrap();
+    serde_json::to_writer(&mut file, &(run, &path)).unwrap();
+    file.flush().unwrap();
+    path
+}
+
+fn build_binary(name: &str) -> PathBuf {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut cmd = Command::new(&cargo);
     cmd.args(["build", "-p", "kindling-testkit-processes", "--bin"]);
@@ -137,9 +173,7 @@ pub fn find_test_binary(name: &str) -> PathBuf {
                 == Some(name)
             && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
         {
-            let p = PathBuf::from(exe);
-            cache.lock().unwrap().insert(name.to_string(), p.clone());
-            return p;
+            return PathBuf::from(exe);
         }
     }
     panic!("could not locate test binary `{name}` in cargo JSON output");
