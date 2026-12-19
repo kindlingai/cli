@@ -9,7 +9,7 @@ use kindling::uninstall::{
 };
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,7 +58,101 @@ impl CommandRunner for RecordingRunner {
 
 #[test]
 fn linux_system_plan() {
-    let env = HostEnv {
+    let env = system_host();
+    let plan = build_plan(&env, InstallMode::System, None, false).unwrap();
+    assert_eq!(plan.service_file, PathBuf::from(LINUX_SYSTEM_SERVICE_PATH));
+    assert_eq!(plan.bin_link, PathBuf::from(SYSTEM_BIN_LINK));
+    assert_eq!(plan.state_dir, PathBuf::from(LINUX_SYSTEM_STATE_DIR));
+    check_systemd(&plan);
+    assert!(!plan.purge);
+}
+
+#[test]
+fn linux_user_plan() {
+    let env_default = user_host();
+    let plan = build_plan(&env_default, InstallMode::User, None, true).unwrap();
+    check_user_paths(&plan);
+    check_user_units(&plan);
+    assert!(plan.purge);
+    check_xdg(env_default);
+}
+
+#[test]
+fn macos_plans_match() {
+    let env_sys = mac_host();
+    check_daemon(&env_sys);
+    check_agent(&env_sys);
+}
+
+#[test]
+fn resolves_uninstall_mode() {
+    let base = uninstalled_host();
+    assert_eq!(resolve_mode(&base, true, false), InstallMode::System);
+    assert_eq!(resolve_mode(&base, false, true), InstallMode::User);
+    let root_env = HostEnv {
+        euid: 0,
+        ..base.clone()
+    };
+    assert_eq!(resolve_mode(&root_env, false, false), InstallMode::System);
+    check_service_users(base);
+}
+
+#[test]
+fn no_purge_keeps() {
+    let root = temp_dir("no-purge");
+    let plan = installed_service(&root);
+    let runner = RecordingRunner::new(Some(plan.service_file.clone()));
+    let report = execute_plan(&plan, &runner).unwrap();
+    assert!(report.service_file_removed);
+    assert!(report.bin_link_removed);
+    assert!(!report.state_dir_purged);
+    check_preserved(&plan);
+    check_order(&runner);
+    repeat_removal(&plan);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn purge_spares_symlinks() {
+    let root = temp_dir("purge");
+    let plan = unrelated_link(&root);
+    let runner = RecordingRunner::new(Some(plan.service_file.clone()));
+    let report = execute_plan(&plan, &runner).unwrap();
+    assert!(report.service_file_removed);
+    assert!(
+        !report.bin_link_removed,
+        "symlink pointing to unrelated tool must not be deleted"
+    );
+    assert!(fs::symlink_metadata(&plan.bin_link).is_ok());
+    assert!(report.state_dir_purged);
+    assert!(
+        !plan.state_dir.exists(),
+        "state dir must be removed with --purge"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn uninstall_flags_parse() {
+    let help = Command::new(env!("CARGO_BIN_EXE_kindling"))
+        .args(["uninstall", "--help"])
+        .output()
+        .expect("run kindling uninstall --help");
+    assert!(help.status.success());
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(stdout.contains("--purge"));
+    assert!(stdout.contains("--system"));
+    assert!(stdout.contains("--user"));
+    assert!(stdout.contains("--state-dir"));
+    let conflict = Command::new(env!("CARGO_BIN_EXE_kindling"))
+        .args(["uninstall", "--system", "--user"])
+        .output()
+        .expect("run conflicting flags");
+    assert!(!conflict.status.success());
+}
+
+fn system_host() -> HostEnv {
+    HostEnv {
         platform: Platform::Linux,
         home: Some(PathBuf::from("/home/alice")),
         xdg_data_home: None,
@@ -66,11 +160,10 @@ fn linux_system_plan() {
         uid: 1000,
         euid: 0,
         effective_user: Some("root".to_string()),
-    };
-    let plan = build_plan(&env, InstallMode::System, None, false).unwrap();
-    assert_eq!(plan.service_file, PathBuf::from(LINUX_SYSTEM_SERVICE_PATH));
-    assert_eq!(plan.bin_link, PathBuf::from(SYSTEM_BIN_LINK));
-    assert_eq!(plan.state_dir, PathBuf::from(LINUX_SYSTEM_STATE_DIR));
+    }
+}
+
+fn check_systemd(plan: &UninstallPlan) {
     assert_eq!(
         plan.pre_remove_commands,
         vec![CommandSpec::new(
@@ -83,12 +176,10 @@ fn linux_system_plan() {
         plan.post_remove_commands,
         vec![CommandSpec::new("systemctl", &["daemon-reload"], true)]
     );
-    assert!(!plan.purge);
 }
 
-#[test]
-fn linux_user_plan() {
-    let env_default = HostEnv {
+fn user_host() -> HostEnv {
+    HostEnv {
         platform: Platform::Linux,
         home: Some(PathBuf::from("/home/alice")),
         xdg_data_home: None,
@@ -96,8 +187,10 @@ fn linux_user_plan() {
         uid: 1000,
         euid: 1000,
         effective_user: Some("alice".to_string()),
-    };
-    let plan = build_plan(&env_default, InstallMode::User, None, true).unwrap();
+    }
+}
+
+fn check_user_paths(plan: &UninstallPlan) {
     assert_eq!(
         plan.service_file,
         PathBuf::from("/home/alice/.config/systemd/user/kindling.service")
@@ -110,6 +203,9 @@ fn linux_user_plan() {
         plan.state_dir,
         PathBuf::from("/home/alice/.local/share/kindling")
     );
+}
+
+fn check_user_units(plan: &UninstallPlan) {
     assert_eq!(
         plan.pre_remove_commands,
         vec![CommandSpec::new(
@@ -126,8 +222,9 @@ fn linux_user_plan() {
             true
         )]
     );
-    assert!(plan.purge);
+}
 
+fn check_xdg(env_default: HostEnv) {
     let env_xdg = HostEnv {
         xdg_config_home: Some(PathBuf::from("/custom/cfg")),
         xdg_data_home: Some(PathBuf::from("/custom/data")),
@@ -141,9 +238,8 @@ fn linux_user_plan() {
     assert_eq!(plan_xdg.state_dir, PathBuf::from("/custom/data/kindling"));
 }
 
-#[test]
-fn macos_plans_match() {
-    let env_sys = HostEnv {
+fn mac_host() -> HostEnv {
+    HostEnv {
         platform: Platform::MacOs,
         home: Some(PathBuf::from("/Users/alice")),
         xdg_data_home: None,
@@ -151,8 +247,11 @@ fn macos_plans_match() {
         uid: 501,
         euid: 0,
         effective_user: Some("root".to_string()),
-    };
-    let sys_plan = build_plan(&env_sys, InstallMode::System, None, false).unwrap();
+    }
+}
+
+fn check_daemon(env_sys: &HostEnv) {
+    let sys_plan = build_plan(env_sys, InstallMode::System, None, false).unwrap();
     assert_eq!(
         sys_plan.service_file,
         PathBuf::from(MACOS_SYSTEM_PLIST_PATH)
@@ -168,8 +267,10 @@ fn macos_plans_match() {
         )]
     );
     assert!(sys_plan.post_remove_commands.is_empty());
+}
 
-    let user_plan = build_plan(&env_sys, InstallMode::User, None, true).unwrap();
+fn check_agent(env_sys: &HostEnv) {
+    let user_plan = build_plan(env_sys, InstallMode::User, None, true).unwrap();
     assert_eq!(
         user_plan.service_file,
         PathBuf::from("/Users/alice/Library/LaunchAgents/dev.kindlingai.kindling.plist")
@@ -197,9 +298,8 @@ fn macos_plans_match() {
     assert!(user_plan.post_remove_commands.is_empty());
 }
 
-#[test]
-fn resolves_uninstall_mode() {
-    let base = HostEnv {
+fn uninstalled_host() -> HostEnv {
+    HostEnv {
         platform: Platform::Linux,
         home: Some(PathBuf::from("/nonexistent-home-kindling-test")),
         xdg_data_home: None,
@@ -207,16 +307,10 @@ fn resolves_uninstall_mode() {
         uid: 1000,
         euid: 1000,
         effective_user: Some("alice".to_string()),
-    };
-    assert_eq!(resolve_mode(&base, true, false), InstallMode::System);
-    assert_eq!(resolve_mode(&base, false, true), InstallMode::User);
+    }
+}
 
-    let root_env = HostEnv {
-        euid: 0,
-        ..base.clone()
-    };
-    assert_eq!(resolve_mode(&root_env, false, false), InstallMode::System);
-
+fn check_service_users(base: HostEnv) {
     let svc_linux = HostEnv {
         effective_user: Some("kindling".to_string()),
         ..base.clone()
@@ -231,9 +325,7 @@ fn resolves_uninstall_mode() {
     assert_eq!(resolve_mode(&svc_macos, false, false), InstallMode::System);
 }
 
-#[test]
-fn no_purge_keeps() {
-    let root = temp_dir("no-purge");
+fn installed_service(root: &Path) -> UninstallPlan {
     let state_dir = root.join("state");
     let service_file = root.join("etc/kindling.service");
     let bin_dir = root.join("bin");
@@ -248,7 +340,7 @@ fn no_purge_keeps() {
     fs::write(state_dir.join("token"), "kdm_secret\n").unwrap();
     symlink(&current_bin, &bin_link).unwrap();
 
-    let plan = UninstallPlan {
+    UninstallPlan {
         mode: InstallMode::System,
         platform: Platform::Linux,
         pre_remove_commands: vec![CommandSpec::new(
@@ -261,22 +353,20 @@ fn no_purge_keeps() {
         bin_link: bin_link.clone(),
         state_dir: state_dir.clone(),
         purge: false,
-    };
+    }
+}
 
-    let runner = RecordingRunner::new(Some(service_file.clone()));
-    let report = execute_plan(&plan, &runner).unwrap();
-
-    assert!(report.service_file_removed);
-    assert!(report.bin_link_removed);
-    assert!(!report.state_dir_purged);
-    assert!(!service_file.exists());
-    assert!(fs::symlink_metadata(&bin_link).is_err());
+fn check_preserved(plan: &UninstallPlan) {
+    assert!(!plan.service_file.exists());
+    assert!(fs::symlink_metadata(&plan.bin_link).is_err());
     assert!(
-        state_dir.exists(),
+        plan.state_dir.exists(),
         "state dir must be preserved without --purge"
     );
-    assert!(state_dir.join("token").exists());
+    assert!(plan.state_dir.join("token").exists());
+}
 
+fn check_order(runner: &RecordingRunner) {
     // Pre-remove saw the service file, post-remove didn't.
     let calls = runner.calls();
     assert_eq!(calls.len(), 2);
@@ -290,20 +380,18 @@ fn no_purge_keeps() {
         !calls[1].1,
         "post-remove command must run after deleting service file"
     );
+}
 
+fn repeat_removal(plan: &UninstallPlan) {
     // Re-running when everything is already removed succeeds cleanly.
     let runner2 = RecordingRunner::new(None);
-    let report2 = execute_plan(&plan, &runner2).unwrap();
+    let report2 = execute_plan(plan, &runner2).unwrap();
     assert!(!report2.service_file_removed);
     assert!(!report2.bin_link_removed);
     assert!(!report2.state_dir_purged);
-
-    let _ = fs::remove_dir_all(&root);
 }
 
-#[test]
-fn purge_spares_symlinks() {
-    let root = temp_dir("purge");
+fn unrelated_link(root: &Path) -> UninstallPlan {
     let state_dir = root.join("state");
     let service_file = root.join("LaunchAgents/dev.kindlingai.kindling.plist");
     let bin_dir = root.join("bin");
@@ -318,7 +406,7 @@ fn purge_spares_symlinks() {
     fs::write(&unrelated_target, b"not-kindling").unwrap();
     symlink(&unrelated_target, &bin_link).unwrap();
 
-    let plan = UninstallPlan {
+    UninstallPlan {
         mode: InstallMode::User,
         platform: Platform::MacOs,
         pre_remove_commands: vec![CommandSpec::new(
@@ -331,42 +419,5 @@ fn purge_spares_symlinks() {
         bin_link: bin_link.clone(),
         state_dir: state_dir.clone(),
         purge: true,
-    };
-
-    let runner = RecordingRunner::new(Some(service_file.clone()));
-    let report = execute_plan(&plan, &runner).unwrap();
-
-    assert!(report.service_file_removed);
-    assert!(
-        !report.bin_link_removed,
-        "symlink pointing to unrelated tool must not be deleted"
-    );
-    assert!(fs::symlink_metadata(&bin_link).is_ok());
-    assert!(report.state_dir_purged);
-    assert!(
-        !state_dir.exists(),
-        "state dir must be removed with --purge"
-    );
-
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn uninstall_flags_parse() {
-    let help = Command::new(env!("CARGO_BIN_EXE_kindling"))
-        .args(["uninstall", "--help"])
-        .output()
-        .expect("run kindling uninstall --help");
-    assert!(help.status.success());
-    let stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(stdout.contains("--purge"));
-    assert!(stdout.contains("--system"));
-    assert!(stdout.contains("--user"));
-    assert!(stdout.contains("--state-dir"));
-
-    let conflict = Command::new(env!("CARGO_BIN_EXE_kindling"))
-        .args(["uninstall", "--system", "--user"])
-        .output()
-        .expect("run conflicting flags");
-    assert!(!conflict.status.success());
+    }
 }

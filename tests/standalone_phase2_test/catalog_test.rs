@@ -2,179 +2,15 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recipes_cli_mock() {
-    let base = temp_state_dir("recipes");
-    let state_dir = base.join("state");
-    fs::create_dir_all(&state_dir).unwrap();
+    let (base, state_dir) = standalone_paths("recipes");
     let tesserax = fake_tesserax_bin();
     let (mock_url, server_handle) = start_mock_recipes_http().await;
-
-    // 1. `kindling recipes list --backend cuda --hardware geforce --json`
-    let list_out = Command::new(kindling_bin())
-        .args([
-            "recipes",
-            "list",
-            "--repo",
-            &mock_url,
-            "--backend",
-            "cuda",
-            "--hardware",
-            "geforce",
-            "--json",
-            "--state-dir",
-        ])
-        .arg(&state_dir)
-        .env("KINDLING_TESSERAX_BIN", &tesserax)
-        .env("FAKE_VERSION", "0.8.3")
-        .output()
-        .unwrap();
-    assert!(
-        list_out.status.success(),
-        "recipes list failed: {}",
-        String::from_utf8_lossy(&list_out.stderr)
-    );
-    // The default fake engine is too old for v2.
-    let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
-    let arr = listed.as_array().unwrap();
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["id"], "demo-rtx-5090");
-
-    // index.v2.json is fetched and cached like index.json.
-    let list_v2 = Command::new(kindling_bin())
-        .args([
-            "recipes",
-            "list",
-            "--repo",
-            &mock_url,
-            "--json",
-            "--state-dir",
-        ])
-        .arg(&state_dir)
-        .env("KINDLING_TESSERAX_BIN", &tesserax)
-        .env("FAKE_VERSION", "0.8.5")
-        .output()
-        .unwrap();
-    let listed: Value = serde_json::from_slice(&list_v2.stdout).unwrap();
-    let ids: Vec<&str> = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["id"].as_str().unwrap())
-        .collect();
-    // The engine cannot read this repo, so no v2 row.
-    assert_eq!(ids, ["demo-rtx-5090", "demo-mac-m4"]);
-    let cache = fs::read_dir(state_dir.join("cache/recipes")).unwrap();
-    let names: Vec<String> = cache
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into())
-        .collect();
-    assert!(
-        names.iter().any(|n| n.ends_with("-index.v2.json")),
-        "{names:?}"
-    );
-
-    // Cache file should be populated under <state>/cache/recipes/
-    assert!(
-        fs::read_dir(state_dir.join("cache/recipes"))
-            .unwrap()
-            .next()
-            .is_some()
-    );
-
-    // 2. `kindling recipes show demo-rtx-5090 --json`
-    let show_out = Command::new(kindling_bin())
-        .args([
-            "recipes",
-            "show",
-            "demo-rtx-5090",
-            "--repo",
-            &mock_url,
-            "--json",
-            "--state-dir",
-        ])
-        .arg(&state_dir)
-        .output()
-        .unwrap();
-    assert!(show_out.status.success());
-    let shown: Value = serde_json::from_slice(&show_out.stdout).unwrap();
-    assert_eq!(shown["entry"]["id"], "demo-rtx-5090");
-    assert!(
-        shown["recipe_toml"]
-            .as_str()
-            .unwrap()
-            .contains("kindlingai/demo-model@")
-    );
-
-    // 3. `kindling recipes fetch demo-rtx-5090 --out <out_dir>`
-    let out_dir = base.join("fetched-recipe");
-    let fetch_out = Command::new(kindling_bin())
-        .args(["recipes", "fetch", "demo-rtx-5090", "--out"])
-        .arg(&out_dir)
-        .args(["--repo", &mock_url, "--state-dir"])
-        .arg(&state_dir)
-        .output()
-        .unwrap();
-    assert!(
-        fetch_out.status.success(),
-        "recipes fetch failed: {}",
-        String::from_utf8_lossy(&fetch_out.stderr)
-    );
-    assert!(out_dir.join("recipe.toml").is_file());
-    assert!(out_dir.join(".env").is_file());
-    assert!(out_dir.join("README.md").is_file());
-
-    // 4. `kindling recipes check <out_dir>`
-    let check_out = Command::new(kindling_bin())
-        .args(["recipes", "check"])
-        .arg(&out_dir)
-        .output()
-        .unwrap();
-    assert!(check_out.status.success());
-    assert!(String::from_utf8_lossy(&check_out.stdout).contains("ok (1 repo)"));
-
-    // 5. `kindling recipes size <out_dir> --json --tesserax <fake>`
-    let size_out = Command::new(kindling_bin())
-        .args(["recipes", "size"])
-        .arg(&out_dir)
-        .args(["--json", "--state-dir"])
-        .arg(&state_dir)
-        .arg("--tesserax")
-        .arg(&tesserax)
-        .output()
-        .unwrap();
-    assert!(
-        size_out.status.success(),
-        "recipes size failed: {}",
-        String::from_utf8_lossy(&size_out.stderr)
-    );
-    let size_json: Value = serde_json::from_slice(&size_out.stdout).unwrap();
-    assert_eq!(size_json["fits"], true);
-    assert_eq!(size_json["device_backend"], "cuda");
-
-    // A pinned Hugging Face ref never fetches index.v2.json.
-    let pinned_state = base.join("pinned-state");
-    let pinned = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
-    let run_out = Command::new(kindling_bin())
-        .args(["run", pinned, "hi", "--repo", &mock_url, "--state-dir"])
-        .arg(&pinned_state)
-        .env("KINDLING_TESSERAX_BIN", &tesserax)
-        .env("FAKE_VERSION", "0.8.5")
-        .output()
-        .unwrap();
-    assert!(
-        run_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run_out.stderr)
-    );
-    let cached = fs::read_dir(pinned_state.join("cache/recipes"))
-        .into_iter()
-        .flatten();
-    let names: Vec<_> = cached.flatten().map(|e| e.file_name()).collect();
-    assert!(
-        !names
-            .iter()
-            .any(|n| n.to_string_lossy().ends_with("index.v2.json"))
-    );
-
+    list_legacy(&state_dir, &mock_url, &tesserax);
+    check_index(&state_dir, &mock_url, &tesserax);
+    show_recipe(&state_dir, &mock_url);
+    let out_dir = fetch_recipe(&base, &state_dir, &mock_url);
+    size_recipe(&state_dir, &out_dir, &tesserax);
+    check_pinned(&base, &mock_url, &tesserax);
     server_handle.abort();
     let _ = fs::remove_dir_all(&base);
 }
@@ -186,7 +22,30 @@ fn fetch_git_history() {
     let state_dir = base.join("state");
     fs::create_dir_all(repo_dir.join("demo/rtx-5090/1x/exlr8")).unwrap();
     fs::create_dir_all(&state_dir).unwrap();
+    seed_history(&repo_dir);
+    let out_dir = base.join("fetched-history");
+    fetch_history(&out_dir, &repo_dir, &state_dir);
+    assert!(out_dir.join(".git").is_dir());
+    assert!(out_dir.join("recipe.toml").is_file());
+    assert!(out_dir.join(".env").is_file());
+    let _ = fs::remove_dir_all(&base);
+}
 
+#[test]
+fn models_cli_commands() {
+    let (base, state_dir) = standalone_paths("models-doc");
+    let tesserax = fake_tesserax_bin();
+    let w_alpha = cache_models(&state_dir);
+    list_models(&state_dir);
+    pull_model(&base, &state_dir, &tesserax);
+    remove_model(&state_dir, &w_alpha);
+    manage_token(&state_dir);
+    pipe_token(&state_dir);
+    check_doctor(&state_dir, &tesserax);
+    let _ = fs::remove_dir_all(&base);
+}
+
+fn seed_history(repo_dir: &std::path::Path) {
     fs::write(repo_dir.join("index.json"), MOCK_INDEX_JSON).unwrap();
     fs::write(
         repo_dir.join("demo/rtx-5090/1x/exlr8/recipe.toml"),
@@ -202,7 +61,7 @@ fn fetch_git_history() {
     let run_git = |args: &[&str]| {
         let out = Command::new("git")
             .args(args)
-            .current_dir(&repo_dir)
+            .current_dir(repo_dir)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -219,65 +78,27 @@ fn fetch_git_history() {
     run_git(&["init", "-b", "main"]);
     run_git(&["add", "."]);
     run_git(&["commit", "-m", "initial recipe"]);
-
-    let out_dir = base.join("fetched-history");
-    let fetch_out = Command::new(kindling_bin())
-        .args(["recipes", "fetch", "demo-rtx-5090", "--out"])
-        .arg(&out_dir)
-        .args(["--history", "--repo"])
-        .arg(&repo_dir)
-        .arg("--state-dir")
-        .arg(&state_dir)
-        .output()
-        .unwrap();
-    assert!(
-        fetch_out.status.success(),
-        "recipes fetch --history failed: {}",
-        String::from_utf8_lossy(&fetch_out.stderr)
-    );
-    assert!(out_dir.join(".git").is_dir());
-    assert!(out_dir.join("recipe.toml").is_file());
-    assert!(out_dir.join(".env").is_file());
-
-    let _ = fs::remove_dir_all(&base);
 }
 
-#[test]
-fn models_cli_commands() {
-    let base = temp_state_dir("models-doc");
-    let state_dir = base.join("state");
-    fs::create_dir_all(&state_dir).unwrap();
-    let tesserax = fake_tesserax_bin();
-
-    // Seed cached weights across weights/ and loader/models/
-    let w_alpha = state_dir.join("weights/kindlingai/alpha");
-    fs::create_dir_all(&w_alpha).unwrap();
-    fs::write(w_alpha.join("shard.bin"), vec![0u8; 4096]).unwrap();
-
-    let l_beta = state_dir.join("loader/models/kindlingai--beta");
-    fs::create_dir_all(&l_beta).unwrap();
-    fs::write(l_beta.join("shard.bin"), vec![0u8; 2048]).unwrap();
-
-    // 1. `kindling models ls --json`
-    let ls_out = Command::new(kindling_bin())
-        .args(["models", "ls", "--json", "--state-dir"])
-        .arg(&state_dir)
-        .output()
-        .unwrap();
+fn list_models(state_dir: &std::path::Path) {
+    // `kindling models ls --json`
+    let ls_out = run_cli(state_dir, &["models", "ls", "--json", "--state-dir"]);
     assert!(ls_out.status.success());
     let models: Value = serde_json::from_slice(&ls_out.stdout).unwrap();
     assert_eq!(models.as_array().unwrap().len(), 2);
+}
 
-    // 2. `kindling models pull <recipe.toml>`
+fn pull_model(base: &std::path::Path, state_dir: &std::path::Path, tesserax: &std::path::Path) {
+    // `kindling models pull <recipe.toml>`
     let recipe_file = base.join("pull-recipe.toml");
     fs::write(&recipe_file, sample_recipe("pull-demo")).unwrap();
     let pull_out = Command::new(kindling_bin())
         .args(["models", "pull"])
         .arg(&recipe_file)
         .args(["--state-dir"])
-        .arg(&state_dir)
+        .arg(state_dir)
         .arg("--tesserax")
-        .arg(&tesserax)
+        .arg(tesserax)
         .output()
         .unwrap();
     assert!(
@@ -285,17 +106,20 @@ fn models_cli_commands() {
         "models pull failed: {}",
         String::from_utf8_lossy(&pull_out.stderr)
     );
+}
 
-    // 3. `kindling models rm kindlingai/alpha`
-    let rm_out = Command::new(kindling_bin())
-        .args(["models", "rm", "kindlingai/alpha", "--state-dir"])
-        .arg(&state_dir)
-        .output()
-        .unwrap();
+fn remove_model(state_dir: &std::path::Path, w_alpha: &std::path::Path) {
+    // `kindling models rm kindlingai/alpha`
+    let rm_out = run_cli(
+        state_dir,
+        &["models", "rm", "kindlingai/alpha", "--state-dir"],
+    );
     assert!(rm_out.status.success());
     assert!(!w_alpha.exists());
+}
 
-    // 4. `kindling models hf-token set|status|clear`
+fn manage_token(state_dir: &std::path::Path) {
+    // `kindling models hf-token set|status|clear`
     let set_out = Command::new(kindling_bin())
         .args([
             "models",
@@ -305,7 +129,7 @@ fn models_cli_commands() {
             "hf_super_secret_token_987",
             "--state-dir",
         ])
-        .arg(&state_dir)
+        .arg(state_dir)
         .output()
         .unwrap();
     assert!(set_out.status.success());
@@ -316,28 +140,25 @@ fn models_cli_commands() {
         & 0o777;
     assert_eq!(tok_mode, 0o600);
 
-    let st_out = Command::new(kindling_bin())
-        .args(["models", "hf-token", "status", "--json", "--state-dir"])
-        .arg(&state_dir)
-        .output()
-        .unwrap();
+    let st_out = run_cli(
+        state_dir,
+        &["models", "hf-token", "status", "--json", "--state-dir"],
+    );
     assert!(st_out.status.success());
     let st_json: Value = serde_json::from_slice(&st_out.stdout).unwrap();
     assert_eq!(st_json["configured"], true);
     assert!(!String::from_utf8_lossy(&st_out.stdout).contains("987"));
 
-    let clr_out = Command::new(kindling_bin())
-        .args(["models", "hf-token", "clear", "--state-dir"])
-        .arg(&state_dir)
-        .output()
-        .unwrap();
+    let clr_out = run_cli(state_dir, &["models", "hf-token", "clear", "--state-dir"]);
     assert!(clr_out.status.success());
     assert!(!state_dir.join("hf_token").exists());
+}
 
+fn pipe_token(state_dir: &std::path::Path) {
     // Without --token, set reads the token from stdin.
     let mut child = Command::new(kindling_bin())
         .args(["models", "hf-token", "set", "--state-dir"])
-        .arg(&state_dir)
+        .arg(state_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -353,14 +174,16 @@ fn models_cli_commands() {
         fs::read(state_dir.join("hf_token")).unwrap(),
         b"hf_stdin_token\n"
     );
+}
 
-    // 5. `kindling doctor --json` and `kindling hw --json`
+fn check_doctor(state_dir: &std::path::Path, tesserax: &std::path::Path) {
+    // `kindling doctor --json` and `kindling hw --json`
     for subcmd in ["doctor", "hw"] {
         let doc_out = Command::new(kindling_bin())
             .args([subcmd, "--json", "--state-dir"])
-            .arg(&state_dir)
+            .arg(state_dir)
             .arg("--tesserax")
-            .arg(&tesserax)
+            .arg(tesserax)
             .output()
             .unwrap();
         assert!(
@@ -378,6 +201,58 @@ fn models_cli_commands() {
         assert!(doc_json["daemon"].is_object());
         assert!(doc_json["tips"].is_array());
     }
+}
 
-    let _ = fs::remove_dir_all(&base);
+fn fetch_recipe(base: &std::path::Path, state_dir: &std::path::Path, mock_url: &str) -> PathBuf {
+    // `kindling recipes fetch demo-rtx-5090 --out <out_dir>`
+    let out_dir = base.join("fetched-recipe");
+    let fetch_out = Command::new(kindling_bin())
+        .args(["recipes", "fetch", "demo-rtx-5090", "--out"])
+        .arg(&out_dir)
+        .args(["--repo", mock_url, "--state-dir"])
+        .arg(state_dir)
+        .output()
+        .unwrap();
+    assert!(
+        fetch_out.status.success(),
+        "recipes fetch failed: {}",
+        String::from_utf8_lossy(&fetch_out.stderr)
+    );
+    assert!(out_dir.join("recipe.toml").is_file());
+    assert!(out_dir.join(".env").is_file());
+    assert!(out_dir.join("README.md").is_file());
+    out_dir
+}
+
+fn fetch_history(
+    out_dir: &std::path::Path,
+    repo_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+) {
+    let fetch_out = Command::new(kindling_bin())
+        .args(["recipes", "fetch", "demo-rtx-5090", "--out"])
+        .arg(out_dir)
+        .args(["--history", "--repo"])
+        .arg(repo_dir)
+        .arg("--state-dir")
+        .arg(state_dir)
+        .output()
+        .unwrap();
+    assert!(
+        fetch_out.status.success(),
+        "recipes fetch --history failed: {}",
+        String::from_utf8_lossy(&fetch_out.stderr)
+    );
+}
+
+fn cache_models(state_dir: &std::path::Path) -> PathBuf {
+    // Seed cached weights across weights/ and loader/models/
+    let w_alpha = state_dir.join("weights/kindlingai/alpha");
+    fs::create_dir_all(&w_alpha).unwrap();
+    fs::write(w_alpha.join("shard.bin"), vec![0u8; 4096]).unwrap();
+
+    let l_beta = state_dir.join("loader/models/kindlingai--beta");
+    fs::create_dir_all(&l_beta).unwrap();
+    fs::write(l_beta.join("shard.bin"), vec![0u8; 2048]).unwrap();
+    w_alpha
 }
