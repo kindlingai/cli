@@ -549,7 +549,7 @@ impl LoaderManager {
         self.loader_dir().join(SOCKET_NAME)
     }
 
-    /// Removes a stale socket file; Windows uses TCP.
+    /// Removes a stale socket file. Windows uses TCP.
     fn remove_socket_file(&self) {
         #[cfg(unix)]
         let _ = fs::remove_file(self.socket_file());

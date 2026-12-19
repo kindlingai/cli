@@ -1102,7 +1102,7 @@ async fn guard_live_fetch_disk_full_aborts_when_total_exceeds_free_minus_headroo
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // disk_bytes = 0 skips pre-fetch refusal; live total exceeds free.
+    // disk_bytes = 0 skips pre-fetch refusal. Live total exceeds free.
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(
         &state_dir,
@@ -1175,7 +1175,7 @@ async fn guard_live_fetch_total_populates_progress_and_starts_serve() {
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // disk_bytes = 0; 2.0 GB live total fits 50 GiB.
+    // disk_bytes = 0, 2.0 GB live total fits 50 GiB.
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(
         &state_dir,
@@ -1474,7 +1474,7 @@ async fn guard_discrete_zero_headroom_admission_and_watchdog() {
         shutdown_rx,
     ));
 
-    // 23 GiB fits at headroom 0; second 2 GiB: NoFit.
+    // 23 GiB fits at headroom 0. Second 2 GiB: NoFit.
     let big = make_instance("cccc11110001", "qwen4-23g", 1, 23 * GIB, GIB, false);
     let overflow = make_instance("cccc11110002", "overflow-2g", 1, 2 * GIB, GIB, false);
     sup.apply_desired(DesiredState {

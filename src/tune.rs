@@ -357,7 +357,7 @@ impl TuneManager {
             ))
         });
 
-        // Optional GPU quiesce; dropping the guard restores desired state.
+        // Optional GPU quiesce. Dropping the guard restores desired state.
         let mut quiesce_guard: Option<TuneQuiesceGuard> = if job.pause_running {
             let _ = ws_tx.send(WsOutCmd::Frame(
                 json!({
@@ -1358,7 +1358,7 @@ async fn post_finish_with_retry(
                     attempt + 1,
                     FINISH_MAX_ATTEMPTS
                 );
-                // Retry on 5xx, 408, 429; stop early on permanent 4xx.
+                // Retry on 5xx, 408, 429. Stop early on permanent 4xx.
                 if (400..500).contains(&code) && code != 408 && code != 429 {
                     return false;
                 }

@@ -8,7 +8,7 @@ use tokio::sync::watch;
 pub const BUCKET_SECS: u64 = 300;
 pub const MAX_UNSENT_BUCKETS_PER_INSTANCE: usize = 288;
 
-/// 12 finite upper bounds in ms; index 12 is +inf.
+/// 12 finite upper bounds in ms. Index 12 is +inf.
 pub const HIST_BOUNDS_MS: [u64; 12] = [
     25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 300_000,
 ];
@@ -25,7 +25,7 @@ pub fn hist_index(ms: u64) -> usize {
 /// Largest integer a JSON consumer reads exactly.
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
-/// Finite ms upper bounds; the 11th cell is +Inf.
+/// Finite ms upper bounds. The 11th cell is +Inf.
 const VOICE_BOUNDS_MS: [u64; 10] = [200, 300, 400, 500, 600, 800, 1_000, 1_500, 2_000, 3_000];
 
 const REALTIME_ROUTE: &str = "/v1/realtime";
@@ -66,7 +66,7 @@ fn counter_delta(last: &mut Option<u64>, cur: Option<u64>) -> u64 {
     }
 }
 
-/// Like `counter_delta`; any shrunk cell marks a restart.
+/// Like `counter_delta`: any shrunk cell marks a restart.
 fn hist_delta(last: &mut Option<[u64; 11]>, cur: Option<[u64; 11]>) -> [u64; 11] {
     let Some(cur) = cur else { return [0; 11] };
     match last.replace(cur) {
@@ -612,7 +612,7 @@ impl MetricsStore {
         }
     }
 
-    /// Scrapes deltas; returns sealed and changed in-progress (300s) buckets.
+    /// Scrapes deltas. Returns sealed and changed in-progress (300s) buckets.
     pub async fn prepare_sync_buckets(&self, now_ms: u64) -> PendingSyncBuckets {
         self.flush_and_scrape(now_ms).await;
 
@@ -715,7 +715,7 @@ fn voice_bucket_index(line: &str, name: &str) -> Option<usize> {
     VOICE_BOUNDS_MS.iter().position(|&b| b == ms)
 }
 
-/// Voice series; the engine's 5s cell merges into +Inf.
+/// Voice series. The engine's 5s cell merges into +Inf.
 fn parse_prometheus_voice(text: &str) -> VoiceReading {
     const HIST: &str = "tessera:realtime_voice_to_voice_seconds_bucket";
     let mut out = VoiceReading::default();
@@ -938,7 +938,7 @@ mod tests {
         // Cached jump is clamped to the bucket's prompt tokens.
         assert_eq!(scrape(25, 5, Some(500)).await, (225, 35, 225));
 
-        // Always serialized; a payload without it still parses (as 0).
+        // Always serialized. A payload without it still parses (as 0).
         let mut v = serde_json::to_value(UsageBucket {
             instance_id: "i".into(),
             start: 0,
@@ -1241,7 +1241,7 @@ mod tests {
         generation.store(300, Ordering::SeqCst);
         store.scrape_and_unregister("inst1", t_ms + 5_000).await;
 
-        // Final tokens survive the server stopping; target removed.
+        // Final tokens survive the server stopping. Target removed.
         server.abort();
         let p2 = store.prepare_sync_buckets(t_ms + 6_000).await;
         assert_eq!(p2.buckets.len(), 1);

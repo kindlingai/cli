@@ -63,7 +63,7 @@ pub struct WorkloadRoutes {
 }
 
 impl WorkloadRoutes {
-    /// Parses `routes`; `None` if not JSON or pre-schema-1.
+    /// Parses `routes`. `None` if not JSON or pre-schema-1.
     pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
         let raw = parse_surface(bytes)?;
         Some(Self::from_raw(raw.routes?))
@@ -84,7 +84,7 @@ impl WorkloadRoutes {
             } else {
                 r.path
             };
-            // Methods repeat paths; the proxy routes on path alone.
+            // Methods repeat paths. The proxy routes on path alone.
             match routes
                 .iter_mut()
                 .find(|e| e.route == route && e.prefix == prefix)

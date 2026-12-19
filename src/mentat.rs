@@ -261,7 +261,7 @@ pub fn remove_mentat_secret(paths: &Paths) {
     let _ = fs::remove_file(paths.mentat_head_json_file());
 }
 
-/// `mentatd daemon` args; secret only via `MENTAT_SECRET_FILE`, never argv.
+/// `mentatd daemon` args. Secret only via `MENTAT_SECRET_FILE`, never argv.
 pub fn build_mentatd_daemon_args(
     bind: Ipv4Addr,
     port: u16,
@@ -1104,7 +1104,7 @@ mod tests {
         };
         assert!(validate_mentat_network(&other_host, &ifaces, true).is_err());
 
-        // Reject loopback when allow_loopback is false; allow when true.
+        // Reject loopback when allow_loopback is false, allow when true.
         let loopback = DesiredMentat {
             bind: "127.0.0.1".to_string(),
             ..zero.clone()

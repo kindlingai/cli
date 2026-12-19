@@ -215,7 +215,7 @@ async fn mentat_manager_network_security_and_secret_lifecycle() {
     assert_eq!(mgr.state().await, MentatState::Error);
     assert!(!paths.mentat_secret_file().exists());
 
-    // 3. Drops off-network peers; secret file 0600, never leaked.
+    // 3. Drops off-network peers. Secret file 0600, never leaked.
     let (ctrl_port, http_port) = pick_two_distinct_ports();
     let valid_spec = DesiredMentat {
         version: "0.28.0".to_string(),

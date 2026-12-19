@@ -471,7 +471,7 @@ fn recipe_vectors_ok_and_bad() {
         );
     }
 
-    // Profile repos join `repos`; strict edge cases fail.
+    // Profile repos join `repos`. Strict edge cases fail.
     let profile_repos = validate_recipe(
         r#"
 name = "multi-repo-profile"
@@ -723,7 +723,7 @@ async fn proxy_sse_dual_routing_single_default_404_and_auth_stripping() {
 
     wait_for_models(&client, proxy_port, &["alpha"]).await;
 
-    // 1. No `model` field; auth stripped; SSE streams incrementally.
+    // 1. No `model` field, auth stripped, SSE streams incrementally.
     let mut resp = client
         .post(format!("http://127.0.0.1:{proxy_port}/v1/chat/completions"))
         .header(AUTHORIZATION, "Bearer client-secret-must-be-stripped")

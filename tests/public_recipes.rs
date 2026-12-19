@@ -370,7 +370,7 @@ async fn manual_variants_are_listed_and_fetchable_but_never_auto_selected() {
         .unwrap();
     assert_eq!(resolved.model_name, "qwen4-35b-a3b");
 
-    // Experimental stays listed; retired only on request.
+    // Experimental stays listed. Retired only on request.
     let status = |all| -> BTreeSet<String> {
         filter_recipes(
             &index,

@@ -119,7 +119,7 @@ impl UpstreamHealth {
         guard.remove(instance_id);
     }
 
-    /// Records a retryable failure; enters cooldown once `policy.unhealthy_threshold` is reached.
+    /// Records a retryable failure. Enters cooldown once `policy.unhealthy_threshold` is reached.
     pub fn record_failure(&self, instance_id: &str, policy: &RetryPolicy, now: Instant) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = guard.entry(instance_id.to_string()).or_default();
@@ -559,7 +559,7 @@ pub async fn run_proxy(ctx: ProxyContext, mut shutdown: watch::Receiver<bool>) {
                     }
                 }
             } else {
-                // Bind new before dropping old; the port may be taken.
+                // Bind new before dropping old. The port may be taken.
                 match TcpListener::bind(&bind_addr).await {
                     Ok(listener) => {
                         record_bound_listener(&ctx, &listener).await;
@@ -936,7 +936,7 @@ fn card_flag(ep: &Upstream, key: &str) -> bool {
         == Some(true)
 }
 
-/// Voice uploads and deletions; reads never match.
+/// Voice uploads and deletions. Reads never match.
 fn is_voice_write(method: &Method, path: &str) -> bool {
     (path == "/v1/audio/voices" || path.starts_with("/v1/audio/voices/"))
         && !matches!(*method, Method::GET | Method::HEAD)

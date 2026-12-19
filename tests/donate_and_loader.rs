@@ -1215,7 +1215,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
         .await;
     assert_eq!(loader.state().await, LoaderState::Error);
 
-    // 2. One valid and one off-network peer; gated and non-gated.
+    // 2. One valid and one off-network peer. Gated and non-gated.
     let open_inst = DesiredInstance {
         instance_id: "open00000001".to_string(),
         start_seq: 1,

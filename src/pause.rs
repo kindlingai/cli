@@ -368,7 +368,7 @@ pub fn format_hours_window(hours: &DonateHours) -> String {
     )
 }
 
-/// Inside `[start, end)`; wraps midnight, `start == end` means all-day.
+/// Inside `[start, end)`, wraps midnight. `start == end` means all-day.
 pub fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
     if hours.start_min == hours.end_min {
         return true;

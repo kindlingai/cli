@@ -367,7 +367,7 @@ fn update_happy_path_unpacks_repoints_current_keeps_previous_and_prunes_older() 
         0
     );
 
-    // Previous version (0.1.0) kept; older versions (0.0.8, 0.0.9) pruned!
+    // Previous version (0.1.0) kept. Older versions (0.0.8, 0.0.9) pruned!
     assert!(paths.versions_dir().join("0.1.0").exists());
     assert!(!paths.versions_dir().join("0.0.9").exists());
     assert!(!paths.versions_dir().join("0.0.8").exists());
@@ -561,7 +561,7 @@ async fn update_idle_wait_tracks_in_flight_and_wakes_on_now_override() {
     }));
     let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-    // Hold an active in-flight guard; idle duration must stay zero.
+    // Hold an active in-flight guard. Idle duration must stay zero.
     let guard = idle.begin();
     assert_eq!(idle.in_flight(), 1);
     assert_eq!(idle.idle_duration(), Duration::ZERO);
@@ -929,7 +929,7 @@ async fn update_watcher_updates_tesserax_when_daemon_up_to_date_and_waits_for_id
         shutdown_rx.clone(),
     ));
 
-    // tesserax downloads during the request; restart awaits idle.
+    // tesserax downloads during the request. Restart awaits idle.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
         !*shutdown_rx.borrow(),
