@@ -1,5 +1,5 @@
 use kindling_core::{local_state::*, proto::GIB, recipe::validate_recipe};
-use kindling_testkit_core::local::*;
+use kindling_testkit::local::*;
 use std::fs;
 
 #[test]

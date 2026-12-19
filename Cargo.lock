@@ -1021,7 +1021,6 @@ dependencies = [
  "kindling-daemon",
  "kindling-runtime",
  "kindling-testkit",
- "kindling-testkit-commands",
  "libc",
  "nix",
  "rand 0.9.5",
@@ -1076,7 +1075,6 @@ dependencies = [
  "chrono",
  "junction",
  "kindling-testkit",
- "kindling-testkit-core",
  "kindling-testkit-proxy",
  "nix",
  "rand 0.9.5",
@@ -1167,38 +1165,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
-]
-
-[[package]]
-name = "kindling-testkit-commands"
-version = "0.7.8"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "ed25519-dalek",
- "flate2",
- "http-body-util",
- "hyper",
- "hyper-util",
- "kindling-commands",
- "kindling-components",
- "kindling-core",
- "kindling-daemon",
- "kindling-runtime",
- "kindling-testkit",
- "reqwest",
- "serde_json",
- "sha2",
- "tar",
- "tokio",
-]
-
-[[package]]
-name = "kindling-testkit-core"
-version = "0.7.8"
-dependencies = [
- "kindling-core",
- "kindling-testkit",
 ]
 
 [[package]]

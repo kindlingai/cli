@@ -1,6 +1,6 @@
 use super::*;
+use kindling_testkit::commands::{log_paths, long_log, rotating_log};
 use kindling_testkit::temp_state_dir as temp_dir;
-use kindling_testkit_commands::{log_paths, long_log, rotating_log};
 fn write_and_tail(path: &Path, text: &str, count: usize) -> (Vec<String>, u64) {
     fs::write(path, text).unwrap();
     read_tail_lines(path, count).unwrap()

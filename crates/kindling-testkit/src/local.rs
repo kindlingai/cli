@@ -1,21 +1,9 @@
+use crate::commands::sample_recipe;
+pub use crate::commands::temp_paths;
 use kindling_core::{
     local_state::*,
-    paths::{InstallMode, Paths},
     proto::{GIB, InstanceKnobs},
 };
-use std::path::PathBuf;
-pub fn temp_paths(label: &str) -> (PathBuf, Paths) {
-    let dir = kindling_testkit::temp_state_dir(label);
-    let paths = Paths::with_root(dir.clone(), InstallMode::User);
-    paths.ensure_layout().unwrap();
-    (dir, paths)
-}
-
-fn sample_recipe(name: &str) -> String {
-    format!(
-        "name = \"{name}\"\n\n[weights]\nhf = \"kindlingai/{name}@0123456789abcdef0123456789abcdef01234567\"\n\n[serve]\ntask = \"generate\"\nserved_model_name = \"{name}\"\n"
-    )
-}
 
 pub fn instance(id: &str, name: &str, workload: &str) -> LocalInstance {
     LocalInstance {

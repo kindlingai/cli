@@ -3,7 +3,7 @@ use crate::local_state::load_local_config;
 use crate::proto::GIB;
 #[cfg(unix)]
 use kindling_testkit::assets::mode_of;
-use kindling_testkit_commands::{sample_recipe, start_control, temp_paths};
+use kindling_testkit::commands::{sample_recipe, start_control, temp_paths};
 
 fn add(id: Option<&str>, name: &str) -> AddInstanceRequest {
     serde_json::from_value(json!({"id":id, "model_name":name, "recipe_toml":sample_recipe(name)}))

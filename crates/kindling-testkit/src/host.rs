@@ -1,4 +1,4 @@
-use kindling_testkit::temp_state_dir;
+use crate::temp_state_dir;
 use std::fs;
 use std::path::PathBuf;
 

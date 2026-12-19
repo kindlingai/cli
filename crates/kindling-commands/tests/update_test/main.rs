@@ -8,7 +8,7 @@ use kindling_components::{
 };
 use kindling_core::install_origin::{HOMEBREW_UPGRADE_CMD, InstallOrigin, NPM_UPGRADE_CMD};
 use kindling_daemon::proxy::IdleTracker;
-use kindling_testkit_commands::update::*;
+use kindling_testkit::commands::update::*;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,

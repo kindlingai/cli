@@ -213,11 +213,11 @@ fn ids(index: &RecipeIndex, filters: &ListFilters) -> Vec<String> {
 }
 
 pub async fn mock_server() -> (String, tokio::task::JoinHandle<()>) {
-    kindling_testkit::serve_recipes(mock_index(), None, MOCK_RECIPE_TOML, "PORT=8080\n").await
+    crate::serve_recipes(mock_index(), None, MOCK_RECIPE_TOML, "PORT=8080\n").await
 }
 
 fn mock_index() -> String {
-    kindling_testkit::recipe_index(
+    crate::recipe_index(
         Some("sm_120"),
         &[
             r#"{

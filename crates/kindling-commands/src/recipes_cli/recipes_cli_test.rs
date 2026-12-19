@@ -1,6 +1,6 @@
 use super::*;
 use kindling_testkit::assets::binary_paths;
-use kindling_testkit_commands::recipes::mock_server;
+use kindling_testkit::commands::recipes::mock_server;
 #[tokio::test]
 async fn recipes_against_mock() {
     let (base, paths) = binary_paths("mock-http");

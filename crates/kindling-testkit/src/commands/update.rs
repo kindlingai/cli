@@ -1,3 +1,4 @@
+use crate::temp_state_dir;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signer, SigningKey};
@@ -16,7 +17,6 @@ use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::UpdateSpec;
 use kindling_daemon::proxy::IdleTracker;
 use kindling_runtime::supervisor::Supervisor;
-use kindling_testkit::temp_state_dir;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;

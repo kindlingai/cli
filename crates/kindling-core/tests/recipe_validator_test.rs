@@ -4,7 +4,7 @@ use kindling_core::proto::InstanceKnobs;
 use kindling_core::recipe::{
     parse_knobs, validate_knobs, validate_profile_choice, validate_recipe,
 };
-use kindling_testkit_core::validation::*;
+use kindling_testkit::validation::*;
 use std::path::Path;
 
 fn accepts(cases: &[impl AsRef<str>]) {

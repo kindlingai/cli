@@ -2,11 +2,16 @@
 #![cfg(unix)]
 
 use kindling_core::{machine::use_engine, paths::Paths, recipe::validate_recipe};
-use kindling_testkit_core::validation::*;
+use kindling_testkit::validation::*;
 
 #[tokio::test]
 async fn engine_keys_allowlisted() {
-    let [new_serve, new_extra, released_only] = engine_recipes();
+    let new_serve = format!("{BASE}\n[serve]\nbrand_new = true\n");
+    let new_extra = format!(
+        "{BASE}\n[weights.extra]\nnovel = \"kindlingai/x@0123456789abcdef0123456789abcdef01234567\"\n",
+    );
+    let released_only = format!("{BASE}\n[serve]\nattic = true\n");
+
     assert!(validate_recipe(&new_serve).is_err());
     assert!(validate_recipe(&new_extra).is_err());
     assert!(validate_recipe(&released_only).is_ok());

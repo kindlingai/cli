@@ -26,6 +26,7 @@ pub mod bench;
 #[cfg(unix)]
 pub mod campfire;
 pub mod cluster;
+pub mod commands;
 #[cfg(unix)]
 pub mod components;
 #[cfg(unix)]
@@ -34,15 +35,19 @@ pub mod donate;
 pub mod downloads;
 #[cfg(unix)]
 pub mod guard;
+pub mod host;
 pub mod keys_lan;
+pub mod local;
 #[cfg(unix)]
 pub mod mentat;
 pub mod portal;
 #[cfg(unix)]
 pub mod standalone;
+pub mod surface;
 pub mod tune;
 #[cfg(unix)]
 pub mod uninstall;
+pub mod validation;
 pub mod windows;
 pub mod workloads;
 
@@ -253,7 +258,7 @@ pub fn serve_routes(
     })
 }
 
-pub async fn serve_recipes(
+async fn serve_recipes(
     index: String,
     index_v2: Option<&str>,
     recipe: &str,
@@ -274,7 +279,7 @@ pub async fn serve_recipes(
     (url, serve_routes(listener, routes))
 }
 
-pub fn recipe_index(arch: Option<&str>, rows: &[&str]) -> String {
+fn recipe_index(arch: Option<&str>, rows: &[&str]) -> String {
     let mut rtx = serde_json::json!({
         "id": "demo-rtx-5090",
         "path": "demo/rtx-5090/1x/exlr8",

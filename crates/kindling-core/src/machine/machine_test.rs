@@ -1,6 +1,6 @@
 use super::*;
+use kindling_testkit::host::*;
 use kindling_testkit::temp_state_dir as temp_root;
-use kindling_testkit_core::host::*;
 use std::fs;
 
 #[cfg(unix)]

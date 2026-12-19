@@ -1,5 +1,5 @@
 use super::*;
-use kindling_testkit_core::surface::*;
+use kindling_testkit::surface::*;
 
 #[test]
 fn released_surface_parses() {

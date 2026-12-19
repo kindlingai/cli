@@ -1,5 +1,5 @@
 use super::*;
-use kindling_testkit_commands::{magnets, models, temp_paths};
+use kindling_testkit::commands::{magnets, models, temp_paths};
 #[test]
 fn lists_and_removes() {
     let (dir, paths) = temp_paths("ls-rm");
@@ -95,7 +95,7 @@ fn unreadable_is_configured() {
 #[test]
 fn normalizes_weights_dir() {
     let (dir, paths) = temp_paths("weights-dir");
-    let external = kindling_testkit_commands::external_weights(&dir);
+    let external = kindling_testkit::commands::external_weights(&dir);
     let st0 = weights_dir_status(&paths);
     assert!(!st0.custom);
     assert_eq!(st0.source, "default");
@@ -153,7 +153,7 @@ async fn pull_needs_p2p() {
     );
     #[cfg(unix)]
     {
-        let fake = kindling_testkit_commands::disabled_engine(&dir);
+        let fake = kindling_testkit::commands::disabled_engine(&dir);
         let err = pull_model(&paths, &fake, "kindlingai/raw-model", None, None, disabled)
             .await
             .unwrap_err()

@@ -1,7 +1,7 @@
 //! Public recipes consumption: docs/internals.md#tests-public-recipes
 use kindling_commands::recipes_cli::*;
 use kindling_core::recipe::{validate_profile_choice, validate_recipe};
-use kindling_testkit_commands::recipes::*;
+use kindling_testkit::commands::recipes::*;
 use std::{
     collections::BTreeSet,
     fs,

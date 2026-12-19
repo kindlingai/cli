@@ -1,5 +1,5 @@
 use super::*;
-use kindling_testkit_core::host::*;
+use kindling_testkit::host::*;
 use std::collections::HashMap;
 #[test]
 fn finds_first_candidate() {

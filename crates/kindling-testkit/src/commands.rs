@@ -3,6 +3,7 @@ pub mod recipes;
 #[cfg(unix)]
 pub mod update;
 
+use crate::temp_state_dir;
 use kindling_commands::control::{ControlContext, is_socket_reachable, run_control_server};
 use kindling_core::{
     machine::MachineProbe,
@@ -13,7 +14,6 @@ use kindling_core::{
     },
 };
 use kindling_runtime::supervisor::Supervisor;
-use kindling_testkit::temp_state_dir;
 use std::{
     fs,
     io::Write,

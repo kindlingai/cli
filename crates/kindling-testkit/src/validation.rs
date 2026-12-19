@@ -102,20 +102,6 @@ pub fn weights_file(value: &str) -> String {
     )
 }
 
-pub fn engine_recipes() -> [String; 3] {
-    let new_serve = engine_recipe("\n[serve]\nbrand_new = true\n");
-    let new_extra = engine_recipe(
-        "\n[weights.extra]\nnovel = \"kindlingai/x@0123456789abcdef0123456789abcdef01234567\"\n",
-    );
-    let released_only = engine_recipe("\n[serve]\nattic = true\n");
-
-    [new_serve, new_extra, released_only]
-}
-
-fn engine_recipe(extra: &str) -> String {
-    format!("{BASE}{extra}")
-}
-
 #[cfg(unix)]
 pub fn engine_keys(bin: &Path, json: &str) {
     std::fs::write(bin, format!("#!/bin/sh\necho '{json}'\n")).unwrap();

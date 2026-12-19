@@ -1,5 +1,5 @@
 use super::*;
-use kindling_testkit_commands::temp_paths;
+use kindling_testkit::commands::temp_paths;
 #[tokio::test]
 async fn reports_without_tesserax() {
     let (dir, paths) = temp_paths("doctor");
@@ -65,7 +65,7 @@ fn old_systemd_advice() {
 #[cfg(unix)]
 #[test]
 fn repair_backs_up() {
-    use kindling_testkit_commands::{backup, service_files};
+    use kindling_testkit::commands::{backup, service_files};
     let (dir, files) = service_files();
     let [(unit, _), (dropin, _)] = &files;
     let tip = restart_backoff_tip_for(InstallMode::User, &files, "systemd 249").unwrap();
