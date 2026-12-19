@@ -196,7 +196,7 @@ async fn pause_gate_rules_hours_midnight_wrap_gpu_file_proc_and_idle_dwell() {
         Client::builder().no_proxy().build().unwrap(),
     );
 
-    // 1. Cold start inside 22:00-06:00 (23:30), GPU 10% < 25%, no busy file, no proc => IDLE
+    // 1. Cold start 23:30, GPU idle, no files => IDLE.
     let ev = gate.evaluate().await;
     assert!(!ev.raw_busy);
     assert!(!ev.holding_pause);
@@ -216,7 +216,7 @@ async fn pause_gate_rules_hours_midnight_wrap_gpu_file_proc_and_idle_dwell() {
     assert!(ev.holding_pause);
     assert!(ev.reason.contains("hours:"));
 
-    // Return inside window at 22:00; idle_dwell (30s) must keep holding_pause = true until 50_000ms
+    // Back inside window: idle_dwell holds pause until 50_000ms.
     minute.store(22 * 60, Ordering::SeqCst);
     now_ms.store(25_000, Ordering::SeqCst);
     let ev = gate.evaluate().await;
@@ -236,7 +236,7 @@ async fn pause_gate_rules_hours_midnight_wrap_gpu_file_proc_and_idle_dwell() {
     assert!(!ev.raw_busy);
     assert!(!ev.holding_pause);
 
-    // 4. GPU threshold trigger: 25% >= 25% => BUSY; also check busy_sustain preemption timer (5s)
+    // 4. GPU 25% => BUSY; also check 5s busy_sustain.
     gpu_pct.store(25, Ordering::SeqCst);
     now_ms.store(60_000, Ordering::SeqCst);
     let ev = gate.evaluate().await;
@@ -490,7 +490,7 @@ fn campfire_hw_probe_json_runs_offline_without_auth() {
         Some(false)
     );
 
-    // 2. Offline --probe --json with an active file pause rule -> busy == true
+    // 2. Offline `--probe --json` with pause file: busy.
     fs::write(&busy_file, b"1").unwrap();
     let out_busy = Command::new(kindling_bin())
         .args([
@@ -760,7 +760,7 @@ async fn volunteer_loop_claim_heartbeat_execute_complete_and_preempt_release() {
     let slow_bundle = dir.join("slow-bundle");
     let busy_file = dir.join("owner.busy");
 
-    // Fast script runs ~1.4s so at least 1 heartbeat (interval 1s) fires before completion.
+    // ~1.4s script, so a 1s heartbeat fires first.
     write_mock_metal_bundle(
         &fast_bundle,
         r#"#!/bin/sh
@@ -931,7 +931,7 @@ exit 0
         assert!(st.releases.is_empty());
     }
 
-    // Cycle 2: claim slow script, then trigger owner busy file mid-job -> preempt & release!
+    // Cycle 2: busy file mid-job preempts and releases.
     let busy_trigger = busy_file.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(250)).await;

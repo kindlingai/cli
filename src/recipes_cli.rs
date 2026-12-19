@@ -71,7 +71,7 @@ impl RecipeEntry {
             .as_str()
     }
 
-    /// GPU architecture the recipe was tuned for (`tessera.arch`, e.g. `sm_120`, or a `*` glob).
+    /// Tuned GPU arch (`tessera.arch`, e.g. `sm_120` or `*` glob).
     pub fn arch(&self) -> Option<&str> {
         self.kindling
             .as_ref()?
@@ -88,9 +88,7 @@ impl RecipeEntry {
             .unwrap_or(true)
     }
 
-    /// Whether this recipe may run on a device of `device_arch`. A recipe that declares no
-    /// `tessera.arch` is arch-agnostic; one that does only matches its own architecture, so a
-    /// Blackwell-only `sm_120` recipe never lands on an `sm_86` or `sm_89` card.
+    /// Arch-agnostic without `tessera.arch`, else must match `device_arch`.
     pub fn matches_arch(&self, device_arch: &str) -> bool {
         self.arch()
             .is_none_or(|want| crate::recipe::glob_match(want, device_arch))
@@ -276,8 +274,7 @@ fn build_recipes_http_client(origin: &RepoOrigin) -> Result<Client> {
         .context("failed to build HTTP client for recipes")
 }
 
-/// Loads `index.json` from the configured recipe repository, caching it under
-/// `<state>/cache/recipes/`.
+/// Loads the repository's `index.json`, caching under `<state>/cache/recipes/`.
 pub async fn fetch_index(
     paths: &Paths,
     repo: Option<&str>,
@@ -317,8 +314,7 @@ pub async fn fetch_index(
         return parse_index(&cached);
     }
 
-    // Use fresh cache for GitHub default remote within TTL (skip TTL short-circuit for
-    // localhost HTTP servers so tests always observe updates immediately).
+    // TTL cache for remotes only, so localhost tests see updates.
     let use_ttl_cache = !matches!(origin, RepoOrigin::HttpBase(_));
     if use_ttl_cache
         && let Ok(meta) = fs::metadata(&cache_file)
@@ -396,8 +392,7 @@ pub struct ListFilters {
     pub hardware: Option<String>,
     pub backend: Option<String>,
     pub model: Option<String>,
-    /// Device architecture to auto-select for: keeps recipes that run on it and drops
-    /// `tessera.auto_select = false` recipes.
+    /// Auto-select for this arch, dropping `auto_select = false` recipes.
     pub arch: Option<String>,
     pub include_retired: bool,
 }
@@ -572,8 +567,7 @@ pub struct FetchResult {
     pub copied_env: bool,
 }
 
-/// Fetches a recipe folder into `out_dir` (default `./<id>`), matching `@kindlingai/recipe`
-/// parity including `--history`, `--ref`, `--repo`, and `.env.example` -> `.env` copy.
+/// Like `@kindlingai/recipe`: `--history`, `--ref`, `--repo`, `.env.example`->`.env`.
 pub async fn fetch_recipe_folder(
     paths: &Paths,
     target: &str,
@@ -587,6 +581,7 @@ pub async fn fetch_recipe_folder(
     let index = fetch_index(paths, repo, git_ref).await?;
     let entry = find_recipe(&index, target)?.clone();
 
+    // Default destination is `./<id>`.
     let dest = match out_dir {
         Some(p) => p,
         None => PathBuf::from(&entry.id),
@@ -953,8 +948,7 @@ pub struct ResolvedRecipe {
     pub entry: Option<RecipeEntry>,
 }
 
-/// Resolves a CLI target (`<path-to-toml>`, `<recipe-dir>`, `<owner/repo@40-hex>`,
-/// or `<recipe-id>`) into validated `recipe.toml` text and a clean `model_name`.
+/// Target: TOML path, dir, `owner/repo@<40-hex>`, or recipe ID.
 pub async fn resolve_recipe_target(
     paths: &Paths,
     target: &str,
@@ -1069,7 +1063,7 @@ pub struct RecipeSizeSummary {
     pub raw: serde_json::Value,
 }
 
-/// Runs `tesserax --recipe <dir> size` on a local recipe file/directory or recipe ID.
+/// `tesserax size` on a recipe file, directory or ID.
 pub async fn run_recipe_size(
     paths: &Paths,
     tesserax_bin: &Path,
@@ -1322,8 +1316,7 @@ slots = 2
         );
         assert_eq!(by_hw.len(), 2);
 
-        // Arch-aware selection keeps Blackwell-only recipes off older cards and honors
-        // `auto_select = false` for explicit-only variants.
+        // Arch filtering also honors `auto_select = false`.
         let arch_ids = |arch: &str| -> Vec<String> {
             filter_recipes(
                 &index,

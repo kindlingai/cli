@@ -55,7 +55,7 @@ static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_paths(prefix: &str) -> (PathBuf, Paths) {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    // Keep path short so Unix domain socket paths stay well under macOS's 104-byte sun_path limit.
+    // Short path: macOS caps socket `sun_path` at 104 bytes.
     let base = if cfg!(target_os = "macos") {
         PathBuf::from("/tmp")
     } else {
@@ -529,7 +529,7 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
     assert!(!mgr.is_encoder_running().await);
     assert_eq!(work_line_count(&paths), 0);
 
-    // 2. Active cluster rank / blocking instance blocks donation even when idle.
+    // 2. A blocking instance stops donation even when idle.
     idle.set(true);
     sup_view.set_blocking(true);
     mgr.step(&mut shutdown_rx).await;
@@ -537,7 +537,7 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
     assert!(!mgr.is_encoder_running().await);
     sup_view.set_blocking(false);
 
-    // 3. Outside allowed hours (midnight-wrapping 22:00..07:00 = 1320..420) blocks at 10:00 (600).
+    // 3. Outside 22:00..07:00 (wraps midnight) blocks at 10:00.
     let hours_spec = DesiredDonate {
         encoder_version: "a".repeat(40),
         pct: 50,
@@ -552,7 +552,7 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
     assert_eq!(mgr.current_state().await, DonateState::Waiting);
     assert!(!mgr.is_encoder_running().await);
 
-    // Move local time to 23:00 (1380 min, inside 1320..420 wrap) -> should start encoding!
+    // 23:00 is inside the window, so encoding starts.
     clock.set_minute(1380);
     mgr.step(&mut shutdown_rx).await;
     assert_eq!(mgr.current_state().await, DonateState::Encoding);
@@ -562,7 +562,7 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
     let key_mode = fs::metadata(mgr.key_file()).unwrap().permissions().mode() & 0o777;
     assert_eq!(key_mode, 0o600);
 
-    // Wait briefly for fake_exlr8enc to append at least one "work" line.
+    // Wait for fake_exlr8enc to append a "work" line.
     let deadline = Instant::now() + Duration::from_secs(3);
     while work_line_count(&paths) == 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -594,10 +594,9 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
                 && pair[1] == root.join("campfire/shared-hess").to_str().unwrap())
     );
 
-    // 4. 50% duty cycle stops after 1800 active seconds in an hour and resumes at next hour.
-    // Use no hours restriction so clock.advance cleanly crosses the hour boundary.
+    // 4. 50% duty cycle: stop at 1800s/hour, resume next hour.
     mgr.apply_desired(Some(spec.clone())).await;
-    // Advance 3 chunks of 500s (each triggers no listen since < 600s) then 300s => total 1800s.
+    // 3x500s (under 600s listen) + 300s = 1800s.
     for _ in 0..3 {
         clock.advance(500);
         mgr.step(&mut shutdown_rx).await;
@@ -615,20 +614,20 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
         .unwrap();
     assert!(persisted >= 1000);
 
-    // Advance into the next clock hour (past 3600s from 36000 -> 39600).
+    // Advance into the next clock hour.
     clock.advance(1850);
     mgr.step(&mut shutdown_rx).await;
     assert_eq!(mgr.current_state().await, DonateState::Encoding);
     assert!(!mgr.busy_file().exists());
 
-    // 5. GPU at 40% blocks on next listen (after LISTEN_EVERY = 600s).
+    // 5. GPU at 40% blocks on next listen (600s).
     gpu.set(Some(40));
     clock.advance(600);
     mgr.step(&mut shutdown_rx).await;
     assert_eq!(mgr.current_state().await, DonateState::Paused);
     assert!(mgr.busy_file().exists());
 
-    // Even if GPU drops back to 2% before IDLE_WINDOW (600s) elapses, still blocked.
+    // Still blocked at 2% until IDLE_WINDOW (600s) passes.
     gpu.set(Some(2));
     clock.advance(300);
     mgr.step(&mut shutdown_rx).await;
@@ -639,7 +638,7 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
     mgr.step(&mut shutdown_rx).await;
     assert_eq!(mgr.current_state().await, DonateState::Encoding);
 
-    // 6. desired.donate = null kills the process, calls DELETE /api/claims, and removes key/hf/work.
+    // 6. `donate = null` kills, deletes claims, removes key/hf/work.
     mgr.apply_desired(None).await;
     assert_eq!(mgr.current_state().await, DonateState::Off);
     assert!(!mgr.is_encoder_running().await);
@@ -851,12 +850,12 @@ async fn donate_crash_backoff_5_exits_error_and_key_401_unsupported() {
         assert_eq!(mgr.current_state().await, DonateState::Unsupported);
     }
 
-    // 2. 5 exits within an hour => DonateState::Error (with 60s backoff between restarts).
+    // 2. 5 exits/hour means `Error` (60s restart backoff).
     {
         site_state.lock().unwrap().key_status = 200;
         site_state.lock().unwrap().issued_key = "eq_crash_key".to_string();
 
-        // Write a tiny shell script that exits 1 immediately as the fake encoder.
+        // Fake encoder that exits 1 immediately.
         let crash_bin = root.join("crash-exlr8enc.sh");
         fs::write(&crash_bin, "#!/bin/sh\nexit 1\n").unwrap();
         fs::set_permissions(&crash_bin, fs::Permissions::from_mode(0o755)).unwrap();
@@ -956,7 +955,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
         Arc::clone(&metrics),
     );
 
-    // Start one running fake_tesserax instance so proxy forwards a real request.
+    // A running fake instance so proxy forwards a real request.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -1061,7 +1060,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // Send a proxied chat request and verify busy file appears within 100 ms.
+    // A proxied chat must write the busy file within 100ms.
     let t0 = Instant::now();
     let resp = client
         .post(format!("http://127.0.0.1:{proxy_port}/v1/chat/completions"))
@@ -1090,8 +1089,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
         "encoder must not produce work while busy file exists"
     );
 
-    // Also verify watchdog stops donation encoder FIRST before touching running instance!
-    // Unpause encoder again so it's running.
+    // Watchdog stops the encoder first. Unpause it.
     donate.step(&mut shutdown_rx).await;
     assert!(donate.is_encoder_running().await);
     let low_mem = FakeMemoryReader::new(100);
@@ -1217,7 +1215,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
         .await;
     assert_eq!(loader.state().await, LoaderState::Error);
 
-    // 2. Start loader with one valid peer + one off-network peer, one non-gated + one gated instance.
+    // 2. One valid and one off-network peer; gated and non-gated.
     let open_inst = DesiredInstance {
         instance_id: "open00000001".to_string(),
         start_seq: 1,
@@ -1286,7 +1284,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
         Value::String("192.168.50.20:7762".to_string())
     );
 
-    // Verify catalog.toml is valid model-loader v0.2.0 schema and excludes gated repo.
+    // catalog.toml is valid model-loader v0.2.0, excluding gated repos.
     let cat_raw = fs::read_to_string(loader.catalog_file()).unwrap();
     let cat: LoaderCatalog = toml::from_str(&cat_raw).unwrap();
     assert_eq!(cat.models.len(), 1);
@@ -1298,7 +1296,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
         Some("Qwen/Qwen3-0.6B")
     );
 
-    // Verify PUT /requests/{name} and GET /catalog on the unix socket work.
+    // Verify `PUT /requests/{name}` and `GET /catalog` over the socket.
     {
         let mut s = UnixStream::connect(loader.socket_file()).unwrap();
         let body = r#"{"model":"Qwen--Qwen3-0.6B"}"#;
@@ -1312,7 +1310,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
         assert!(out.contains("200 OK"), "PUT /requests failed: {out}");
     }
 
-    // Now apply desired state with both open and gated instances to Supervisor.
+    // Now apply open and gated instances to Supervisor.
     supervisor
         .apply_desired(DesiredState {
             instances: vec![open_inst.clone(), gated_inst.clone()],
@@ -1356,7 +1354,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
     let scanned = scan_weights_dir(&paths);
     assert_eq!(scanned.get("Qwen/Qwen3-0.6B"), Some(&4096));
 
-    // Remove weights when not in desired_instances -> sends DELETE /requests/Qwen--Qwen3-0.6B & removes dir.
+    // Undesired weights: `DELETE /requests/...` and remove the dir.
     let removed = process_remove_weights(
         &paths,
         &["Qwen/Qwen3-0.6B".to_string()],
@@ -1412,7 +1410,7 @@ async fn standalone_gate_allows_rests_and_pauses_without_a_child() {
     assert_eq!(gate.tick(&mut shutdown).await, DonateState::Encoding);
     assert!(!gate.busy_file().exists());
 
-    // 50% duty cycle: 1800 active seconds in the hour, then rest with the busy file written.
+    // 1800 active seconds, then rest with busy file written.
     for secs in [500, 500, 500, 300] {
         clock.advance(secs);
         gate.tick(&mut shutdown).await;
@@ -1421,7 +1419,7 @@ async fn standalone_gate_allows_rests_and_pauses_without_a_child() {
     assert!(gate.busy_file().exists());
     assert_eq!(gate.active_s_total().await, 1800);
 
-    // Next hour: encoding again, then another GPU workload pauses it at the next listen.
+    // Next hour encodes again until another GPU workload appears.
     clock.advance(1850);
     assert_eq!(gate.tick(&mut shutdown).await, DonateState::Encoding);
     gpu.set(Some(40));

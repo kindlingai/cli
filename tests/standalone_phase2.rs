@@ -26,7 +26,7 @@ static FAKE_TESSERAX_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    // Keep path short so Unix control.sock fits well within sun_path limits.
+    // Short path keeps control.sock within sun_path limits.
     let dir = std::env::temp_dir().join(format!("kd-p2-{label}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
@@ -233,14 +233,14 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
     let proxy_port = pick_free_port();
     let tesserax = fake_tesserax_bin();
 
-    // Seed local.toml with proxy port so daemon binds a free test port.
+    // Seed local.toml with a free test proxy port.
     fs::write(
         state_dir.join("local.toml"),
         format!("version = 1\n\n[settings]\nbind = \"127.0.0.1\"\nport = {proxy_port}\n"),
     )
     .unwrap();
 
-    // Start standalone daemon (NO token, unreachable Portal URL to prove zero Portal auth needed).
+    // Tokenless with unreachable Portal proves standalone auth-free operation.
     let child = Command::new(kindling_bin())
         .args(["system", "daemon", "run", "--state-dir"])
         .arg(&state_dir)
@@ -278,7 +278,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
     assert_eq!(ds_json["status"]["mode"], "standalone");
     assert_eq!(ds_json["status"]["linked"], false);
 
-    // Write a local recipe file and serve it detached via `kindling serve -d`.
+    // Serve a local recipe detached via `kindling serve -d`.
     let recipe_file = base.join("standalone-alpha.toml");
     fs::write(&recipe_file, sample_recipe("standalone-alpha")).unwrap();
 
@@ -320,7 +320,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
         "standalone-alpha never appeared on OpenAI proxy /v1/models"
     );
 
-    // `kindling status --json` (and its `ps` alias) shows the running instance with model_name.
+    // `status --json` shows the running instance's model_name.
     let status_out = Command::new(kindling_bin())
         .args(["status", "--json", "--state-dir"])
         .arg(&state_dir)
@@ -381,7 +381,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
     let ps_after_json: Value = serde_json::from_slice(&ps_after.stdout).unwrap();
     assert_eq!(ps_after_json["instances"].as_array().unwrap().len(), 0);
 
-    // Once <state>/token exists (linked machine), `kindling serve -d` must refuse cleanly.
+    // With <state>/token (linked), `serve -d` must refuse cleanly.
     fs::write(state_dir.join("token"), "kdm_linked_test\n").unwrap();
     let linked_serve = Command::new(kindling_bin())
         .args(["serve"])
@@ -397,8 +397,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
         "expected Portal guidance on linked serve -d, got: {stderr}"
     );
 
-    // `kindling models hf-token set|status|clear` works via control.sock even when linked,
-    // and piped stdin stays silent (no interactive prompt on stderr).
+    // `hf-token` works via control.sock when linked, silent when piped.
     let mut hf_set = Command::new(kindling_bin())
         .args(["models", "hf-token", "set", "--state-dir"])
         .arg(&state_dir)
@@ -458,7 +457,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
     assert!(status.success(), "daemon should exit cleanly on stop");
     assert!(!sock.exists(), "control.sock should be removed on shutdown");
 
-    // `kindling status --json` works cleanly even when the daemon is stopped.
+    // `status --json` works with the daemon stopped.
     let stopped_status = Command::new(kindling_bin())
         .args(["status", "--json", "--state-dir"])
         .arg(&state_dir)
@@ -968,7 +967,7 @@ fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
         "{local}"
     );
 
-    // The daemon must hand the profile to size, fetch and serve.
+    // The daemon must pass the profile to every verb.
     for verb in ["size", "fetch", "serve"] {
         assert!(
             wait_for_log_line(&log, &format!("--profile fast {verb}")),
@@ -1030,7 +1029,7 @@ fn detached_live_serve_needs_engine_0_8_0_and_enables_realtime_locally() {
             .unwrap()
     };
 
-    // An older installed engine must be refused even when the compiled-in pin supports live.
+    // Old installed engines are refused despite a newer compiled pin.
     let out = serve("0.7.7");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
@@ -1085,7 +1084,7 @@ fn foreground_serve_checks_fit_before_tesserax_serve() {
         cmd
     };
 
-    // 200 GiB needed on a fake device with 100 GiB free: refused before `serve` or `fetch`.
+    // 200 GiB need, 100 free: refused before serve/fetch.
     let out = serve(200, &[]).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
@@ -1107,7 +1106,7 @@ fn foreground_serve_checks_fit_before_tesserax_serve() {
         "tesserax serve/fetch started despite a failed preflight:\n{argv}"
     );
 
-    // A fitting recipe passes the preflight and then starts `serve` with the same profile.
+    // A fitting recipe then starts `serve` with that profile.
     let _child = ChildGuard(serve(10, &["--budget-gb", "16"]).spawn().unwrap());
     assert!(
         wait_for_log_line(&log, "--profile fast serve"),

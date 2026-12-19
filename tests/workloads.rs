@@ -238,7 +238,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     assert_eq!(p1.buckets[0].busy_ms, 120);
     assert_eq!(p1.buckets[0].by_key.get("key_11223344"), Some(&1));
 
-    // If sync fails (no ack), the next prepare_sync_buckets still re-emits it.
+    // Unacked syncs are re-emitted by the next prepare.
     let p1_retry = store.prepare_sync_buckets(t1_ms + 10_000).await;
     assert_eq!(p1_retry.buckets.len(), 1);
 
@@ -250,7 +250,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
         "idle active bucket must not resend after ack"
     );
 
-    // 2. Record 2nd request and simulate a 3rd request arriving while sync is in flight.
+    // 2. A third request arrives while sync is in flight.
     let t2_ms = (bucket0_s + 40) * 1000;
     store.begin_busy("inst00000001", t2_ms).await;
     store.end_busy("inst00000001", t2_ms + 200).await;
@@ -271,7 +271,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     assert_eq!(p2.buckets[0].routes[0].r2xx, 2);
     assert_eq!(p2.buckets[0].busy_ms, 320);
 
-    // Request #3 (400 error) lands before p2 is acked; errors do not add busy_ms or ttfb_hist.
+    // Request #3 (400) precedes the ack; no busy_ms/ttfb_hist.
     let t3_ms = (bucket0_s + 50) * 1000;
     store
         .end_request(
@@ -286,7 +286,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
         .await;
     store.ack_sync_buckets(&p2).await;
 
-    // Because request #3 bumped revision past p2's acked revision, it is NOT lost.
+    // Request #3 bumped the revision, so it's not lost.
     let p3 = store.prepare_sync_buckets(t3_ms + 1_000).await;
     assert_eq!(p3.buckets.len(), 1);
     assert_eq!(p3.buckets[0].routes[0].r2xx, 2);
@@ -294,7 +294,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     assert_eq!(p3.buckets[0].busy_ms, 320);
     store.ack_sync_buckets(&p3).await;
 
-    // 3. Roll past the 300 s boundary: bucket0 seals into unsent with exact cumulative totals.
+    // 3. Past 300s, bucket0 seals with exact cumulative totals.
     let after_rollover_ms = (bucket0_s + BUCKET_SECS + 5) * 1000;
     let p_sealed = store.prepare_sync_buckets(after_rollover_ms).await;
     assert_eq!(p_sealed.buckets.len(), 1);
@@ -522,7 +522,7 @@ async fn workloads_all_six_routes_dispatched_and_recorded_in_live_usage() {
     );
     let _ = resp.text().await.unwrap();
 
-    // Allow spawned end_request tasks to settle, then verify live usage captures all 6 workloads.
+    // Let end_request tasks settle; verify all 6 workloads.
     tokio::time::sleep(Duration::from_millis(150)).await;
     let live = metrics.prepare_sync_buckets(now_epoch_ms()).await;
 
@@ -717,7 +717,7 @@ async fn workloads_dual_transcribe_multipart_model_routing() {
         Some("asr-b")
     );
 
-    // 4. Unknown multipart `model` returns 404 listing both running transcribe models.
+    // 4. Unknown `model` 404s, listing both transcribe models.
     let b4 = "----KindlingAsrUnknown";
     let body_u = build_multipart_body(
         b4,
@@ -881,7 +881,7 @@ async fn workloads_live_usage_delivered_over_agent_sync_before_bucket_rollover()
 
     wait_for_running_models(proxy_port, &["live-llm"]).await;
 
-    // Send one request and verify FakePortal receives the live bucket within seconds (no 5m wait).
+    // The live bucket must arrive in seconds, not 5m.
     let client = Client::builder().no_proxy().build().unwrap();
     let resp = client
         .post(format!("http://127.0.0.1:{proxy_port}/v1/chat/completions"))
@@ -917,7 +917,7 @@ async fn workloads_live_usage_delivered_over_agent_sync_before_bucket_rollover()
         "expected FakePortal to receive live in-progress usage bucket over agent sync"
     );
 
-    // Wait for one more idle sync and confirm no duplicate bucket is sent while idle.
+    // An idle sync must not resend the bucket.
     let count_before = received_syncs.lock().await.len();
     let idle_deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < idle_deadline {
@@ -1107,7 +1107,7 @@ image_size = 640
         Some("yolo26s-pose")
     );
 
-    // 5. Missing `model` when 2 detect models run returns 404 listing both models
+    // 5. Missing `model` with 2 detectors: 404 listing both.
     let resp = client
         .post(&url)
         .header(CONTENT_TYPE, "image/jpeg")

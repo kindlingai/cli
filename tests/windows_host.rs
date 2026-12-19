@@ -1,4 +1,4 @@
-//! Host probes that have a Windows arm. Every case runs on every OS.
+//! Host probes with Windows arms, run on every OS.
 
 use kindling::machine::{detect_backend_from_fs, disk_free_bytes, get_hostname};
 

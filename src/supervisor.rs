@@ -136,7 +136,7 @@ struct ManagedInstance {
     state: InstanceState,
     reason: Option<InstanceReason>,
     progress: Option<FetchProgress>,
-    /// When the current load attempt began, spawn and pre-port time included.
+    /// Start of this load attempt, including spawn and pre-port.
     load_started: Option<Instant>,
     resident_bytes: u64,
     load_seconds: Option<f64>,
@@ -164,7 +164,7 @@ impl ManagedInstance {
         }
     }
 
-    /// Fetch progress as stored; load progress only while `Loading`, with the time since load start.
+    /// Fetch progress, or timed load progress while `Loading`.
     fn progress_status(&self) -> Option<FetchProgress> {
         let p = self.progress.as_ref()?;
         if p.phase.is_none() {
@@ -232,9 +232,7 @@ pub struct Supervisor {
     last_desired: RwLock<Option<DesiredState>>,
 }
 
-/// RAII GPU quiesce lock held while a `pause_running = true` tune job executes.
-/// Stops active serving instances on acquisition, prevents new instances from starting
-/// while held, and automatically reconciles the last desired state on release or drop.
+/// Tune GPU lock: stops instances, restores desired state on drop.
 pub struct TuneQuiesceGuard {
     supervisor: Arc<Supervisor>,
     _lock: Option<OwnedMutexGuard<()>>,
@@ -408,10 +406,7 @@ impl Supervisor {
         self.tune_quiesced.load(Ordering::SeqCst)
     }
 
-    /// Acquires the exclusive GPU quiesce lock for a tune run: gracefully stops all
-    /// currently active serving instances (preserving `last_desired` and `halted`),
-    /// waits briefly for VRAM teardown, and blocks starting new instances until the
-    /// returned `TuneQuiesceGuard` is released or dropped.
+    /// Stops and blocks instances. Keeps `last_desired`/`halted`.
     pub async fn acquire_tune_quiesce(self: &Arc<Self>) -> TuneQuiesceGuard {
         let lock_guard = Arc::clone(&self.tune_quiesce_lock).lock_owned().await;
         let stopped_any = {
@@ -446,6 +441,7 @@ impl Supervisor {
             had_active
         };
 
+        // Let VRAM teardown settle.
         if stopped_any {
             tokio::time::sleep(TUNE_QUIESCE_SETTLE).await;
         }
@@ -521,8 +517,7 @@ impl Supervisor {
         if inst.gated {
             return None;
         }
-        // A fully downloaded pin in the managed cache serves the launch directly. The loader
-        // store is a separate cache, so using it here would fetch the same files again.
+        // Managed cache pins serve directly, loader store would refetch.
         if let Ok(validated) = validate_recipe(&inst.recipe_toml)
             && !validated.pinned_repos.is_empty()
             && !validated.has_p2p_only_weights()
@@ -655,7 +650,7 @@ impl Supervisor {
         scan_weights_dir(&self.paths)
     }
 
-    /// Returns cached weight directory sizes, refreshing at most every 5 minutes.
+    /// Cached weight sizes, refreshed at most every 5 minutes.
     pub async fn cached_weights(&self) -> BTreeMap<String, u64> {
         {
             let cache = self.weights_cache.read().await;
@@ -680,8 +675,7 @@ impl Supervisor {
         let desired_tune = desired.tune.clone();
         self.apply_desired_core(desired).await;
 
-        // Reconcile optional Portal-dispatched tune job outside `reconcile_lock` so
-        // acquiring/releasing the GPU quiesce lock never deadlocks with `apply_desired`.
+        // Tune runs outside `reconcile_lock` to avoid deadlock with `apply_desired`.
         if let Some(tune) = self.tune.read().await.clone() {
             tune.apply_desired(desired_tune).await;
         }
@@ -690,13 +684,11 @@ impl Supervisor {
     async fn apply_desired_core(self: &Arc<Self>, desired: DesiredState) {
         crate::machine::use_engine(&self.tesserax_bin, &self.paths).await;
         {
-            // The control socket and local.toml watcher can apply the same change concurrently.
-            // Serialize through admission and task registration without blocking status readers.
+            // Serialize control socket and watcher applies, without blocking status.
             let _guard = self.reconcile_lock.lock().await;
             *self.last_desired.write().await = Some(desired.clone());
 
-            // Update settings and notify proxy listener if bind or port changed.
-            // Use `send_replace` so the channel updates even before `run_proxy` subscribes.
+            // `send_replace` updates even before `run_proxy` subscribes.
             {
                 let mut cur = self.settings.write().await;
                 let changed = *cur != desired.settings;
@@ -716,15 +708,14 @@ impl Supervisor {
                 .apply(desired.local_network)
                 .await;
 
-            // Filter and store LAN router routes (local interface networks only; loopback allowed in debug builds).
+            // Keep only LAN routes on local interfaces (debug: loopback too).
             let local_ifaces = interfaces();
             let filtered_router = desired
                 .router
                 .map(|spec| filter_router_spec(spec, &local_ifaces, cfg!(debug_assertions)));
             *self.router.write().await = filtered_router;
 
-            // Pinned downloads. Revisions used by a desired or still-running instance are
-            // protected from removal until this apply finishes.
+            // Desired and running revisions are protected until apply finishes.
             let desired_in_use = in_use_revisions(&desired.instances);
             let mut in_use = desired_in_use.clone();
             in_use.extend(in_use_revisions(
@@ -734,8 +725,7 @@ impl Supervisor {
             self.downloads.set_p2p(p2p_env);
             self.downloads.apply(desired.downloads.as_deref(), in_use);
 
-            // Process requested weight removals (only valid, unused, unpinned repos) and refresh
-            // cache immediately.
+            // Remove requested unused, unpinned weights, then refresh the cache.
             if !desired.remove_weights.is_empty()
                 && process_remove_weights(
                     &self.paths,
@@ -747,14 +737,12 @@ impl Supervisor {
                 self.refresh_weights().await;
             }
 
-            // Update optional managed mentat mesh before loader and cluster instances so
-            // model-loader and tesserax ranks can immediately use its endpoint.
+            // Mesh first, so loader and tesserax ranks use its endpoint.
             if let Some(mentat) = self.mentat.read().await.clone() {
                 mentat.apply_desired(desired.mentat.clone()).await;
             }
 
-            // Update optional model-loader (Phase 10) before launching instances so non-gated instances
-            // can immediately see the updated catalog/state.
+            // Loader before launches, so non-gated instances see its state.
             if let Some(loader) = self.loader.read().await.clone() {
                 let loader_spec = desired.model_loader.clone().map(|mut spec| {
                     if spec.p2p.is_none() {
@@ -809,8 +797,7 @@ impl Supervisor {
                 let _ = h.await;
             }
 
-            // While an exclusive GPU tune lock is held, keep `last_desired` updated but
-            // defer starting or restarting any serving instances until the lock releases.
+            // Under tune lock, record `last_desired` but start nothing.
             if self.tune_quiesced.load(Ordering::SeqCst) {
                 self.downloads.set_in_use(desired_in_use);
             } else {
@@ -825,8 +812,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Check if already running/tracked with identical spec, or differing only in cluster.launch_at.
-                    // Re-evaluate `hf_token_missing` if the user has since added an HF token.
+                    // Same spec (ignoring `launch_at`)? Recheck `hf_token_missing` if token added.
                     let handled_existing = {
                         let mut map = self.instances.write().await;
                         if let Some(existing) = map.get_mut(&inst.instance_id) {
@@ -854,7 +840,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Stop previous runner for this instance_id if config or start_seq changed.
+                    // Stop the previous runner if config or start_seq changed.
                     let prev_handle = {
                         let mut map = self.instances.write().await;
                         if let Some(mut old) = map.remove(&inst.instance_id) {
@@ -875,7 +861,7 @@ impl Supervisor {
                         let _ = h.await;
                     }
 
-                    // If previously halted by the daemon at this start_seq (or higher), do not restart.
+                    // A daemon halt at this start_seq or higher sticks.
                     let halted_rec = self.halted.read().await.get(&inst.instance_id).cloned();
                     if let Some(rec) = halted_rec {
                         if inst.start_seq <= rec.start_seq {
@@ -922,7 +908,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Validate recipe, knobs, and cluster spec before touching disk or spawning anything.
+                    // Validate everything before touching disk or spawning.
                     let validated = match validate_recipe(&inst.recipe_toml) {
                         Ok(v) => v,
                         Err(err) => {
@@ -1055,8 +1041,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // A live recipe needs the installed engine to be new enough whatever the
-                    // desired state says, since an older engine refuses `--task live` at launch.
+                    // Older engines refuse `--task live` at launch, whatever desired says.
                     let engine_refusal = match &inst.min_tesserax {
                         Some(min_ver) if !version_satisfies(&self.tesserax_version, min_ver) => {
                             Some(format!(
@@ -1200,7 +1185,7 @@ impl Supervisor {
                         }
                     };
 
-                    // Disk space check before `fetch`: require disk_bytes + 5 GiB if uncached.
+                    // Uncached `fetch` needs disk_bytes + 5 GiB free.
                     if let Err(detail) = check_disk_space(
                         &self.paths,
                         &validated.repos,
@@ -1249,8 +1234,7 @@ impl Supervisor {
                         ..Default::default()
                     };
 
-                    // Insert `Fetching` entry BEFORE spawning so `supervise_instance` always finds
-                    // its entry and subsequent instances in this batch count its budget.
+                    // Insert `Fetching` before spawning, so budgets count it immediately.
                     {
                         let mut map = self.instances.write().await;
                         map.insert(
@@ -1298,8 +1282,7 @@ impl Supervisor {
         }
     }
 
-    /// Stops the most recently started active (`fetching|loading|running`) instance due to
-    /// memory pressure, marks it `stopped`/`low_memory`, and records it in `halted.json`.
+    /// Stops the newest active instance as `low_memory`, recording the halt.
     pub async fn stop_newest_for_low_memory(&self, grace: Duration) -> Option<String> {
         let target = {
             let mut map = self.instances.write().await;
@@ -1345,8 +1328,7 @@ impl Supervisor {
     }
 
     pub async fn stop_all(&self) {
-        // Clear `last_desired` before stopping any active tune job so releasing its
-        // quiesce guard during shutdown never restarts serving instances.
+        // Clear first, so dropping tune's guard can't restart instances.
         *self.last_desired.write().await = None;
         if let Some(tune) = self.tune.read().await.clone() {
             tune.stop().await;
@@ -1482,7 +1464,7 @@ impl Supervisor {
         {
             let previous = inst.state;
             f(inst);
-            // Report readiness immediately instead of waiting for the next portal heartbeat.
+            // Report readiness now, not at the next heartbeat.
             if previous != inst.state && inst.state == InstanceState::Running {
                 self.sync_wake.notify_one();
             }
@@ -1581,7 +1563,7 @@ impl Supervisor {
             }
         }
 
-        // Cluster instances wait for synchronized `launch_at`, spawn once, and never locally restart.
+        // Clusters wait for `launch_at`, spawn once, never restart locally.
         if let Some(cluster) = inst.cluster.clone() {
             self.supervise_cluster_rank(inst, cluster, model_name, need_bytes, stop_rx, launch_rx)
                 .await;
@@ -1688,7 +1670,7 @@ impl Supervisor {
                 )
             });
 
-            // Wait for port file and /health == 200, then wait for exit or stop.
+            // Await port file and `/health` 200, then exit or stop.
             let mut ready = false;
             let mut bound_port: Option<u16> = None;
             let mut trace = LoadTrace::new(load_start);
@@ -2024,7 +2006,7 @@ impl Supervisor {
         let mut registered_metrics = false;
 
         if let Some(ref key) = internal_key {
-            // Rank 0: wait for port file and /health == 200, then run until exit or stop.
+            // Rank 0: await port file and `/health`, run until exit/stop.
             let mut ready = false;
             let mut bound_port: Option<u16> = None;
             let mut trace = LoadTrace::new(load_start);
@@ -2138,7 +2120,7 @@ impl Supervisor {
             return;
         }
 
-        // Any exit of a launched cluster process: no local restart, record rank_exit in halted.json.
+        // Cluster exits never restart locally: record `rank_exit` as halted.
         self.record_halted(
             &id,
             inst.start_seq,
@@ -2408,8 +2390,7 @@ impl Supervisor {
             return false;
         }
 
-        // Keep the budget reserved during backoff. The next fetch or serve attempt
-        // clears the reason; only exhausting the retry limit is terminal.
+        // Keep budget. Next attempt clears reason. Retry limit: terminal.
         self.update_instance(id, |m| {
             if m.state == InstanceState::Running {
                 m.state = InstanceState::Loading;
@@ -2532,7 +2513,7 @@ pub fn version_satisfies(bundled: &str, min_required: &str) -> bool {
     cur >= req
 }
 
-/// Answer of a child's `/health`. `Loading` carries the open step when the body names one.
+/// A child's `/health` answer. `Loading` carries any open step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Health {
     Ready,
@@ -2540,7 +2521,7 @@ enum Health {
     Down,
 }
 
-/// Phase timings of one load, written next to the instance log for performance investigations.
+/// One load's phase timings, logged for performance investigations.
 #[derive(Serialize)]
 struct LoadTrace {
     #[serde(skip)]
@@ -2598,7 +2579,7 @@ impl FetchProgress {
     }
 }
 
-/// Phase of a load step, from its name's first word. A prefix match keeps model names out of it.
+/// Phase from the first word, so model names can't match.
 fn phase_of(name: &str) -> Option<LoadPhase> {
     let starts = |p: &str| {
         name.get(..p.len())
@@ -2615,8 +2596,7 @@ fn phase_of(name: &str) -> Option<LoadPhase> {
     }
 }
 
-/// The step to show from a `/health` 503 body: the deepest open step with a known total, else the
-/// deepest open step with `total` 0. `None` when the body lists no usable step.
+/// Deepest open step from a 503 body, preferring known totals.
 fn load_progress(body: &Value) -> Option<FetchProgress> {
     struct Step<'a> {
         id: u64,

@@ -116,9 +116,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run a model interactively / one-shot, or start the daemon when invoked with no model in service mode.
+    /// Run interactively/one-shot, or start daemon (service mode, no model).
     Run {
-        /// Recipe ID, local recipe TOML/directory, or pinned Hugging Face repo (`owner/name@<sha>`).
+        /// Recipe ID, recipe TOML/directory, or pinned HF `owner/name@<sha>`.
         model: Option<String>,
         /// Optional one-shot prompt (omit for interactive chat or foreground serving).
         prompt: Option<String>,
@@ -146,7 +146,7 @@ enum Commands {
         /// Override served model name.
         #[arg(long)]
         name: Option<String>,
-        /// Default reasoning effort for requests that do not set one (e.g. `low`, `high`).
+        /// Default reasoning effort for requests that set none (`low`, `high`).
         #[arg(long)]
         default_reasoning_effort: Option<String>,
         /// Override recipes repository (e.g. `owner/repo`, local path, or HTTP URL).
@@ -168,11 +168,11 @@ enum Commands {
         #[arg(long)]
         tesserax: Option<PathBuf>,
     },
-    /// Serve a model over an OpenAI-compatible HTTP API (foreground or detached via local daemon).
+    /// Serve an OpenAI-compatible HTTP API, foreground or detached via daemon.
     Serve {
-        /// Recipe ID, local recipe TOML/directory, or pinned Hugging Face repo (`owner/name@<sha>`).
+        /// Recipe ID, recipe TOML/directory, or pinned HF `owner/name@<sha>`.
         model: String,
-        /// Run in the background via the local Kindling daemon (`local.toml` / `control.sock`).
+        /// Run detached via the local daemon (`local.toml`/`control.sock`).
         #[arg(short = 'd', long = "detach")]
         detach: bool,
         /// Bind host address.
@@ -199,11 +199,10 @@ enum Commands {
         /// Override served model name.
         #[arg(long)]
         name: Option<String>,
-        /// Default reasoning effort for requests that do not set one (e.g. `low`, `high`).
+        /// Default reasoning effort for requests that set none (`low`, `high`).
         #[arg(long)]
         default_reasoning_effort: Option<String>,
-        /// Memory budget in GiB for this instance (0 = auto). Not available with `-d` on a
-        /// Portal-linked machine, where Portal sizes the instance.
+        /// Memory budget GiB (0 = auto). Portal-linked `-d` rejects it.
         #[arg(long)]
         budget_gb: Option<u64>,
         /// Override recipes repository.
@@ -235,7 +234,7 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Stop one or all local model instances managed by the standalone daemon.
+    /// Stop one or all local standalone-daemon model instances.
     Stop {
         /// Instance ID, unique ID prefix, model name, or recipe source.
         target: Option<String>,
@@ -248,7 +247,7 @@ enum Commands {
     },
     /// Show daemon or model instance logs.
     Logs {
-        /// Optional model name, catalog ID, or instance ID (omit for daemon.log).
+        /// Model name, catalog ID or instance ID (omit: daemon.log).
         target: Option<String>,
         /// Number of trailing lines to show.
         #[arg(short = 'n', long = "lines", default_value_t = 100)]
@@ -270,14 +269,14 @@ enum Commands {
         #[command(subcommand)]
         action: ModelCommands,
     },
-    /// Benchmark a recipe (managed tesserax) or an OpenAI-compatible endpoint with Realmark.
+    /// Benchmark a recipe (managed tesserax) or OpenAI-compatible endpoint (Realmark).
     Bench(Box<BenchCliArgs>),
     /// Manage your Kindling account credentials and machine Portal link.
     Auth {
         #[command(subcommand)]
         action: AuthCommands,
     },
-    /// Watch for Campfire encoding jobs, or manage contributions with a subcommand.
+    /// Watch for Campfire encoding jobs, or manage contributions.
     #[command(args_conflicts_with_subcommands = true)]
     Campfire {
         #[command(subcommand)]
@@ -321,7 +320,7 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Stop and remove the Kindling service, binary symlink, and optionally state directory.
+    /// Stop and remove service, binary symlink, optionally state directory.
     Uninstall {
         /// Delete the state directory (credentials, logs, cached weights, and versions).
         #[arg(long)]
@@ -336,19 +335,19 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Hidden compatibility alias for `kindling system daemon` (used by existing OS services and installers).
+    /// Hidden alias for `kindling system daemon` (services, installers).
     #[command(hide = true)]
     Daemon {
         #[command(subcommand)]
         action: DaemonCommands,
     },
-    /// Hidden compatibility alias for `kindling system components` (used by existing installers).
+    /// Hidden alias for `kindling system components` (used by installers).
     #[command(hide = true)]
     Components {
         #[command(subcommand)]
         action: ComponentCommands,
     },
-    /// Hidden compatibility alias for `kindling auth link` (used by existing installers and Portal UI).
+    /// Hidden alias for `kindling auth link` (installers, Portal UI).
     #[command(hide = true)]
     Link(LinkArgs),
     /// Hidden compatibility alias for `kindling auth unlink`.
@@ -371,7 +370,7 @@ struct LinkArgs {
     /// Display name for this machine in Portal.
     #[arg(long)]
     name: Option<String>,
-    /// Use the legacy device-code link flow instead of direct CLI-token linking.
+    /// Use the legacy device-code link instead of CLI-token linking.
     #[arg(long, num_args = 0..=1, default_missing_value = "")]
     code: Option<String>,
     /// Override the Portal base URL.
@@ -412,9 +411,9 @@ enum SystemCommands {
 
 #[derive(Subcommand)]
 enum AuthCommands {
-    /// Sign in to your Kindling account (stores CLI credentials separately from machine link).
+    /// Sign in. CLI credentials are stored apart from machine link.
     Login {
-        /// Use the RFC 8628 device code flow instead of opening a local browser callback.
+        /// Use device code flow (RFC 8628), not a browser callback.
         #[arg(long, alias = "no-browser")]
         device: bool,
         /// Authenticate non-interactively with a `kdu_*` CLI token (or set KINDLING_CLI_TOKEN).
@@ -426,7 +425,7 @@ enum AuthCommands {
     },
     /// Revoke user CLI credentials and remove credentials.json.
     Logout {
-        /// Also unlink this machine from Kindling Portal (equivalent to `kindling auth unlink`).
+        /// Also unlink this machine from Portal (like `auth unlink`).
         #[arg(long)]
         machine: bool,
         /// Revoke CLI credentials and unlink this machine.
@@ -439,7 +438,7 @@ enum AuthCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Show the signed-in Kindling user, Campfire handle, and machine link status.
+    /// Show the signed-in user, Campfire handle and link status.
     Whoami {
         /// Output machine-readable JSON.
         #[arg(long)]
@@ -451,9 +450,9 @@ enum AuthCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Link this machine to Kindling Portal for managed deployment and fleet sync.
+    /// Link to Portal for managed deployment and fleet sync.
     Link(LinkArgs),
-    /// Unlink this machine from Kindling Portal and return to standalone mode (keeps cached weights).
+    /// Unlink from Portal and go standalone (keeps cached weights).
     Unlink {
         /// Override the state directory path.
         #[arg(long)]
@@ -485,13 +484,13 @@ enum CampfireCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Native Rust Campfire hardware test runner (Docker, native Metal, and Kubernetes).
+    /// Campfire hardware test runner (Docker, native Metal, Kubernetes).
     Hw(Box<CampfireHwCliArgs>),
 }
 
 #[derive(Args)]
 struct CampfireHwCliArgs {
-    /// Probe local hardware, executor, and pause-gate state offline (no auth required).
+    /// Probe hardware, executor and pause gate offline (no auth).
     #[arg(long)]
     probe: bool,
     /// Output machine-readable JSON (for --probe).
@@ -590,7 +589,7 @@ enum CampfireDonateCommands {
         /// Override Campfire base URL (for key exchange).
         #[arg(long)]
         url: Option<String>,
-        /// Optional path to a Campfire API key file to cache for background donation.
+        /// Campfire API key file to cache for background donation.
         #[arg(long)]
         key_file: Option<PathBuf>,
         /// Override the state directory path.
@@ -651,7 +650,7 @@ enum MeshCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Start the managed mentatd mesh daemon bound to a verified local LAN address.
+    /// Start the mentatd mesh daemon on a verified LAN address.
     Up {
         /// Override local LAN IPv4 address.
         #[arg(long)]
@@ -713,7 +712,7 @@ enum MeshRouterCommands {
         /// Router listening port (defaults to router_port in mesh.toml or 6381).
         #[arg(long)]
         port: Option<u16>,
-        /// Explicit path to the mentatd binary (used to locate sibling mentatd-serve).
+        /// Path to mentatd, used to locate sibling mentatd-serve.
         #[arg(long)]
         mentat_bin: Option<PathBuf>,
         /// Override the state directory path.
@@ -821,7 +820,7 @@ enum DaemonCommands {
         #[arg(long)]
         tesserax: Option<PathBuf>,
     },
-    /// Show whether the local daemon is running and its current mode.
+    /// Show whether the local daemon runs, and its mode.
     Status {
         /// Output machine-readable JSON.
         #[arg(long)]
@@ -836,7 +835,7 @@ enum DaemonCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Windows Scheduled Task entry point: run the daemon and restart it when it exits.
+    /// Windows Scheduled Task entry: run the daemon, restarting it.
     #[cfg(windows)]
     #[command(hide = true)]
     Supervise {
@@ -856,8 +855,7 @@ enum RecipeCommands {
         /// Filter by compute backend (cuda, metal, rocm, intel).
         #[arg(long)]
         backend: Option<String>,
-        /// Show only recipes automatic selection may pick on this GPU architecture (e.g. `sm_120`):
-        /// drops recipes tuned for another architecture and explicit-only variants.
+        /// Only recipes auto-selection may pick on this GPU arch (`sm_120`).
         #[arg(long)]
         arch: Option<String>,
         /// Filter by model ID or title (substring match).
@@ -879,7 +877,7 @@ enum RecipeCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Show metadata and recipe.toml for a recipe ID or local path.
+    /// Show metadata and recipe.toml for a recipe ID or path.
     Show {
         /// Recipe ID, index path, or local file/directory path.
         id: String,
@@ -896,7 +894,7 @@ enum RecipeCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Fetch a recipe folder into a local directory (parity with @kindlingai/recipe).
+    /// Fetch a recipe folder locally (parity with @kindlingai/recipe).
     Fetch {
         /// Recipe ID or index path.
         id: String,
@@ -905,7 +903,7 @@ enum RecipeCommands {
         /// Destination directory (overrides positional dir).
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Create a git repo containing the recipe's own history rooted at the folder.
+        /// Create a git repo with the recipe's own history there.
         #[arg(long)]
         history: bool,
         /// Override recipes repository (`owner/repo`, local path, or HTTP URL).
@@ -946,7 +944,7 @@ enum RecipeCommands {
         /// Path to recipe.toml or a recipe directory.
         path: PathBuf,
     },
-    /// Benchmark a recipe or OpenAI-compatible endpoint with Realmark (alias for `kindling bench`).
+    /// Benchmark with Realmark (alias for `kindling bench`).
     Bench(Box<BenchCliArgs>),
 }
 
@@ -1000,7 +998,7 @@ enum ModelCommands {
         #[command(subcommand)]
         action: HfTokenCommands,
     },
-    /// Configure an existing Tessera weights/recipes cache directory to avoid duplicate downloads.
+    /// Reuse an existing Tessera cache directory to avoid re-downloads.
     WeightsDir {
         #[command(subcommand)]
         action: WeightsDirCommands,
@@ -1011,7 +1009,7 @@ enum ModelCommands {
 enum WeightsDirCommands {
     /// Point Kindling at an existing Tessera recipes/weights cache directory.
     Set {
-        /// Path to an existing Tessera recipes cache root (or its `hf/` subdirectory).
+        /// Existing Tessera recipes cache root or its `hf/` subdirectory.
         path: PathBuf,
         /// Override the state directory path.
         #[arg(long)]
@@ -1036,9 +1034,9 @@ enum WeightsDirCommands {
 
 #[derive(Subcommand)]
 enum HfTokenCommands {
-    /// Store a Hugging Face token (prompted interactively with masked input, piped from stdin, or via `--token`) with mode 0600.
+    /// Store a Hugging Face token (0600): prompt, stdin or `--token`.
     Set {
-        /// Token value (if omitted, prompts with masked input on a TTY or reads one line from piped stdin).
+        /// Token value. Omitted: masked TTY prompt or one stdin line.
         #[arg(long)]
         token: Option<String>,
         /// Override the state directory path.
@@ -1080,14 +1078,14 @@ enum ComponentCommands {
         /// Target compute backend (auto-detected if omitted).
         #[arg(long)]
         backend: Option<String>,
-        /// Channel to resolve when no version is pinned (stable or canary).
+        /// Channel to resolve when unpinned (stable or canary).
         #[arg(long, default_value = "stable")]
         channel: String,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Update installed signed components to the latest version on a channel.
+    /// Update signed components to the latest on a channel.
     Update {
         /// Component names to update (defaults to installed components, or `tesserax`).
         targets: Vec<String>,
@@ -1130,10 +1128,10 @@ enum ComponentCommands {
         /// Target platform for online staging export (e.g. linux-x64, darwin-arm64).
         #[arg(long)]
         platform: Option<String>,
-        /// Target compute backend for online staging export (e.g. cuda, rocm, metal, intel, host).
+        /// Staging export backend (cuda, rocm, metal, intel, host).
         #[arg(long)]
         backend: Option<String>,
-        /// Fetch signed components from the release server instead of exporting local cache.
+        /// Fetch signed components from release server, not local cache.
         #[arg(long)]
         online: bool,
         /// Channel to resolve when fetching unpinned versions online.
@@ -1142,7 +1140,7 @@ enum ComponentCommands {
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,
-        /// Component names (or name@version). Defaults to installed components in cache mode.
+        /// Component names or name@version (cache mode default: all installed).
         targets: Vec<String>,
     },
     /// Import and verify an offline component bundle (.tar.gz).
@@ -1155,8 +1153,7 @@ enum ComponentCommands {
     },
 }
 
-/// Pure dispatch helper deciding whether zero-arg `kindling run` should execute the
-/// background daemon loop for backwards compatibility with existing systemd/launchd units.
+/// Whether zero-arg `kindling run` runs the daemon (old service units).
 fn should_run_as_daemon(
     model: Option<&str>,
     state_dir: Option<&Path>,
@@ -1571,12 +1568,11 @@ async fn cmd_daemon(action: DaemonCommands) -> Result<()> {
     }
 }
 
-/// Written by `daemon stop`; the supervisor exits instead of restarting when it finds it.
+/// Written by `daemon stop`, telling the supervisor to exit.
 #[cfg(windows)]
 const SUPERVISOR_STOP_FILE: &str = "supervisor.stop";
 
-/// Task Scheduler does not restart a task that exits 0, and a self-update exits 0 on purpose,
-/// so the task runs this loop instead of the daemon itself.
+/// Daemon restart loop, as Task Scheduler ignores clean exits.
 #[cfg(windows)]
 fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
     let paths = Paths::resolve(state_dir)?;
@@ -1587,8 +1583,9 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
     let stop_file = paths.root().join(SUPERVISOR_STOP_FILE);
     let _ = fs::remove_file(&stop_file);
     let mut delay = Duration::from_secs(2);
-    // shortcut: the supervisor keeps running its original exe until logoff/reboot, so one old versions/<v> dir cannot be pruned; re-exec the supervisor if that matters
+    // shortcut: old supervisor exe pins one `versions/<v>`. Re-exec if needed
     loop {
+        // Looping here because self-update exits 0 on purpose.
         let current = paths.current_dir().join(kindling::paths::KINDLING_BIN);
         let exe = if current.is_file() {
             current
@@ -1624,7 +1621,7 @@ async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> String {
         return resolve_installed_tesserax_version(paths, Some(bin));
     }
 
-    // External and legacy binaries may predate flags supported by the download pin.
+    // External and legacy binaries may predate download pin flags.
     let mut cmd = TokioCommand::new(bin);
     apply_base_env(cmd.as_std_mut(), paths.root());
     #[cfg(debug_assertions)]
@@ -1647,8 +1644,7 @@ async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> String {
     "unknown".to_owned()
 }
 
-/// Refuses a live recipe before anything downloads or launches when the installed engine
-/// predates `--task live`.
+/// Rejects live recipes before download if the engine lacks them.
 async fn require_live_engine(
     paths: &Paths,
     tesserax: Option<&Path>,
@@ -1931,12 +1927,12 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
     let sock = paths.control_sock_file();
 
     let reachable = is_socket_reachable(&sock).await;
-    // A service-writable PID file is not authority to terminate a process as administrator.
+    // Admin must not trust a service-writable PID file to kill.
     if cfg!(windows) && paths.install_mode() == kindling::paths::InstallMode::System && !reachable {
         bail!("cannot stop the system daemon without its control pipe");
     }
 
-    // Tell a Windows supervisor this exit is a stop, not a self-update to restart after.
+    // Mark this exit as stop, not a self-update restart.
     #[cfg(windows)]
     let stop_marker = paths.root().join(SUPERVISOR_STOP_FILE);
     #[cfg(windows)]
@@ -1960,7 +1956,7 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
     let pid_path = paths.daemon_pid_file();
     if let Ok(raw) = fs::read_to_string(&pid_path)
         && let Ok(pid) = raw.trim().parse::<u32>()
-        // Reject pids that wrap negative in `as i32`: `kill(-n)` would signal a process group.
+        // Negative `as i32` pids would make `kill` signal process groups.
         && i32::try_from(pid).is_ok_and(|p| p > 0)
         && osproc::terminate_pid(pid)
     {
@@ -1972,7 +1968,7 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
         return Ok(());
     }
 
-    // Nothing was stopped, so a leftover marker would end the supervisor at its next restart.
+    // A leftover marker would end the supervisor at next restart.
     #[cfg(windows)]
     let _ = fs::remove_file(&stop_marker);
     println!("Kindling daemon is not running.");
@@ -2264,7 +2260,7 @@ async fn cmd_serve(
     tesserax: Option<PathBuf>,
 ) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
-    // Detached serving talks to the daemon; foreground serving runs tesserax as this user.
+    // Detached serve uses the daemon, foreground runs tesserax itself.
     let paths = if detach {
         paths
     } else {
@@ -2280,7 +2276,7 @@ async fn cmd_serve(
     }
 
     if detach && is_linked(&paths) {
-        // Portal sizes the instance and picks the recipe revision, so these cannot be honored.
+        // Portal sizes instances and picks recipe revisions, so reject these.
         for (set, flag) in [
             (budget_gb.is_some(), "--budget-gb"),
             (repo.is_some(), "--repo"),
@@ -2337,7 +2333,7 @@ async fn cmd_serve(
 
     let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
 
-    // The engine says which recipe keys are allowed, so it has to be there before validation.
+    // Validation needs the engine first: it names the allowed keys.
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     kindling::machine::use_engine(&tesserax_bin, &paths).await;
     let resolved = resolve_recipe_target(
@@ -2393,7 +2389,7 @@ async fn cmd_serve(
             return Ok(());
         }
 
-        // Daemon not running: write local.toml and spawn detached `kindling system daemon run`.
+        // No daemon: write local.toml and spawn one detached.
         let mut cfg = load_or_default_local_config(&paths)?;
         cfg.settings.bind = host.clone();
         cfg.settings.port = port;
@@ -2430,12 +2426,12 @@ async fn cmd_serve(
         return Ok(());
     }
 
-    // Foreground serve (no auth required, works whether or not machine is linked).
+    // Foreground serve works linked or unlinked, without auth.
     let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
     // 0 means auto, same as the detached daemon.
     let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB)).filter(|b| *b > 0);
 
-    // Tesserax starts fetching weights as soon as `serve` runs, so check the fit first.
+    // `serve` fetches weights immediately, so check the fit first.
     if let Err(err) = preflight_fit(
         &tesserax_bin,
         &paths,
@@ -2494,7 +2490,7 @@ async fn cmd_serve(
     exit_res
 }
 
-/// Refuse to fetch weights until the selected recipe and overrides fit.
+/// Refuse to fetch weights until recipe and overrides fit.
 async fn preflight_fit(
     tesserax_bin: &Path,
     paths: &Paths,
@@ -3533,7 +3529,7 @@ async fn cmd_link(args: LinkArgs) -> Result<()> {
         }
     };
 
-    // An administrator linking the system daemon must not execute its writable runtime cache.
+    // An admin must not execute the daemon's writable runtime cache.
     let inventory = if cfg!(windows) && paths.install_mode() == kindling::paths::InstallMode::System
     {
         client_get_status(&paths.control_sock_file())
@@ -5076,10 +5072,10 @@ mod tests {
             None
         ));
 
-        // Interactive TTY with zero args and no service env => print usage (not daemon).
+        // TTY, no args, no service env: usage, not daemon.
         assert!(!should_run_as_daemon(None, None, true, None, None));
 
-        // Positional <model> always runs the model, even non-TTY or with --state-dir.
+        // A positional model always runs, even non-TTY or `--state-dir`.
         assert!(!should_run_as_daemon(
             Some("demo-model"),
             Some(Path::new("/tmp/state")),

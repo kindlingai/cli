@@ -48,8 +48,7 @@ pub fn tesserax_version() -> &'static str {
     include_str!("../TESSERAX_VERSION").trim()
 }
 
-/// Prefer the selected version directory: `current` may be missing a runtime DLL.
-/// Otherwise use the current component version or the compiled-in `TESSERAX_VERSION`.
+/// Selected version dir first: `current` may lack a DLL.
 pub fn resolve_installed_tesserax_version(
     paths: &paths::Paths,
     tesserax_bin: Option<&Path>,
@@ -68,6 +67,7 @@ pub fn resolve_installed_tesserax_version(
     {
         return ver.to_string();
     }
+    // Else the current component version, or compiled `TESSERAX_VERSION`.
     components::read_component_current_version(paths, components::COMPONENT_TESSERAX)
         .unwrap_or_else(|| tesserax_version().to_string())
 }
@@ -82,11 +82,7 @@ pub fn portal_url() -> String {
     DEFAULT_PORTAL_URL.to_string()
 }
 
-/// Resolves the `tesserax` binary in precedence order:
-/// 1. Explicit `--tesserax` path or `KINDLING_TESSERAX_BIN` env var (plus `KINDLING_TESSERAX` in debug builds)
-/// 2. `<state>/components/tesserax/current/tesserax` (or latest installed version in `<state>/components/tesserax/`)
-/// 3. Legacy sibling `<exe_dir>/tesserax` (or legacy bundled `<state>/current/tesserax`)
-/// 4. `tesserax` found on `PATH`
+/// Finds `tesserax`: explicit/env, components, legacy sibling, then `PATH`.
 pub fn resolve_tesserax_bin(paths: &paths::Paths) -> Option<PathBuf> {
     resolve_tesserax_bin_with_override(paths, None)
 }
@@ -307,7 +303,7 @@ mod tests {
             tesserax_version()
         );
 
-        // Version directory without current symlink can be inferred from resolved binary path.
+        // Without `current`, infer version from the binary's directory.
         let v_bin = paths
             .component_version_dir("tesserax", "0.7.0")
             .join(paths::TESSERAX_BIN);
@@ -316,7 +312,7 @@ mod tests {
             resolve_installed_tesserax_version(&paths, Some(&v_bin)),
             "0.7.0"
         );
-        // External binary path without current symlink falls back to compiled-in version.
+        // External binaries fall back to the compiled-in version.
         assert_eq!(
             resolve_installed_tesserax_version(&paths, Some(Path::new("/usr/local/bin/tesserax"))),
             tesserax_version()

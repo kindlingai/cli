@@ -355,7 +355,7 @@ async fn lan_mode_enforces_keys_empty_401_and_allows_health_without_cors() {
             .is_none()
     );
 
-    // 2. Missing key -> 401 with empty body and no CORS headers.
+    // 2. Missing key: empty 401 without CORS headers.
     let missing = handle_request(
         ctx.clone(),
         lan_peer,
@@ -513,7 +513,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     let k2 = make_key(secret2);
     let inst = sample_instance("aaaa77770001", "rebind-model");
 
-    // Start in LAN mode (`0.0.0.0:<port1>`) with both keys and one LLM instance.
+    // Start LAN mode with both keys, one LLM.
     ctx.status
         .as_ref()
         .unwrap()
@@ -537,7 +537,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     let proxy_task = tokio::spawn(run_proxy(ctx.clone(), shutdown_rx));
     let client = Client::builder().no_proxy().build().unwrap();
 
-    // Wait until proxy is bound on port1 and instance is running.
+    // Wait until port1 is bound and instance running.
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if let Ok(resp) = client
@@ -566,7 +566,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
         port1
     );
 
-    // 1. LAN mode: unauthenticated /health succeeds, unauthenticated inference returns empty 401.
+    // 1. LAN: keyless /health works, keyless inference gets 401.
     let h = client
         .get(format!("http://127.0.0.1:{port1}/health"))
         .send()
@@ -583,7 +583,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     assert_eq!(unauth.status().as_u16(), 401);
     assert!(unauth.bytes().await.unwrap().is_empty());
 
-    // 2. Valid Bearer key (k1) & x-api-key (k2) succeed, strip auth upstream, and record PID.
+    // 2. Both key styles work, stripped upstream, PID recorded.
     let r1 = client
         .post(format!("http://127.0.0.1:{port1}/v1/chat/completions"))
         .bearer_auth(secret1)
@@ -628,7 +628,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     );
     let _ = r2.bytes().await.unwrap();
 
-    // 3. Revoke k2 in desired.keys -> k2 rejected with 401, k1 still works.
+    // 3. Revoked k2 gets 401; k1 still works.
     ctx.status
         .as_ref()
         .unwrap()
@@ -658,8 +658,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     assert_eq!(r2_revoked.status().as_u16(), 401);
     assert!(r2_revoked.bytes().await.unwrap().is_empty());
 
-    // 4. Live rebind to loopback (`127.0.0.1:<port2>`): instance PID stays identical,
-    //    `<state>/port` updates, unauthenticated requests succeed, and valid key still attributes `by_key`.
+    // 4. Live rebind to loopback keeps PID and `by_key`.
     ctx.status
         .as_ref()
         .unwrap()
@@ -713,7 +712,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     );
     let _ = r_lb_unauth.bytes().await.unwrap();
 
-    // Valid key sent in loopback mode is STILL attributed in `by_key`.
+    // Loopback mode STILL attributes valid keys in `by_key`.
     let r_lb_key = client
         .post(format!("http://127.0.0.1:{port2}/v1/chat/completions"))
         .bearer_auth(secret1)
@@ -724,8 +723,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     assert_eq!(r_lb_key.status().as_u16(), 200);
     let _ = r_lb_key.bytes().await.unwrap();
 
-    // 5. Rebind failure (`port_in_use`): blocker holds `port_blocked`, proxy sets `proxy_error`
-    //    and keeps serving on `port2`.
+    // 5. `port_in_use` sets `proxy_error`, keeps serving on `port2`.
     let _blocker = TcpListener::bind(format!("127.0.0.1:{port_blocked}"))
         .await
         .unwrap();
@@ -769,7 +767,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
         .unwrap();
     assert_eq!(still_alive.status().as_u16(), 200);
 
-    // 6. Verify `by_key` metrics attribution (k1: 1 LAN + 1 loopback = 2; k2: 1 LAN = 1).
+    // 6. `by_key`: k1 counted twice, k2 once.
     tokio::time::sleep(Duration::from_millis(100)).await;
     ctx.metrics.flush_and_scrape(now_epoch_ms() + 400_000).await;
     let buckets = ctx.metrics.pending_buckets().await;

@@ -58,8 +58,7 @@ pub struct SyncRequest {
     pub loader: Option<LoaderStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentat: Option<MentatStatus>,
-    /// Present on every machine that supports downloads, even when empty.
-    /// Absent means the daemon predates downloads.
+    /// Empty means supported; absent means the daemon predates downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_inventory: Option<crate::downloads::DownloadInventory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,7 +194,7 @@ pub enum InstanceReason {
     RankExit,
 }
 
-/// What a loading instance is doing. A closed set, so a status never carries step names.
+/// Closed set of load steps, keeping step names out.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LoadPhase {
@@ -205,8 +204,7 @@ pub enum LoadPhase {
     Reading,
 }
 
-/// Fetch bytes, or while `Loading` the open load step's count (`total` 0 when unknown).
-/// `phase` and `elapsed_s` appear while loading only.
+/// Fetch bytes/load steps (`total` 0: unknown). Phases: loading only.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FetchProgress {
     pub done: u64,
@@ -236,7 +234,7 @@ pub struct UsageBucket {
     pub start: u64,
     pub prompt_tokens: u64,
     pub generation_tokens: u64,
-    /// Subset of `prompt_tokens` served from the prefix cache; 0 on engines without the counter.
+    /// Cached subset of `prompt_tokens`, 0 without the counter.
     #[serde(default)]
     pub cached_prompt_tokens: u64,
     pub busy_ms: u64,
@@ -246,11 +244,10 @@ pub struct UsageBucket {
     pub voice: Option<VoiceBucket>,
 }
 
-/// Managed Live Voice aggregates for one bucket. Counts only; every value is at most 2^53 - 1.
+/// Live Voice counts per bucket, each below 2^53.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceBucket {
-    /// Voice-to-voice latency counts per interval. Upper bounds in ms:
-    /// 200, 300, 400, 500, 600, 800, 1000, 1500, 2000, 3000, +Inf.
+    /// Upper ms: 200,300,400,500,600,800,1000,1500,2000,3000,+Inf.
     pub voice_to_voice_hist: [u64; 11],
     pub asr_chunks: u64,
     pub asr_misses: u64,
@@ -300,7 +297,7 @@ pub struct DesiredState {
     pub instances: Vec<DesiredInstance>,
     #[serde(default)]
     pub remove_weights: Vec<String>,
-    /// Pinned downloads. Absent leaves existing pins alone; an empty list clears them.
+    /// Absent keeps existing pins; an empty list clears them.
     #[serde(default)]
     pub downloads: Option<Vec<crate::downloads::DownloadPin>>,
     #[serde(default)]
@@ -401,7 +398,7 @@ pub struct DesiredModelLoader {
     /// Peer-to-peer downloads toggle (`None` -> enabled by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p: Option<bool>,
-    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    /// Opt in to seeding verified P2P files (default off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_seed: Option<bool>,
     /// Cap on peer-to-peer download rate in bytes/sec (e.g. `"50M"`).
@@ -413,7 +410,7 @@ pub struct DesiredModelLoader {
     /// Enable NAT-PMP port mapping for peer-to-peer (`None` -> disabled by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_port_map: Option<bool>,
-    /// Peer-to-peer TCP listen port (`None` or `Some(0)` chooses an available port).
+    /// P2P TCP port; `None` or 0 picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_port: Option<u16>,
 }
@@ -481,14 +478,12 @@ pub const GIB: u64 = 1u64 << 30;
 pub const MIN_HEADROOM_BYTES: u64 = 2 * GIB;
 pub const DEFAULT_HEADROOM_BYTES: u64 = 2 * GIB;
 
-/// Default headroom for a machine with `device_memory_bytes` of GPU/unified working set:
-/// - Discrete GPU (`!shares_host_memory`): `0` (dedicated VRAM does not share host OS memory).
-/// - Unified memory (`shares_host_memory`): `2 GiB`, capped at `device / 2` for tiny (< 4 GiB)
-///   devices (falls back to `2 GiB` when unknown).
+/// GPU headroom: 0 discrete; unified 2 GiB, capped `device/2`.
 pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool) -> u64 {
     if !shares_host_memory {
         return 0;
     }
+    // Unknown size gets 2 GiB. Tiny devices `device / 2`.
     if device_memory_bytes == 0 {
         return DEFAULT_HEADROOM_BYTES;
     }
@@ -508,7 +503,7 @@ pub struct DesiredSettings {
     /// Peer-to-peer downloads toggle (`None` -> enabled by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p: Option<bool>,
-    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    /// Opt in to seeding verified P2P files (default off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_seed: Option<bool>,
 }
@@ -560,7 +555,7 @@ pub struct DesiredInstance {
     pub catalog_id: String,
     pub revision: u64,
     pub workload: String,
-    /// Recipe `[profile.<name>]` passed to every `tesserax --profile`; `None` lets tesserax pick.
+    /// Recipe `[profile.<name>]` for `--profile`; `None`: tesserax picks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(default)]
@@ -583,7 +578,7 @@ pub struct InstanceKnobs {
     pub slots: Option<u64>,
     pub served_model_name: Option<String>,
     pub kv_cache_tokens: Option<u64>,
-    /// Default `reasoning_effort` for requests that do not set one (`tesserax --default-reasoning-effort`).
+    /// Default `reasoning_effort` (`tesserax --default-reasoning-effort`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<String>,
 }

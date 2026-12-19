@@ -83,8 +83,7 @@ impl Default for LocalDonate {
     }
 }
 
-/// Declarative local desired state persisted at `<state>/local.toml` when the machine
-/// runs in unlinked standalone mode (no `<state>/token`).
+/// Unlinked (standalone) desired state in `<state>/local.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalConfig {
     #[serde(default = "default_local_version")]
@@ -119,7 +118,7 @@ pub struct LocalSettings {
     /// Peer-to-peer downloads toggle (`None` -> enabled by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p: Option<bool>,
-    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    /// Opt in to seeding verified P2P files (default off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_seed: Option<bool>,
 }
@@ -205,7 +204,7 @@ pub fn load_local_config(paths: &Paths) -> Result<Option<LocalConfig>> {
     Ok(Some(parsed))
 }
 
-/// Loads `<state>/local.toml`, or returns `LocalConfig::default()` if the file does not exist.
+/// Loads `<state>/local.toml`, or the default if missing.
 pub fn load_or_default_local_config(paths: &Paths) -> Result<LocalConfig> {
     Ok(load_local_config(paths)?.unwrap_or_default())
 }
@@ -241,15 +240,14 @@ impl LocalConfig {
             },
             headroom_bytes,
             auto_update: false,
-            // `/v1/realtime` is on only while a live instance can answer it.
+            // `/v1/realtime` needs a live instance to answer.
             realtime: self.instances.iter().any(|i| i.workload == LIVE_WORKLOAD),
             playground: false,
             p2p: self.settings.p2p,
             p2p_seed: self.settings.p2p_seed,
         };
 
-        // Compute default budget for instances that set budget_bytes == 0 so they fit
-        // within available device memory alongside any explicitly budgeted instances.
+        // Zero budgets get a fit beside explicitly budgeted instances.
         let explicit_sum: u64 = self
             .instances
             .iter()
@@ -336,9 +334,7 @@ impl LocalConfig {
         }
     }
 
-    /// Inserts or replaces an instance by matching `id` (or matching `model_name` when
-    /// `id` is newly generated). Increments `start_seq` on replacement so `Supervisor`
-    /// restarts it cleanly.
+    /// Upserts by id (name if new), bumping `start_seq` to restart.
     pub fn upsert_instance(&mut self, mut inst: LocalInstance) -> LocalInstance {
         if !is_valid_instance_id(&inst.id) {
             inst.id = generate_instance_id();
@@ -360,8 +356,7 @@ impl LocalConfig {
         inst
     }
 
-    /// Removes instances matching `target` (exact ID, exact model_name case-insensitive,
-    /// exact recipe_source case-insensitive, or unique ID prefix).
+    /// Exact ID, model/source (any case), or unique ID prefix.
     pub fn remove_matching(&mut self, target: &str) -> Result<Vec<LocalInstance>> {
         let needle = target.trim();
         if needle.is_empty() {
@@ -443,8 +438,7 @@ impl LocalConfig {
     }
 }
 
-/// Sanitizes an arbitrary model/repo string into a valid `served_model_name`
-/// matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
+/// Coerces into `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
 pub fn sanitize_model_name(raw: &str) -> String {
     let base = raw
         .split('@')
@@ -475,13 +469,9 @@ pub fn sanitize_model_name(raw: &str) -> String {
     }
 }
 
-/// Proxy workload for a recipe: its `[serve].task` as the chosen profile resolves it (the
-/// recipe's default profile when none is named) mapped to a workload name; `generate` and an
-/// absent task are `llm`. A `profile` that the recipe does not define is an error so a typo
-/// never reaches a detached daemon.
-// shortcut: host-filtered profile selection is not replayed here; `ValidatedRecipe::live_for`
-// refuses recipes whose candidates disagree on `live`.
+/// Workload of `[serve].task`. Typos error before any daemon.
 pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<String> {
+    // shortcut: ignores host filters, `live_for` rejects mixed `live`.
     let table: toml::Table = recipe_toml.parse().context("recipe is not valid TOML")?;
     if let Some(name) = profile {
         let profiles = table.get("profile").and_then(|v| v.as_table());
@@ -498,6 +488,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
             );
         }
     }
+    // Profile falls back to the default. Absent task: `llm`.
     let profile = profile.or(table.get("default_profile").and_then(|v| v.as_str()));
     match effective_task(&table, profile).as_deref() {
         None | Some("generate" | "chat") => Ok("llm".to_string()),
@@ -506,8 +497,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
     }
 }
 
-/// Synthesizes a minimal valid `recipe.toml` from a pinned Hugging Face spec
-/// (`owner/name@<40-hex-commit>`).
+/// Minimal `recipe.toml` from a pinned `owner/name@<sha>`.
 pub fn synthesize_pinned_hf_recipe(
     pinned_spec: &str,
     served_model_name: Option<&str>,
@@ -617,7 +607,7 @@ mod tests {
         assert!(!desired.settings.auto_update);
         assert_eq!(desired.instances.len(), 2);
 
-        // inst1 has auto budget: 64 GiB - 4 GiB headroom - 20 GiB explicit = 40 GiB.
+        // inst1 auto budget is 40 GiB (64-4-20).
         assert_eq!(desired.instances[0].instance_id, "aaaa1111bbbb");
         assert_eq!(desired.instances[0].budget_bytes, 40 * GIB);
         assert_eq!(
@@ -685,7 +675,7 @@ mod tests {
             recipe_workload("[serve]\ntask = \"decide\"\n", None).unwrap(),
             "decide"
         );
-        // Any valid lowercase task identifier passes through without a hardcoded allowlist.
+        // Any valid lowercase task passes, no allowlist.
         assert_eq!(
             recipe_workload("[serve]\ntask = \"rerank\"\n", None).unwrap(),
             "rerank"
@@ -740,7 +730,7 @@ mod tests {
 
     #[test]
     fn local_settings_p2p_defaults_and_round_trip() {
-        // Legacy local.toml without p2p fields deserializes cleanly with defaults (p2p on, seed off).
+        // Legacy local.toml without p2p fields: p2p on, seed off.
         let legacy: LocalConfig =
             toml::from_str("version = 1\n[settings]\nbind = \"127.0.0.1\"\nport = 8080\n").unwrap();
         assert_eq!(legacy.settings.p2p, None);

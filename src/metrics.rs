@@ -25,7 +25,7 @@ pub fn hist_index(ms: u64) -> usize {
 /// Largest integer a JSON consumer reads exactly.
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
-/// Finite upper bounds in ms of the voice-to-voice histogram; the 11th cell is +Inf.
+/// Finite ms upper bounds; the 11th cell is +Inf.
 const VOICE_BOUNDS_MS: [u64; 10] = [200, 300, 400, 500, 600, 800, 1_000, 1_500, 2_000, 3_000];
 
 const REALTIME_ROUTE: &str = "/v1/realtime";
@@ -48,8 +48,7 @@ fn merge_voice(dst: &mut VoiceBucket, src: &VoiceBucket) {
     dst.sessions = add_safe(dst.sessions, src.sessions);
 }
 
-/// Voice series of one scrape. `None` means absent or malformed, which leaves the previous
-/// reading in place instead of looking like a counter reset.
+/// `None` (absent/malformed) keeps previous reading, not a reset.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct VoiceReading {
     hist: Option<[u64; 11]>,
@@ -58,7 +57,7 @@ struct VoiceReading {
     barge_ins: Option<u64>,
 }
 
-/// Increase since `last`. A smaller value means the engine restarted, so the whole value is new.
+/// Increase since `last`. Smaller means engine restart: all new.
 fn counter_delta(last: &mut Option<u64>, cur: Option<u64>) -> u64 {
     let Some(cur) = cur else { return 0 };
     match last.replace(cur) {
@@ -67,7 +66,7 @@ fn counter_delta(last: &mut Option<u64>, cur: Option<u64>) -> u64 {
     }
 }
 
-/// Like `counter_delta`; any cell that shrank marks a restart for the whole histogram.
+/// Like `counter_delta`; any shrunk cell marks a restart.
 fn hist_delta(last: &mut Option<[u64; 11]>, cur: Option<[u64; 11]>) -> [u64; 11] {
     let Some(cur) = cur else { return [0; 11] };
     match last.replace(cur) {
@@ -358,9 +357,7 @@ fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_st
 
     if dp > 0 || dg > 0 || dc > 0 || dv != VoiceBucket::default() {
         let inst = inner.instances.entry(id.to_string()).or_default();
-        // Attribute scraped token deltas to `current_start` when it already has activity
-        // (or when no older unsealed bucket has activity); only attribute to the latest
-        // older unsealed bucket when `current_start` has no activity yet.
+        // Prefer active `current_start`, else latest active unsealed bucket.
         let current_has_activity = inst
             .active
             .get(&current_start)
@@ -380,7 +377,7 @@ fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_st
             .or_insert_with(|| ActiveBucket::new(target_start));
         bucket.prompt_tokens = bucket.prompt_tokens.saturating_add(dp);
         bucket.generation_tokens = bucket.generation_tokens.saturating_add(dg);
-        // Cached is a subset of prompt; clamp so a skewed scrape never reports more.
+        // Cached is a prompt subset, so clamp skewed scrapes.
         bucket.cached_prompt_tokens = bucket
             .cached_prompt_tokens
             .saturating_add(dc)
@@ -453,8 +450,7 @@ impl MetricsStore {
         inner.targets.remove(instance_id);
     }
 
-    /// Scrapes final token counters from the target before removing it so tokens generated
-    /// since the last periodic sync are captured before the instance exits or reloads.
+    /// Takes a final token scrape before removing the target.
     pub async fn scrape_and_unregister(&self, instance_id: &str, now_ms: u64) {
         let target = {
             let inner = self.lock_inner();
@@ -616,19 +612,19 @@ impl MetricsStore {
         }
     }
 
-    /// Scrapes live `/metrics` deltas, seals any completed buckets (`start < current_start`),
-    /// and returns both sealed `unsent` buckets and changed in-progress snapshots of active
-    /// buckets (keeping active buckets in place until their 300 s window ends).
+    /// Scrapes deltas; returns sealed and changed in-progress (300s) buckets.
     pub async fn prepare_sync_buckets(&self, now_ms: u64) -> PendingSyncBuckets {
         self.flush_and_scrape(now_ms).await;
 
         let inner = self.lock_inner();
         let mut out = PendingSyncBuckets::default();
         for (id, inst) in &inner.instances {
+            // Sealed (`start < current_start`) buckets.
             for b in &inst.unsent {
                 out.sealed_acks.push((id.clone(), b.start));
                 out.buckets.push(b.clone());
             }
+            // Changed live buckets, kept until their 300 s ends.
             for b in inst.active.values() {
                 if b.has_activity() && b.revision > b.last_acked_revision {
                     out.active_acks.push((id.clone(), b.start, b.revision));
@@ -639,8 +635,7 @@ impl MetricsStore {
         out
     }
 
-    /// Marks sealed buckets delivered and advances `last_acked_revision` on active buckets
-    /// without clearing any concurrent updates that arrived while sync was in flight.
+    /// Acks sent buckets, keeping updates made during sync.
     pub async fn ack_sync_buckets(&self, pending: &PendingSyncBuckets) {
         let mut inner = self.lock_inner();
         for (id, start) in &pending.sealed_acks {
@@ -678,7 +673,7 @@ impl MetricsStore {
     }
 }
 
-/// Prompt, generation and cached prompt token counters; cached is `None` when absent.
+/// Prompt, generation and cached token counters (`None` if absent).
 pub fn parse_prometheus_tokens(text: &str) -> (u64, u64, Option<u64>) {
     let mut prompt: u64 = 0;
     let mut generation: u64 = 0;
@@ -702,7 +697,7 @@ pub fn parse_prometheus_tokens(text: &str) -> (u64, u64, Option<u64>) {
     (prompt, generation, cached)
 }
 
-/// Index (0..=10) of the `le` bound of a voice-to-voice bucket line; other bounds give `None`.
+/// Cell index (0..=10) of a voice bucket line's `le`.
 fn voice_bucket_index(line: &str, name: &str) -> Option<usize> {
     let labels = line
         .strip_prefix(name)?
@@ -720,9 +715,7 @@ fn voice_bucket_index(line: &str, name: &str) -> Option<usize> {
     VOICE_BOUNDS_MS.iter().position(|&b| b == ms)
 }
 
-/// Voice counters and the voice-to-voice histogram. The engine's 3 s to 5 s cell and its overflow
-/// cell merge into the last `+Inf` cell. A histogram with a missing or shrinking cumulative cell is
-/// dropped whole.
+/// Voice series; the engine's 5s cell merges into +Inf.
 fn parse_prometheus_voice(text: &str) -> VoiceReading {
     const HIST: &str = "tessera:realtime_voice_to_voice_seconds_bucket";
     let mut out = VoiceReading::default();
@@ -752,6 +745,7 @@ fn parse_prometheus_voice(text: &str) -> VoiceReading {
         }
     }
 
+    // Missing or shrinking cumulative cell: drop the whole histogram.
     if let Some(cum) = cum.into_iter().collect::<Option<Vec<u64>>>()
         && cum.windows(2).all(|w| w[0] <= w[1])
     {
@@ -840,7 +834,7 @@ mod tests {
         (port, handle)
     }
 
-    /// Engine-style text; `cum` holds the cumulative cells for le 0.2 ... 3, 5, +Inf.
+    /// `cum`: cumulative cells for le 0.2 ... 3, 5, +Inf.
     fn voice_text(cum: [u64; 12], chunks: u64, misses: u64, barge: u64) -> String {
         let les = [
             "0.2", "0.3", "0.4", "0.5", "0.6", "0.8", "1", "1.5", "2", "3", "5", "+Inf",
@@ -935,13 +929,13 @@ mod tests {
         };
 
         assert_eq!(scrape(100, 10, Some(40)).await, (100, 10, 40));
-        // Older engine / partial scrape: no cached delta, prompt and generation still diff.
+        // Partial scrape: no cached delta, others still diff.
         assert_eq!(scrape(150, 20, None).await, (150, 20, 40));
-        // Counter returns: only the increase since its last reading is added.
+        // Counter returns: add only the increase since last reading.
         assert_eq!(scrape(200, 30, Some(70)).await, (200, 30, 70));
         // Engine restart: smaller values are wholly new.
         assert_eq!(scrape(20, 5, Some(10)).await, (220, 35, 80));
-        // A cached jump past prompt is clamped to the bucket's prompt tokens.
+        // Cached jump is clamped to the bucket's prompt tokens.
         assert_eq!(scrape(25, 5, Some(500)).await, (225, 35, 225));
 
         // Always serialized; a payload without it still parses (as 0).
@@ -997,7 +991,7 @@ mod tests {
                 .is_empty()
         );
 
-        // Series return with larger values: only the increase is added, once.
+        // Series return larger: only the increase counts, once.
         *body.lock().unwrap() = voice_text([1, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4], 25, 1, 4);
         let p = store.prepare_sync_buckets(t_ms + 2_000).await;
         let v = voice(&p).unwrap();
@@ -1005,7 +999,7 @@ mod tests {
         assert_eq!((v.asr_chunks, v.asr_misses, v.barge_ins), (25, 1, 4));
         store.ack_sync_buckets(&p).await;
 
-        // Engine restart: smaller counters count as new activity, not a negative delta.
+        // Engine restart: smaller counters are new activity, not negative.
         *body.lock().unwrap() = voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4, 0, 1);
         let p = store.prepare_sync_buckets(t_ms + 3_000).await;
         let v = voice(&p).unwrap();
@@ -1063,7 +1057,7 @@ mod tests {
                 t_ms,
             )
             .await;
-        // 200 with None (non-streaming JSON) -> NOT recorded in ttfb_hist, recorded in duration_hist.
+        // 200 with None: in duration_hist only, not ttfb_hist.
         store
             .end_request(
                 "inst1",
@@ -1075,7 +1069,7 @@ mod tests {
                 t_ms + 100,
             )
             .await;
-        // 500 even if Some(30) -> NOT recorded in ttfb_hist, recorded in duration_hist.
+        // 500 with Some(30): in duration_hist only, not ttfb_hist.
         store
             .end_request(
                 "inst1",
@@ -1117,7 +1111,7 @@ mod tests {
         let bucket_s = bucket_start_for(1_700_001_000);
         let base_ms = (bucket_s + 10) * 1000;
 
-        // Stream A starts decoding at +100ms, still running when non-streaming B [150, 350) completes.
+        // Stream A starts +100ms, outliving non-streaming B [150, 350).
         store.begin_busy("inst1", base_ms + 100).await;
         store
             .record_busy_interval("inst1", base_ms + 150, base_ms + 350)
@@ -1134,7 +1128,7 @@ mod tests {
 
         let pending = store.prepare_sync_buckets(base_ms + 2_000).await;
         assert_eq!(pending.buckets.len(), 1);
-        // Union of [100, 700) (600ms) and [900, 1000) (100ms) = 700ms (zero double-counting).
+        // Union [100,700) + [900,1000) = 700ms, no double count.
         assert_eq!(pending.buckets[0].busy_ms, 700);
     }
 
@@ -1157,7 +1151,7 @@ mod tests {
         let b0 = bucket_start_for(1_700_001_000);
         let b1 = b0 + BUCKET_SECS;
 
-        // Activity in older unsealed bucket b0, AND new activity in current bucket b1.
+        // Activity in older unsealed b0 and current b1.
         store
             .end_request(
                 "inst1",
@@ -1190,7 +1184,7 @@ mod tests {
         assert_eq!(bucket1.prompt_tokens, 100);
         assert_eq!(bucket1.generation_tokens, 200);
 
-        // Next rollover: b2 has NO activity yet, b1 has activity -> delta attributes to b1.
+        // Next rollover: idle b2, so delta goes to b1.
         prompt.store(150, Ordering::SeqCst);
         generation.store(280, Ordering::SeqCst);
         let b2 = b1 + BUCKET_SECS;
@@ -1247,7 +1241,7 @@ mod tests {
         generation.store(300, Ordering::SeqCst);
         store.scrape_and_unregister("inst1", t_ms + 5_000).await;
 
-        // Even after target server stops, final tokens were captured and target was removed.
+        // Final tokens survive the server stopping; target removed.
         server.abort();
         let p2 = store.prepare_sync_buckets(t_ms + 6_000).await;
         assert_eq!(p2.buckets.len(), 1);

@@ -43,7 +43,7 @@ pub const DEFAULT_PYTHON_BIN: &str = "python3";
 
 #[derive(Debug, Clone, Args)]
 pub struct BenchCliArgs {
-    /// Recipe ID, local recipe TOML/directory, or pinned Hugging Face repo (`owner/name@<sha>`).
+    /// Recipe ID, recipe TOML/directory, or pinned HF `owner/name@<sha>`.
     #[arg(conflicts_with = "url")]
     pub target: Option<String>,
     /// Target an already-running OpenAI-compatible endpoint (e.g. `http://127.0.0.1:8080/v1`) without spawning tesserax.
@@ -124,13 +124,13 @@ pub struct BenchCliArgs {
     /// Initial per-request response deadline in seconds.
     #[arg(long)]
     pub timeout: Option<f64>,
-    /// Explicit path to the Realmark (`ripal.py`) script (overrides component lookup and KINDLING_REALMARK_BIN).
+    /// Realmark (`ripal.py`) path, overriding lookup and KINDLING_REALMARK_BIN.
     #[arg(long)]
     pub realmark: Option<PathBuf>,
     /// Realmark component version or channel to ensure (default: latest).
     #[arg(long, default_value = DEFAULT_REALMARK_VERSION)]
     pub realmark_version: String,
-    /// Path to Python 3 interpreter used to invoke Realmark (default: python3).
+    /// Python 3 interpreter for Realmark (default: python3).
     #[arg(long, default_value = DEFAULT_PYTHON_BIN)]
     pub python: PathBuf,
     /// Extra passthrough argument forwarded to Realmark (repeatable).
@@ -140,13 +140,13 @@ pub struct BenchCliArgs {
         allow_hyphen_values = true
     )]
     pub realmark_args: Vec<String>,
-    /// Route progress to stderr and print one machine-readable `kindling-bench-v1` JSON object to stdout.
+    /// Print one `kindling-bench-v1` JSON to stdout, progress to stderr.
     #[arg(long)]
     pub json: bool,
     /// Atomically write the `kindling-bench-v1` JSON object to this path.
     #[arg(long)]
     pub out: Option<PathBuf>,
-    /// Persist the raw Realmark telemetry JSON (`--output <PATH>`) instead of discarding it.
+    /// Keep raw Realmark telemetry JSON at this path.
     #[arg(long)]
     pub telemetry_out: Option<PathBuf>,
     /// Save the rendered plain-text Realmark card (`*.card.txt`) to this path.
@@ -799,7 +799,7 @@ fn emit_report(args: &BenchCliArgs, report: &BenchReport) -> Result<()> {
     Ok(())
 }
 
-/// Runs `kindling bench` (or `kindling recipes bench`) and returns the desired process exit code.
+/// Runs `kindling [recipes] bench`, returning the exit code.
 pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
     let validated = validate_args(&args)?;
     let paths = Paths::resolve_cli_state_dir(args.state_dir.clone())?;
@@ -1058,7 +1058,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
     rm_cmd.arg(&realmark_script).args(&realmark_cli_args);
     rm_cmd.stdin(Stdio::null());
     if args.json {
-        // Route any stray Realmark stdout to stderr so kindling stdout stays strictly JSON.
+        // Keep stray stdout on stderr so ours stays JSON.
         rm_cmd.stdout(Stdio::piped()).stderr(Stdio::inherit());
     } else {
         rm_cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
@@ -1204,7 +1204,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
         persisted_card = Some(card_dest.clone());
     }
 
-    // Update target.base_url if empty (never empty in practice, keeps struct clean).
+    // Never empty in practice, just keeps struct clean.
     if target_info.model.is_empty()
         && let Some(m) = summary_json
             .as_ref()
@@ -1257,7 +1257,7 @@ fn forward_signal_to_child(child: &Child, sig: ShutdownSignal) {
     }
 }
 
-// Windows has no SIGINT/SIGTERM for console-less children: any signal is a stop.
+// Console-less Windows children can't be signalled, so just stop.
 #[cfg(not(unix))]
 fn forward_signal_to_child(child: &Child, _sig: ShutdownSignal) {
     if let Some(pid) = child.id() {

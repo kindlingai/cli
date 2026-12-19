@@ -28,8 +28,7 @@ impl GpuProbe for SystemGpuProbe {
     }
 }
 
-/// `SystemGpuProbe` for a caller whose own GPU processes are not descendants of this process
-/// (the Kubernetes node agent, which sees the host PID namespace).
+/// For callers with non-descendant GPU processes (node agent, host PIDs).
 pub struct OwnPidGpuProbe {
     is_own: Arc<dyn Fn(u32) -> bool + Send + Sync>,
 }
@@ -51,16 +50,12 @@ impl GpuProbe for OwnPidGpuProbe {
     }
 }
 
-/// Probes current GPU utilization percentage (0..=100) for the given backend.
-/// Returns `None` if the backend has no supported probe, the probe fails, times out,
-/// or produces unparseable / N/A output.
+/// GPU utilization 0..=100; `None` if unsupported or probe fails.
 pub async fn utilization(backend: &str) -> Option<u8> {
     utilization_with(backend, &is_self_or_descendant_pid).await
 }
 
-/// Like [`utilization`]; `is_own(pid)` tells the CUDA compute-apps fallback (used when the
-/// driver reports utilization as N/A) which GPU processes belong to the caller and so
-/// do not count as other work.
+/// `is_own(pid)` excludes our processes from CUDA's N/A fallback.
 pub async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
     match backend {
         "cuda" => probe_cuda(find_nvidia_smi(), Some(is_own)).await,
@@ -71,8 +66,7 @@ pub async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Syn
     }
 }
 
-/// Device utilization for live telemetry. Unlike [`utilization`], a CUDA driver that reports N/A
-/// gives `None`: the compute-apps fallback only sees a loaded model, so it would read 100% at idle.
+/// N/A stays `None`: fallback counts our idle model as 100%.
 pub async fn telemetry_utilization(backend: &str) -> Option<u8> {
     match backend {
         "cuda" => probe_cuda(find_nvidia_smi(), None).await,
@@ -232,8 +226,7 @@ async fn probe_cuda(smi: &str, is_own: Option<&(dyn Fn(u32) -> bool + Sync)>) ->
         NvidiaUtilParse::Percent(pct) => Some(pct),
         NvidiaUtilParse::NotAvailable => {
             let is_own = is_own?;
-            // GB10 contingency: fall back to active compute apps. Any PID that is not the
-            // caller's own means another GPU workload is active (100% busy).
+            // GB10 fallback: any foreign compute app means busy.
             let apps_out =
                 run_probe_command(smi, &["--query-compute-apps=pid", "--format=csv,noheader"])
                     .await?;
@@ -487,7 +480,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let smi = dir.join("nvidia-smi");
-        // GB10-style driver: utilization is N/A, one foreign compute app is running.
+        // GB10-style: utilization N/A, one foreign compute app.
         fs::write(
             &smi,
             "#!/bin/sh\ncase \"$1\" in --query-gpu=*) echo '[N/A]';; *) echo 4242;; esac\n",

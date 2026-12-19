@@ -184,7 +184,7 @@ struct DonateKeyResponse {
     key: String,
 }
 
-/// The limits a donation must respect: the part of [`DesiredDonate`] that needs no process.
+/// Process-independent donation limits from [`DesiredDonate`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GateSpec {
     pub pct: u8,
@@ -205,16 +205,15 @@ impl From<&DesiredDonate> for GateSpec {
 pub enum GateVerdict {
     /// Every condition holds; the encoder may run. Finish with [`DonateGate::commit_allow`].
     Allow,
-    /// Not allowed. The gate already set its state and wrote the busy file.
+    /// Not allowed; gate state and busy file already set.
     Hold,
-    /// Not allowed, and a running encoder has been paused for `paused_kill_after`: stop it.
-    /// The gate's state already assumes it is stopped.
+    /// Paused past `paused_kill_after`: stop it (state assumes stopped).
     Stop,
 }
 
 struct GateState {
     spec: Option<GateSpec>,
-    /// Bumped on every `apply`/`disable`, so an in-flight evaluation notices a changed spec.
+    /// Bumped by `apply`/`disable` so in-flight evaluations notice.
     epoch: u64,
     state: DonateState,
     active_s_total: u64,
@@ -233,12 +232,7 @@ struct GateState {
     restart_not_before_s: Option<i64>,
 }
 
-/// Decides when a donation encoder may run: hours window, duty cycle, idleness, memory,
-/// GPU listen and the sticky failure states. It spawns nothing: its output is a
-/// [`DonateState`] and the file `<dir>/busy`, which exists whenever the encoder must pause.
-///
-/// `DonateManager` drives it around a local child process; the Kubernetes node agent drives
-/// it alone with [`DonateGate::tick`].
+/// Decides when donation may run. docs/internals.md#donate-gate
 pub struct DonateGate {
     dir: PathBuf,
     probe: MachineProbe,
@@ -335,8 +329,7 @@ impl DonateGate {
         self.proxy_busy_signal.load(Ordering::SeqCst)
     }
 
-    /// Synchronously creates `busy` if donation is currently active.
-    /// Called on the hot proxy path BEFORE `idle.begin()`.
+    /// Creates `busy` if donating. Call BEFORE `idle.begin()`.
     pub fn mark_busy(&self) {
         if !self.active_flag.load(Ordering::SeqCst) {
             return;
@@ -366,8 +359,7 @@ impl DonateGate {
         let _ = fs::remove_file(self.busy_file());
     }
 
-    /// Installs a new spec (or `None` to turn donation off). Clears the sticky failure states
-    /// and the restart backoff. Call it only when the spec changed; see [`Self::set_spec`].
+    /// New spec (`None`: off). Clears sticky failures and backoff.
     pub async fn apply(&self, spec: Option<GateSpec>) {
         let mut st = self.inner.lock().await;
         self.set_active(spec.is_some());
@@ -451,7 +443,7 @@ impl DonateGate {
         let _ = persist_total(&self.dir, st.active_s_total);
     }
 
-    /// Records that the encoder runs unpaused. The caller removes the busy file first.
+    /// Records an unpaused encoder. Caller removes busy first.
     pub async fn commit_allow(&self) {
         let mut st = self.inner.lock().await;
         st.paused_since_s = None;
@@ -459,9 +451,7 @@ impl DonateGate {
         st.last_active_tick_s = Some(st.allowed_at_s);
     }
 
-    /// One evaluation of the gate for an encoder run by someone else: on `Allow` it removes the
-    /// busy file and reports `Encoding`. A paused encoder is never stopped, so a long pause
-    /// shows as `Waiting`. Returns the resulting state.
+    /// One evaluation for external encoders: docs/internals.md#donate-gate
     pub async fn tick(&self, shutdown: &mut watch::Receiver<bool>) -> DonateState {
         let running = matches!(
             self.state().await,
@@ -478,9 +468,7 @@ impl DonateGate {
         self.state().await
     }
 
-    /// Runs the gate once: hour rollover, active-time accrual, sticky states, preconditions,
-    /// and the GPU listen. `running` says whether the encoder is currently running; it
-    /// controls accrual and whether a block reads as `Paused` or `Waiting`.
+    /// One full gate check; `running` drives accrual and `Paused`/`Waiting`.
     pub async fn evaluate(
         &self,
         running: bool,
@@ -604,7 +592,7 @@ impl DonateGate {
             (epoch, spec, need_listen)
         };
 
-        // GPU listen runs outside the lock so request traffic never stalls on it.
+        // Listen unlocked, so GPU probing never stalls requests.
         if need_listen {
             {
                 let mut st = self.inner.lock().await;
@@ -703,8 +691,7 @@ impl DonateGate {
             return Err(BlockReason::DutyCycle);
         }
 
-        // 4. Memory: active budgets + DONATE_BUDGET + effective headroom <= total device memory
-        //    and host available >= DONATE_BUDGET.
+        // 4. Active + DONATE_BUDGET + headroom <= device memory.
         let eff_headroom = effective_headroom_bytes(snap.headroom_bytes, &self.probe);
         let needed_total = snap
             .active_budget_sum
@@ -713,6 +700,7 @@ impl DonateGate {
         if needed_total > snap.total_memory_bytes {
             return Err(BlockReason::Memory);
         }
+        // Host available memory must cover DONATE_BUDGET too.
         if self.memory_reader.host_available_bytes() < DONATE_BUDGET {
             return Err(BlockReason::Memory);
         }
@@ -906,8 +894,7 @@ impl DonateManager {
         self.donate_dir().join("total")
     }
 
-    /// Synchronously creates `<state>/donate/busy` if donation is currently active.
-    /// Called on the hot proxy path BEFORE `idle.begin()`.
+    /// Creates `donate/busy` if donating. Call BEFORE `idle.begin()`.
     pub fn mark_busy(&self) {
         self.gate.mark_busy();
     }
@@ -970,8 +957,7 @@ impl DonateManager {
         self.gate.apply(desired.as_ref().map(GateSpec::from)).await;
     }
 
-    /// Stops the donation encoder immediately for low host memory (called first by watchdog).
-    /// Returns `true` if the encoder was running and stopped.
+    /// Watchdog's first action: stop the encoder. True if stopped.
     pub async fn stop_for_low_memory(&self) -> bool {
         let mut guard = self.inner.lock().await;
         if guard.running.is_none() {
@@ -1023,7 +1009,7 @@ impl DonateManager {
         self.stop_for_shutdown().await;
     }
 
-    /// Runs a single evaluation tick of the donation state machine. Exposed for deterministic tests.
+    /// One donation tick, exposed for deterministic tests.
     pub async fn step(&self, shutdown: &mut watch::Receiver<bool>) {
         let desired = {
             let guard = self.inner.lock().await;
@@ -1081,7 +1067,7 @@ impl DonateManager {
             GateVerdict::Allow => {}
         }
 
-        // Phase 3: ensure key & encoder binary if not already running, then start / unpause.
+        // Phase 3: ensure key and binary, then start/unpause.
         let already_running = self.inner.lock().await.running.is_some();
         if !already_running {
             let key = match self.ensure_key().await {

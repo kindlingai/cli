@@ -21,8 +21,7 @@ use tokio::sync::{Notify, watch};
 const BACKOFF_SECS: [u64; 4] = [10, 20, 40, 60];
 const LIVE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Re-probes live `device_free_bytes` via `tesserax machine` with a bounded timeout,
-/// falling back to the last known reading if the probe fails or times out.
+/// Re-probes free VRAM, keeping last reading on failure/timeout.
 pub async fn probe_live_device_free(
     tesserax_bin: &Path,
     paths: &Paths,
@@ -89,7 +88,7 @@ pub async fn run_control_loop_with_local(
 ) {
     let mut applied_generation: u64 = 0;
 
-    // On start in linked mode, load desired.json and apply it before the first sync (offline resilience).
+    // Linked: apply desired.json before first sync (offline resilience).
     if read_trimmed_secret(&paths.token_file()).is_some()
         && let Some(persisted) = load_persisted_desired(&paths)
     {
@@ -97,8 +96,7 @@ pub async fn run_control_loop_with_local(
         supervisor.apply_desired(persisted.desired).await;
     }
 
-    // Attach the tune runner after offline desired.json replay so stale persisted tune jobs
-    // never auto-run before Portal confirms active desired state.
+    // Attach after replay: stale tunes must await Portal confirmation.
     if supervisor.tune_manager().await.is_none() {
         let tune = crate::tune::TuneManager::new(
             Arc::clone(&supervisor),
@@ -195,7 +193,7 @@ pub async fn run_control_loop_with_local(
                 ),
             );
             last_device_free = device_free;
-            // CPU usage is a diff between refreshes, so the first sample has no value yet.
+            // CPU usage is a diff, so first sample is empty.
             let had_cpu_sample = cpu_sys.is_some();
             let sys = cpu_sys.get_or_insert_with(System::new);
             sys.refresh_cpu_usage();

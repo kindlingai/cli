@@ -85,8 +85,7 @@ fn fake_tesserax_bin() -> PathBuf {
         .clone()
 }
 
-/// Writes a per-test wrapper script around `fake_tesserax` with isolated env vars so parallel
-/// tests never mutate process-global environment variables.
+/// Per-test `fake_tesserax` wrapper, so parallel tests never mutate env.
 fn fake_tesserax_wrapper(dir: &Path, envs: &[(&str, &str)]) -> PathBuf {
     let bin = fake_tesserax_bin();
     let wrapper = dir.join("fake-tesserax-wrapper.sh");
@@ -280,7 +279,7 @@ async fn guard_admission_refuses_when_need_plus_headroom_exceeds_live_free() {
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // FAKE_NEED = 2 GiB, budget = 4 GiB, headroom = 8 GiB -> need + headroom = 10 GiB > 5 GiB free.
+    // need 2 + headroom 8 exceeds 5 GiB free.
     let need_str = (2 * GIB).to_string();
     let wrapper = fake_tesserax_wrapper(
         &state_dir,
@@ -355,7 +354,7 @@ async fn concurrent_reconciliations_admit_the_same_instance_once() {
         ..Default::default()
     };
 
-    // The control socket and local.toml watcher can both reach admission before size returns.
+    // Socket and watcher can both reach admission before size.
     tokio::join!(
         sup.apply_desired(desired.clone()),
         sup.apply_desired(desired)
@@ -374,8 +373,7 @@ async fn guard_admission_two_instances_exceed_total_minus_headroom() {
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // Total = 20 GiB, headroom = 8 GiB -> 12 GiB available for budgets.
-    // Two 7 GiB instances: first fits (7 + 8 = 15 <= 20), second fails (7 + 7 + 8 = 22 > 20).
+    // 12 GiB budgetable: first 7 fits, second fails.
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(&state_dir, &[("FAKE_NEED", &need_str)]);
 
@@ -499,7 +497,7 @@ async fn guard_watchdog_stops_newest_only_and_waits_for_start_seq_rise() {
         MetricsStore::new(),
     );
 
-    // Headroom = 8 GiB -> watchdog triggers when available < 4 GiB for 3 consecutive samples.
+    // Watchdog triggers below 4 GiB for 3 consecutive samples.
     let mem_reader = MockMemoryReader::new(32 * GIB);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let wd_handle = tokio::spawn(run_watchdog_with_interval(
@@ -534,7 +532,7 @@ async fn guard_watchdog_stops_newest_only_and_waits_for_start_seq_rise() {
     sup.apply_desired(both.clone()).await;
     wait_for_port_file(&paths, "aaaa33330002").await;
 
-    // Trigger low memory (< 4 GiB) until the watchdog evicts the newest instance.
+    // Drop below 4 GiB until the newest instance is evicted.
     mem_reader.set(2 * GIB);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -584,7 +582,7 @@ async fn guard_watchdog_stops_newest_only_and_waits_for_start_seq_rise() {
     assert_eq!(halted_val["aaaa33330002"]["start_seq"], 1);
     assert_eq!(halted_val["aaaa33330002"]["reason"], "low_memory");
 
-    // Re-applying desired with the SAME start_seq = 1 must NOT restart `aaaa33330002`.
+    // Re-applying SAME start_seq = 1 must NOT restart `aaaa33330002`.
     sup.apply_desired(both).await;
     let statuses_after_same = sup.statuses().await;
     let newer_same = statuses_after_same
@@ -724,7 +722,7 @@ async fn guard_gated_hf_token_missing_and_disk_full() {
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(&state_dir, &[("FAKE_NEED", &need_str)]);
 
-    // Disk free = 4 GiB < disk_bytes (1 GiB) + 5 GiB headroom (6 GiB required).
+    // 4 GiB free < disk_bytes 1 + headroom 5.
     let sup = Supervisor::with_disk_reader(
         paths.clone(),
         wrapper,
@@ -763,7 +761,7 @@ async fn guard_gated_hf_token_missing_and_disk_full() {
     assert_eq!(st[0].state, InstanceState::Failed);
     assert_eq!(st[0].reason, Some(InstanceReason::HfTokenMissing));
 
-    // 2. Providing a valid hf_token passes the gated check, then hits DiskFull (uncached).
+    // 2. Valid hf_token passes gating, then hits DiskFull (uncached).
     fs::write(paths.hf_token_file(), "hf_valid_token_123\n").unwrap();
     sup.apply_desired(DesiredState {
         settings: default_settings(8 * GIB),
@@ -777,8 +775,7 @@ async fn guard_gated_hf_token_missing_and_disk_full() {
     assert_eq!(st[0].state, InstanceState::Failed);
     assert_eq!(st[0].reason, Some(InstanceReason::DiskFull));
 
-    // 3. Pre-caching the repo under <state>/recipes/hf/<owner>/<name> bypasses the disk check
-    //    once start_seq rises above the halted sequence.
+    // 3. Cached repo skips disk check once start_seq rises.
     let cached_dir = paths
         .recipes_hf_dir()
         .join("kindlingai/gated-model/0123456789abcdef0123456789abcdef01234567");
@@ -827,7 +824,7 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
     .unwrap();
     assert_eq!(effective_free_bytes(&metal_null), 30 * GIB);
 
-    // 3. Discrete GPU with null device_free_gb falls back to device_memory_bytes (matches size.rs).
+    // 3. Null device_free_gb falls back to device_memory_bytes (size.rs).
     let discrete_null = parse_machine_json(
         r#"{"os":"linux","arch":"x86_64","device":"RTX 5090","backend":"cuda","shares_host_memory":false,"device_memory_gb":32.0,"device_free_gb":null,"host_memory_gb":64.0,"host_available_gb":40.0}"#,
         "box".into(),
@@ -951,8 +948,7 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
     assert!(fits_16);
     assert_eq!(eff_hr_16, 0);
 
-    // 9. default_headroom_bytes handles unified memory vs discrete GPUs cleanly.
-    // Unified memory (shares_host_memory = true): defaults to 2 GiB (capped at device / 2 for < 4 GiB).
+    // 9. Unified memory defaults to 2 GiB (cap device/2).
     assert_eq!(default_headroom_bytes(0, true), 2 * GIB);
     assert_eq!(default_headroom_bytes(2 * GIB, true), GIB);
     assert_eq!(default_headroom_bytes(4 * GIB, true), 2 * GIB);
@@ -979,22 +975,21 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
         "cuda".into(),
     )
     .unwrap();
-    // CUDA keeps raw headroom / 2 (and headroom 0 disables watchdog eviction).
+    // CUDA uses headroom / 2, and 0 disables eviction.
     assert_eq!(watchdog_threshold_bytes(8 * GIB, Some(&cuda_box)), 4 * GIB);
     assert_eq!(watchdog_threshold_bytes(0, Some(&cuda_box)), 0);
     assert_eq!(watchdog_threshold_bytes(8 * GIB, None), 4 * GIB);
-    // 16 GB Metal (os_reserved = 4.2 GiB):
-    // - headroom 4 GiB -> eff_headroom = 0 -> emergency floor 512 MiB
+    // 4.2 GiB reserved. Headroom 4 GiB: 512 MiB floor.
     assert_eq!(
         watchdog_threshold_bytes(4 * GIB, Some(&mac_m5)),
         METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES
     );
-    // - headroom 2 GiB (default) -> eff_headroom = 0 -> emergency floor 512 MiB (< 2.6 GiB)
+    // Default 2 GiB headroom: 512 MiB floor (< 2.6 GiB).
     let m5_default_hr = default_headroom_bytes(mac_m5.inventory.device_memory_bytes, true);
     let m5_default_thresh = watchdog_threshold_bytes(m5_default_hr, Some(&mac_m5));
     assert!(m5_default_thresh >= METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES);
     assert!(m5_default_thresh < (2.6 * GIB as f64) as u64);
-    // - legacy headroom 8 GiB -> eff_headroom = 3.8 GiB -> threshold 1.9 GiB (< 2.6 GiB)
+    // Legacy 8 GiB headroom: effective 3.8, threshold 1.9 GiB.
     let m5_legacy_thresh = watchdog_threshold_bytes(8 * GIB, Some(&mac_m5));
     assert!(m5_legacy_thresh < (2.6 * GIB as f64) as u64);
     // - headroom 0 disables watchdog even on Metal.
@@ -1007,8 +1002,7 @@ async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() 
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // Matches beta tester's 16 GB Apple M5 (`mac.lan`):
-    // host = 16 GiB, Metal working set = 11.8 GiB, idle host_available = 2.6 GiB.
+    // Real 16 GB M5: working set 11.8, idle 2.6 GiB.
     let metal_machine = r#"{"os":"macos","arch":"aarch64","device":"Apple M5","backend":"metal","device_arch":"applegpu_g17g","driver":"","shares_host_memory":true,"device_memory_gb":11.8,"device_free_gb":2.6,"host_memory_gb":16.0,"host_available_gb":2.6}"#;
     let probe = parse_machine_json(metal_machine, "mac.lan".into()).unwrap();
     let device_mem = probe.inventory.device_memory_bytes;
@@ -1034,7 +1028,7 @@ async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() 
         MetricsStore::new(),
     );
 
-    // Idle macOS reports 2.6 GiB available due to reclaimable file cache.
+    // Reclaimable file cache leaves idle macOS 2.6 GiB available.
     let idle_avail = (2.6 * GIB as f64) as u64;
     let mem_reader = MockMemoryReader::new(idle_avail);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -1047,7 +1041,7 @@ async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() 
     ));
 
     let inst = make_instance("aaaa99990010", "gemma-compact", 1, 6 * GIB, GIB, false);
-    // Test with default headroom (2 GiB): must NOT false-evict at 2.6 GiB available.
+    // Default headroom must NOT false-evict at 2.6 GiB.
     sup.apply_desired(DesiredState {
         settings: default_settings(default_headroom_bytes(device_mem, true)),
         keys: vec![],
@@ -1058,7 +1052,7 @@ async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() 
     .await;
     wait_for_port_file(&paths, "aaaa99990010").await;
 
-    // Wait well past 3 watchdog samples (30ms * 8 = 240ms) at 2.6 GiB available.
+    // Wait well past 3 watchdog samples at 2.6 GiB.
     tokio::time::sleep(Duration::from_millis(250)).await;
     let statuses = sup.statuses().await;
     assert!(
@@ -1070,8 +1064,7 @@ async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() 
         statuses[0]
     );
 
-    // Even with headroom = 4 GiB (where effective_headroom = 0), true emergency OOM (< 512 MiB)
-    // must still trigger eviction via the emergency floor.
+    // Headroom 4 GiB: true OOM (< 512 MiB) still evicts.
     sup.apply_desired(DesiredState {
         settings: default_settings(4 * GIB),
         keys: vec![],
@@ -1109,7 +1102,7 @@ async fn guard_live_fetch_disk_full_aborts_when_total_exceeds_free_minus_headroo
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // disk_bytes = 0 skips static pre-fetch refusal; live total = 20 GB > disk_free (10 GiB) - 5 GiB.
+    // disk_bytes = 0 skips pre-fetch refusal; live total exceeds free.
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(
         &state_dir,
@@ -1182,7 +1175,7 @@ async fn guard_live_fetch_total_populates_progress_and_starts_serve() {
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // disk_bytes = 0; live total = 2.0 GB fits comfortably in 50 GiB free.
+    // disk_bytes = 0; 2.0 GB live total fits 50 GiB.
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(
         &state_dir,
@@ -1254,9 +1247,7 @@ async fn guard_metal_admission_uses_unclamped_size_free_and_blocks_overcommit() 
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // Matches live Apple M2 Max (`cerberus`): 32 GB RAM, 25 GiB Metal working set,
-    // `tesserax machine` reports `device_free_gb = 5.9` (clamped by macOS host_available),
-    // while `tesserax size` reports unclamped Metal `device.free = 25 GiB`.
+    // 32 GB M2 Max: `machine` clamps to 5.9, `size` 25.
     let metal_machine = r#"{"os":"macos","arch":"aarch64","device":"Apple M2 Max","backend":"metal","device_arch":"applegpu_g14s","driver":"","shares_host_memory":true,"device_memory_gb":25.0,"device_free_gb":5.9,"host_memory_gb":32.0,"host_available_gb":5.9}"#;
     let need_str = 11_132_104_192u64.to_string(); // 10.37 GiB
     let metal_free_str = (25 * GIB).to_string();
@@ -1280,9 +1271,7 @@ async fn guard_metal_admission_uses_unclamped_size_free_and_blocks_overcommit() 
         MetricsStore::new(),
     );
 
-    // 1st instance (11 GiB budget) fits: os_reserved = 7 GiB -> effective_headroom = 1 GiB;
-    // 11 + 1 <= 25 GiB (rule a) and 10.37 + 1 <= 25 GiB (rule c).
-    // 2nd instance (14 GiB budget) exceeds 25 GiB total minus 1 GiB effective headroom -> NoFit.
+    // Reserve 7: effective 1. 11 fits (a), (c). 14 NoFit.
     let first = make_instance("aaaa99990001", "qwen4-mac", 1, 11 * GIB, GIB, false);
     let second = make_instance("aaaa99990002", "second-mac", 1, 14 * GIB, GIB, false);
     sup.apply_desired(DesiredState {
@@ -1366,7 +1355,7 @@ async fn pre_serve_refusals_create_instance_log_files() {
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(&state_dir, &[("FAKE_NEED", &need_str)]);
 
-    // Tight disk (2 GiB free) so the 10 GiB disk_bytes instance trips disk_full before fetch.
+    // 2 GiB free, so 10 GiB disk_bytes trips disk_full.
     let sup = Supervisor::with_disk_reader(
         paths.clone(),
         wrapper,
@@ -1433,7 +1422,7 @@ async fn sync_reprobes_live_device_free_bytes() {
         .expect("first live probe");
     assert_eq!(first, (1.6 * GIB as f64).round() as u64);
 
-    // Free VRAM on the GPU: the next sync probe must immediately reflect 23.4 GiB.
+    // Next sync probe must reflect 23.4 GiB free VRAM.
     fs::write(&free_file, "23.4").unwrap();
     let second = probe_live_device_free(&script_path, &paths, Some(first))
         .await
@@ -1454,7 +1443,7 @@ async fn guard_discrete_zero_headroom_admission_and_watchdog() {
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // 24 GiB discrete RTX 3090 with 23.7 GiB free VRAM and default headroom = 0.
+    // 24 GiB RTX 3090, 23.7 GiB free, headroom 0.
     let cuda_machine = r#"{"os":"linux","arch":"x86_64","device":"RTX 3090","backend":"cuda","device_arch":"sm_86","driver":"550.54","shares_host_memory":false,"device_memory_gb":24.0,"device_free_gb":23.7,"host_memory_gb":64.0,"host_available_gb":40.0}"#;
     let probe = parse_machine_json(cuda_machine, "titan".into()).unwrap();
     let device_mem = probe.inventory.device_memory_bytes;
@@ -1474,7 +1463,7 @@ async fn guard_discrete_zero_headroom_admission_and_watchdog() {
         MetricsStore::new(),
     );
 
-    // Watchdog with headroom = 0 must NOT evict even if host available memory reads 0.
+    // Headroom 0 must NOT evict, even at 0 available.
     let mem_reader = MockMemoryReader::new(0);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let wd_handle = tokio::spawn(run_watchdog_with_interval(
@@ -1485,8 +1474,7 @@ async fn guard_discrete_zero_headroom_admission_and_watchdog() {
         shutdown_rx,
     ));
 
-    // 23 GiB model fits cleanly at headroom = 0 (23 <= 24 total, 23 <= 23.7 live free);
-    // 2 GiB second model exceeds 24 GiB total -> NoFit.
+    // 23 GiB fits at headroom 0; second 2 GiB: NoFit.
     let big = make_instance("cccc11110001", "qwen4-23g", 1, 23 * GIB, GIB, false);
     let overflow = make_instance("cccc11110002", "overflow-2g", 1, 2 * GIB, GIB, false);
     sup.apply_desired(DesiredState {
@@ -1499,7 +1487,7 @@ async fn guard_discrete_zero_headroom_admission_and_watchdog() {
     .await;
 
     wait_for_port_file(&paths, "cccc11110001").await;
-    // Wait well past 3 watchdog samples (25ms * 8 = 200ms) with host_available == 0.
+    // Wait well past 3 watchdog samples at 0 available.
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let statuses = sup.statuses().await;
@@ -1534,7 +1522,7 @@ async fn guard_knob_raised_context_admits_and_raises_serve_memory_budget() {
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // 24 GiB RTX 3090, budget=14 GiB, user raised max_model_len -> FAKE_NEED=18 GiB.
+    // 24 GiB, budget 14, raised max_model_len: need 18 GiB.
     let need_bytes = 18 * GIB;
     let capture_path = state_dir.join("serve-tessera-memory.txt");
     let bin = fake_tesserax_bin();
@@ -1794,7 +1782,7 @@ async fn load_progress_follows_health_503_and_ends_on_ready() {
         }
     }
 
-    // The parent's count shows; the unknown child does not replace it, and no name leaks.
+    // Parent's count shows, unknown child ignored, no name leaks.
     until(&sup, "warm plans progress", |s| {
         s.progress
             .as_ref()
@@ -1808,7 +1796,7 @@ async fn load_progress_follows_health_503_and_ends_on_ready() {
     assert!(wire["elapsed_s"].is_u64());
     assert!(!wire.to_string().contains("secret"));
 
-    // Unparseable and older bodies leave the instance loading with the last count.
+    // Unparseable and older bodies keep loading with last count.
     for body in [
         "not json",
         r#"{"error":{"code":503}}"#,
@@ -1821,7 +1809,7 @@ async fn load_progress_follows_health_503_and_ends_on_ready() {
         assert_eq!(st[0].progress.as_ref().map(|p| p.total), Some(20), "{body}");
     }
 
-    // A new step replaces it; elapsed time counts from load start.
+    // A new step replaces it, timed from load start.
     let compiling = serde_json::json!({"progress": [
         {"id": 7, "parent": null, "name": "compile", "unit": "items", "done": 5, "total": null},
     ]});

@@ -1,4 +1,4 @@
-// The fake `tesserax` is driven through a shell wrapper, so these run on Unix hosts only.
+// Fake `tesserax` needs a shell wrapper: Unix only.
 #![cfg(unix)]
 
 use kindling::downloads::{DownloadManager, DownloadPin, LocationState};
@@ -120,7 +120,7 @@ impl Rig {
         self.paths.recipes_hf_dir().join(REPO).join(rev)
     }
 
-    /// State and removal id of the single `@local` location of `repo@rev`, if listed.
+    /// State and removal id of the `@local` location.
     async fn location(&self, rev: &str) -> Option<(LocationState, Option<String>, Option<String>)> {
         let inv = self.mgr.inventory().await;
         let e = inv
@@ -182,7 +182,7 @@ async fn pin_downloads_into_managed_cache_and_unpin_keeps_files() {
     assert!(!inv.entries[0].external && !inv.entries[0].in_use);
     assert!(rig.rev_dir(REV).join(".complete").is_file());
     assert!(!rig.rev_dir(REV).join("model.safetensors.part").exists());
-    // Launches look in the same cache and the existing weights listing sees it.
+    // Launches and weights listing share this cache.
     assert_eq!(scan_weights_dir(&rig.paths).get(REPO), Some(&8192));
 
     rig.mgr.apply(Some(&[]), BTreeSet::new());
@@ -245,7 +245,7 @@ async fn removal_waits_for_in_use_then_purges_only_that_revision() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // A removal for a revision that another pin still selects stays blocked.
+    // Removing a revision another pin selects stays blocked.
     rig.mgr.apply(
         Some(&[
             pin("abc123def456", OTHER, false),

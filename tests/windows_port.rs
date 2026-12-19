@@ -1,4 +1,4 @@
-//! Cross-platform checks for the filesystem helpers the Windows port relies on.
+//! Cross-platform checks for filesystem helpers Windows relies on.
 
 use flate2::Compression;
 use flate2::write::GzEncoder;

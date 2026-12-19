@@ -105,12 +105,12 @@ impl std::fmt::Display for AdmissionFailure {
 
 impl std::error::Error for AdmissionFailure {}
 
-/// Appends the daemon-managed knob flags to a `tesserax` `size` or `serve` command.
+/// Appends daemon-managed knob flags to `tesserax size`/`serve`.
 pub fn append_knob_flags(cmd: &mut Command, knobs: &InstanceKnobs) {
     cmd.args(knob_args(knobs));
 }
 
-/// Adds `--recipe <dir>` and, when set, `--profile <name>` (both lead the verb).
+/// Adds `--recipe <dir>` and any `--profile`, both before the verb.
 pub fn append_recipe_args(cmd: &mut Command, dir: &Path, profile: Option<&str>) {
     cmd.arg("--recipe").arg(dir);
     if let Some(p) = profile {
@@ -168,7 +168,7 @@ pub fn mentat_cluster_args(
 /// Minimum `tesserax` version that supports native `--mentat` cluster convergence.
 pub const MIN_TESSERAX_MENTAT_VERSION: &str = "0.6.12";
 
-/// Returns true if `tesserax_version` is `>= 0.6.12` (the first release with native `--mentat`).
+/// `>= 0.6.12`, the first release with native `--mentat`.
 pub fn tesserax_supports_mentat(tesserax_version: &str) -> bool {
     let clean = tesserax_version.trim().trim_start_matches('v');
     let Ok(cur) = semver::Version::parse(clean) else {
@@ -180,11 +180,10 @@ pub fn tesserax_supports_mentat(tesserax_version: &str) -> bool {
     cur >= min
 }
 
-/// First `tesserax` release whose `serve --task live` and `size` accept a live recipe.
+/// First `tesserax` release accepting live recipes in `serve`/`size`.
 pub const MIN_TESSERAX_LIVE_VERSION: &str = "0.8.0";
 
-/// Returns true if `tesserax_version` is `>= 0.8.0`. The compiled-in `TESSERAX_VERSION` is never
-/// bumped past what a release ships, so the installed runtime decides.
+/// `>= 0.8.0`. `TESSERAX_VERSION` never outruns releases, so ask runtime.
 pub fn tesserax_supports_live(tesserax_version: &str) -> bool {
     let clean = tesserax_version.trim().trim_start_matches('v');
     let (Ok(cur), Ok(min)) = (
@@ -196,8 +195,7 @@ pub fn tesserax_supports_live(tesserax_version: &str) -> bool {
     cur >= min
 }
 
-/// Returns `Some((mentat_spec, control_addr))` when the cluster should launch using
-/// `tesserax serve --mentat` instead of static `--rank`/`--peers`.
+/// `(mentat_spec, control_addr)` if `serve --mentat` replaces static `--rank`/`--peers`.
 pub fn should_use_mentat_cluster<'a>(
     cluster: &'a ClusterSpec,
     mentat_control_addr: Option<&'a str>,
@@ -213,10 +211,7 @@ pub fn should_use_mentat_cluster<'a>(
     Some((spec, addr))
 }
 
-/// Appends multi-node cluster rank flags to a `tesserax` `size` or `serve` command.
-/// Uses `--mentat <addr> --group <group> --ranks <ranks>` (plus optional `--head`,
-/// `--mentat-shape`, `--peer-port`) when `cluster.mentat` is present, Mentat is running,
-/// and `tesserax >= 0.6.12`; otherwise falls back to static `--rank`/`--peers`/`--verbs`.
+/// `--mentat`: needs `cluster.mentat`, running Mentat, >= 0.6.12. Else static.
 pub fn append_cluster_flags(
     cmd: &mut Command,
     cluster: &ClusterSpec,
@@ -302,7 +297,7 @@ pub async fn probe_size(
     parse_size_json(&stdout)
 }
 
-/// Admission check (a): active budgets + new budget + headroom <= total device memory.
+/// (a) active + new budget + headroom <= device memory.
 pub fn budget_fits(
     active_budget_sum: u64,
     budget_bytes: u64,
@@ -315,10 +310,7 @@ pub fn budget_fits(
         <= total_bytes
 }
 
-/// Additional headroom to enforce inside `device_memory_bytes`.
-/// On Apple Silicon Metal, `device_memory_bytes` (`recommendedMaxWorkingSetSize`)
-/// already excludes macOS's reserved OS memory (`host_memory_bytes - device_memory_bytes`),
-/// so subtract that built-in OS reserve instead of double-counting headroom.
+/// Headroom minus Metal's built-in OS reserve, avoiding double counting.
 pub fn effective_headroom_bytes(headroom_bytes: u64, probe: &MachineProbe) -> u64 {
     if probe.inventory.backend == "metal" {
         let os_reserved = probe
@@ -331,12 +323,9 @@ pub fn effective_headroom_bytes(headroom_bytes: u64, probe: &MachineProbe) -> u6
     }
 }
 
-/// Effective live free memory used for admission check (c), following `tesserax size` conventions:
-/// - `shares_host_memory && backend != "metal"`: `min(device_free_bytes, host_available_bytes)`
-///   (falling back to `host_available_bytes` if `device_free_bytes` is `None`).
-/// - `shares_host_memory && backend == "metal"`: `device_free_bytes.unwrap_or(host_available_bytes)`.
-/// - Discrete GPU: `device_free_bytes.unwrap_or(device_memory_bytes)`.
+/// Free memory for check (c): docs/internals.md#live-free-memory
 pub fn effective_free_bytes(probe: &MachineProbe) -> u64 {
+    // Unified non-Metal: the lower of device and host free.
     if probe.inventory.shares_host_memory && probe.inventory.backend != "metal" {
         match probe.device_free_bytes {
             Some(df) => df.min(probe.host_available_bytes),
@@ -358,13 +347,7 @@ pub fn live_free_fits(need: u64, headroom_bytes: u64, probe: &MachineProbe) -> b
     need.saturating_add(headroom_bytes) <= effective_free_bytes(probe)
 }
 
-/// Metal-aware admission check (c) aligned with `tessera/frontend/command/src/size.rs`:
-/// - On `metal`, `tesserax machine` clamps `device_free_gb` to `host_available_gb`, which omits
-///   reclaimable macOS file cache / purgeable pages. `tesserax size` instead uses Metal's
-///   unclamped `device.free` (`recommendedMaxWorkingSetSize - currentAllocatedSize`), which
-///   already excludes macOS's OS headroom. Subtract `active_budget_sum` for already-active
-///   instances plus any `effective_headroom_bytes` beyond macOS's built-in reserve.
-/// - On CUDA/ROCm, enforce strict `need + headroom_bytes <= effective_free_bytes(probe)`.
+/// Metal-aware (c), as tessera's `frontend/command/src/size.rs`.
 pub fn live_free_fits_for_admission(
     need: u64,
     headroom_bytes: u64,
@@ -374,27 +357,27 @@ pub fn live_free_fits_for_admission(
 ) -> (bool, u64, u64) {
     let eff_headroom = effective_headroom_bytes(headroom_bytes, probe);
     let eff_free = if probe.inventory.backend == "metal" {
+        // `machine` clamps free to host, omitting reclaimable cache.
         let metal_free = size_out
             .device
             .free
             .unwrap_or(probe.inventory.device_memory_bytes);
+        // `size` free already excludes OS headroom. Subtract active budgets.
         metal_free.saturating_sub(active_budget_sum)
     } else {
+        // CUDA/ROCm: strict `need + headroom <= free`.
         effective_free_bytes(probe)
     };
     let fits = need.saturating_add(eff_headroom) <= eff_free;
     (fits, eff_free, eff_headroom)
 }
 
-/// Returns true when any numeric sizing knob is explicitly overridden by the user.
+/// True when the user overrides any numeric sizing knob.
 pub fn has_numeric_knob_override(knobs: &InstanceKnobs) -> bool {
     knobs.max_model_len.is_some() || knobs.slots.is_some() || knobs.kv_cache_tokens.is_some()
 }
 
-/// Evaluates admission rules (b) and (c) against a probed `tesserax size` result.
-/// When a numeric knob is explicitly overridden and `size_out.need > budget_bytes`,
-/// admission checks whether `size_out.need` still fits total device capacity and live free
-/// memory instead of immediately rejecting with `BudgetExceeded`.
+/// (b), (c). docs/internals.md#guard-admission-checks
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_size_admission(
     knobs: &InstanceKnobs,
@@ -408,6 +391,7 @@ pub fn evaluate_size_admission(
     let eff_headroom = effective_headroom_bytes(headroom_bytes, fresh_probe);
 
     if size_out.need > budget_bytes {
+        // Explicit numeric knobs may exceed budget if capacity fits.
         if has_numeric_knob_override(knobs) {
             if !budget_fits(active_budget_sum, size_out.need, eff_headroom, total_bytes) {
                 let detail = format!(
@@ -483,9 +467,7 @@ pub fn evaluate_size_admission(
     Ok(Some(size_out.need))
 }
 
-/// Runs all three admission checks (a), (b), (c) before `fetch`.
-/// Returns `Ok(Some(need_bytes))` from `tesserax size` on success, or an `AdmissionFailure`
-/// carrying `need_bytes` when `tesserax size` ran before refusal.
+/// Runs checks (a)-(c) before `fetch`. Both results carry need_bytes.
 #[allow(clippy::too_many_arguments)]
 pub async fn check_admission(
     tesserax_bin: &Path,
@@ -566,8 +548,7 @@ pub async fn check_admission(
     )
 }
 
-/// Returns true if every referenced `owner/name` repo is already cached under
-/// `<state>/recipes/hf/<owner>/<name>` with at least one entry.
+/// True if every repo is already cached and non-empty.
 pub fn all_repos_cached(paths: &Paths, repos: &[String]) -> bool {
     if repos.is_empty() {
         return true;
@@ -585,9 +566,7 @@ pub fn all_repos_cached(paths: &Paths, repos: &[String]) -> bool {
     })
 }
 
-/// Checks whether enough disk space is free before `fetch` (`disk_bytes + 5 GiB`).
-/// When `disk_bytes == 0` (unknown pre-fetch size, e.g. gated repo), skips the static pre-fetch
-/// refusal so live disk verification runs once `tesserax fetch` reports download size.
+/// Needs `disk_bytes` + 5 GiB. `0` (gated): check live.
 pub fn check_disk_space(
     paths: &Paths,
     repos: &[String],
@@ -610,7 +589,7 @@ pub fn check_disk_space(
     Ok(())
 }
 
-/// Checks live disk headroom during `tesserax fetch`: `disk_free >= remaining_bytes + 5 GiB`.
+/// During `fetch`: `disk_free >= remaining_bytes + 5 GiB`.
 pub fn check_live_disk_space(
     paths: &Paths,
     remaining_bytes: u64,
@@ -626,7 +605,7 @@ pub fn check_live_disk_space(
     Ok(())
 }
 
-/// Strips ANSI CSI escape sequences (`ESC [ ... <final>`) from a terminal progress line.
+/// Strips ANSI CSI sequences from a progress line.
 fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -686,12 +665,7 @@ fn parse_kv_u64(line: &str, keys: &[&str]) -> Option<u64> {
     None
 }
 
-/// Parses a `tesserax fetch` stdout/stderr line for a live download total (and optional done bytes).
-/// Supports:
-/// - `tesserax` progress bar / `Event::amount()`: `download <repo> 0.0 B/24.2 GB 0%`
-/// - Explicit byte lines: `download <repo>: 24159191040 bytes` or `download <repo> 0/24159191040 bytes`
-/// - Key-value lines: `download <repo> total_bytes=24159191040` / `total=24159191040`
-/// - JSON progress lines: `{"repo":"owner/name","done":0,"total":24159191040}`
+/// Line formats: docs/internals.md#guard-fetch-progress-lines
 pub fn parse_fetch_progress_line(raw: &str) -> Option<LiveFetchSample> {
     let clean = strip_ansi(raw);
     let line = clean.trim();
@@ -720,8 +694,7 @@ pub fn parse_fetch_progress_line(raw: &str) -> Option<LiveFetchSample> {
         return Some(LiveFetchSample { repo, done, total });
     }
 
-    // Ignore nested child file steps (`download owner/repo > file.safetensors ...`) so a single
-    // file's size never overwrites the whole-repository download total.
+    // Skip nested `repo > file` steps: don't overwrite repo total.
     if line.contains(" > ") {
         return None;
     }
@@ -763,7 +736,7 @@ pub fn parse_fetch_progress_line(raw: &str) -> Option<LiveFetchSample> {
         }
     }
 
-    // Single total amount: `download <repo>: 24159191040 bytes` or `download <repo> 24.2 GB`.
+    // Single total: `<repo>: N bytes` or `<repo> 24.2 GB`.
     let tokens: Vec<&str> = after_repo.split_whitespace().collect();
     if tokens.len() >= 2
         && let Some(total) = parse_byte_amount(tokens[0], tokens[1]).filter(|&t| t > 0)
@@ -829,8 +802,7 @@ pub fn dir_size_bytes(path: &Path) -> u64 {
     total
 }
 
-/// Scans `<state>/recipes/hf/<owner>/<name>` and `<state>/loader/models/*` and returns
-/// directory sizes keyed by `"owner/name"` (or model name for unmatched loader entries).
+/// Cached weight sizes by `owner/name`, or loader model name.
 pub fn scan_weights_dir(paths: &Paths) -> BTreeMap<String, u64> {
     let mut weights = BTreeMap::new();
     let hf_root = paths.recipes_hf_dir();
@@ -895,7 +867,7 @@ pub fn scan_weights_dir(paths: &Paths) -> BTreeMap<String, u64> {
     weights
 }
 
-/// Collects all unique `owner/name` repos referenced by any desired instance's recipe.
+/// All `owner/name` repos referenced by desired instances' recipes.
 pub fn collect_desired_repos(desired_instances: &[DesiredInstance]) -> BTreeSet<String> {
     let mut repos = BTreeSet::new();
     for inst in desired_instances {
@@ -908,9 +880,7 @@ pub fn collect_desired_repos(desired_instances: &[DesiredInstance]) -> BTreeSet<
     repos
 }
 
-/// Deletes valid weight cache directories listed in `remove_weights`, skipping repos that a
-/// desired instance or a `protected` pinned download uses. Symlinked cache entries are never
-/// followed. Returns true only when something was actually removed.
+/// Removes unused, unpinned cache dirs (never symlinks). True if removed.
 pub fn process_remove_weights(
     paths: &Paths,
     remove_weights: &[String],
@@ -967,18 +937,15 @@ fn delete_loader_weights(paths: &Paths, model_name: &str) -> bool {
     removed
 }
 
-/// Computes the low-memory watchdog threshold for `host_available_bytes()`.
-/// - On CUDA/ROCm (or when no machine probe is provided): `headroom_bytes / 2`.
-/// - On Apple Silicon Metal: macOS keeps reclaimable file cache in RAM and already
-///   reserves `host_memory_bytes - device_memory_bytes` outside Metal's working set,
-///   so use `effective_headroom_bytes / 2` with a `512 MiB` emergency floor (capped by
-///   `headroom_bytes / 2` so `headroom_bytes == 0` still disables eviction).
+/// Low-memory threshold: docs/internals.md#guard-low-memory-watchdog
 pub fn watchdog_threshold_bytes(headroom_bytes: u64, probe: Option<&MachineProbe>) -> u64 {
     let raw_half = headroom_bytes / 2;
     match probe {
         Some(p) if p.inventory.backend == "metal" => {
+            // macOS keeps file cache and reserves non-Metal RAM already.
             let eff_half = effective_headroom_bytes(headroom_bytes, p) / 2;
             eff_half
+                // 512 MiB floor. `raw_half` cap keeps headroom 0 off.
                 .max(METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES)
                 .min(raw_half)
         }
@@ -986,9 +953,7 @@ pub fn watchdog_threshold_bytes(headroom_bytes: u64, probe: Option<&MachineProbe
     }
 }
 
-/// Watchdog loop: reads host available memory every 2 s; when below the watchdog
-/// threshold for 3 consecutive samples, stops the donation encoder first if running,
-/// and only then considers evicting the most recently started active instance.
+/// On sustained low memory, stop donation encoder first, then evict.
 pub async fn run_watchdog(
     supervisor: Arc<Supervisor>,
     memory_reader: Arc<dyn MemoryReader>,
@@ -1040,6 +1005,7 @@ pub async fn run_watchdog_with_donate(
             break;
         }
 
+        // Sampled every 2 s. 3 low samples act.
         let headroom = supervisor.settings().await.headroom_bytes;
         let threshold = watchdog_threshold_bytes(headroom, probe.as_ref());
         let avail = memory_reader.host_available_bytes();
@@ -1083,8 +1049,7 @@ pub fn parse_cgroup_v2_path(proc_self_cgroup: &str) -> Option<String> {
     None
 }
 
-/// Linux-only post-spawn OOM score adjustment and system-mode cgroup v2 memory cap.
-/// Returns the created child cgroup directory (if any) so the supervisor can clean it up on exit.
+/// Post-spawn OOM score and cgroup cap; returns cgroup to clean.
 #[cfg(target_os = "linux")]
 pub fn apply_linux_isolation(
     instance_id: &str,
@@ -1097,13 +1062,13 @@ pub fn apply_linux_isolation(
 
     static CGROUP_WARNED: AtomicBool = AtomicBool::new(false);
 
-    // 1. Prefer the managed process over system services if the kernel OOM killer triggers.
+    // 1. Kernel OOM should kill this before system services.
     let oom_path = format!("/proc/{pid}/oom_score_adj");
     if let Err(err) = fs::write(&oom_path, oom_score_adj.to_string()) {
         eprintln!("kindling: warning: failed to write {oom_path}: {err}");
     }
 
-    // 2. Linux system mode only: cgroup v2 child memory.max = budget_bytes + 2 GiB.
+    // 2. System mode: cgroup `memory.max` = budget + 2 GiB.
     if install_mode != InstallMode::System {
         return None;
     }
@@ -1252,7 +1217,7 @@ mod tests {
             kv_cache_tokens: None,
             default_reasoning_effort: None,
         };
-        // budget=14 GiB < need=18 GiB, total=24 GiB, headroom=2 GiB, free=22 GiB -> 18+2=20 <= 22 & 24 -> fits!
+        // Need 18 over budget 14 still fits 24 total.
         let res = evaluate_size_admission(&knobs, 14 * GIB, 0, 2 * GIB, 24 * GIB, &size, &probe);
         assert_eq!(res, Ok(Some(18 * GIB)));
 
@@ -1283,7 +1248,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Exceeds total capacity (23 + 2 = 25 > 24 GiB) -> NoFit with need_bytes.
+        // Exceeds total capacity (23 + 2 > 24): NoFit.
         let size_too_big = size_output(23, 23);
         let err = evaluate_size_admission(
             &knobs,
@@ -1298,7 +1263,7 @@ mod tests {
         assert_eq!(err.reason, InstanceReason::NoFit);
         assert_eq!(err.need_bytes, Some(23 * GIB));
 
-        // Fits total capacity (18 + 2 <= 24) but exceeds live free (18 + 2 > 19 GiB) -> NoFit with need_bytes.
+        // Fits total but exceeds live free (19 GiB): NoFit.
         let probe_low_free = rtx_3090_probe(19);
         let size_18 = size_output(18, 19);
         let err2 = evaluate_size_admission(

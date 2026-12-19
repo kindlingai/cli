@@ -22,18 +22,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Derive a 2,592-byte FIPS 204 ML-DSA-87 public key from a 32-byte hex seed.
+    /// Derive a 2,592-byte ML-DSA-87 public key from 32-byte seed.
     Pubkey {
         /// File containing the 64-hex-char seed (default: KINDLING_RELEASE_SIGNING_KEY env var).
         #[arg(long, conflicts_with = "stdin")]
         seed_file: Option<PathBuf>,
-        /// Read the 64-hex-char seed from stdin (avoids shell history / env exposure).
+        /// Read the 64-hex-char seed from stdin (avoids history/env exposure).
         #[arg(long)]
         stdin: bool,
         /// Output path for the raw ML-DSA-87 public key bytes.
         #[arg(long)]
         out: PathBuf,
-        /// Append to an existing multi-key ML-DSA-87 pubkey file for key rotation.
+        /// Append to an existing multi-key pubkey file (rotation).
         #[arg(long)]
         append: bool,
     },
@@ -55,7 +55,7 @@ enum Command {
         #[arg(long)]
         verify_pubkey: Option<PathBuf>,
     },
-    /// Verify a manifest signature against ML-DSA-87 and/or legacy Ed25519 public key files.
+    /// Verify a manifest signature (ML-DSA-87 and/or legacy Ed25519).
     Verify {
         /// Manifest JSON file.
         #[arg(long)]
@@ -63,10 +63,10 @@ enum Command {
         /// Signature file (`ml-dsa-87:<base64>` or legacy raw 64-byte base64 Ed25519).
         #[arg(long)]
         sig: PathBuf,
-        /// Path to raw ML-DSA-87 public key file (one or more concatenated 2,592-byte keys).
+        /// Raw ML-DSA-87 public key file (concatenated 2,592-byte keys).
         #[arg(long)]
         mldsa87_pubkey: Option<PathBuf>,
-        /// Path to legacy raw Ed25519 public key file (one or more concatenated 32-byte keys).
+        /// Raw legacy Ed25519 public key file (concatenated 32-byte keys).
         #[arg(long)]
         ed25519_pubkey: Option<PathBuf>,
         /// Expected `version` field in the manifest JSON.

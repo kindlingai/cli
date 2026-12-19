@@ -1,4 +1,4 @@
-//! Local control-channel transport: a Unix domain socket on Unix, a named pipe on Windows.
+//! Local control channel: Unix socket or Windows named pipe.
 
 use std::io;
 use std::path::Path;
@@ -14,7 +14,7 @@ mod imp {
     pub struct Listener(UnixListener);
 
     impl Listener {
-        /// Binds `path` (replacing a stale socket file) and applies `mode` to it.
+        /// Binds `path`, replacing stale sockets, with `mode`.
         pub fn bind(path: &Path, mode: u32) -> io::Result<Self> {
             if path.exists() {
                 let _ = std::fs::remove_file(path);
@@ -71,10 +71,11 @@ mod imp {
     }
 
     impl Listener {
-        /// Creates the first instance of the pipe derived from `path`.
-        /// shortcut: the pipe keeps the default DACL (owner, SYSTEM and admins full, others read) and ignores `mode`; add an explicit ACL when system mode must be group-restricted
+        /// Creates the first pipe instance for `path`.
         pub fn bind(path: &Path, _mode: u32) -> io::Result<Self> {
+            // shortcut: ignores `mode`, add ACL to group-restrict system mode
             let name = pipe_name(&control_path(path)?);
+            // Default DACL: owner, SYSTEM, admins full. Others read.
             let server = ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&name)?;
@@ -109,11 +110,11 @@ mod imp {
         }
     }
 
-    // Authenticate the opened handle, not the name: another account can bind it first.
+    // Verify the handle: others can claim the name first.
     fn verify_pipe_owner(client: &ClientStream, path: &Path) -> io::Result<()> {
         let mut owner = null_mut();
         let mut descriptor = null_mut();
-        // SAFETY: the client stays open and the owner SID lives in the returned descriptor.
+        // SAFETY: client stays open; SID lives in returned descriptor.
         unsafe {
             let status = GetSecurityInfo(
                 client.as_raw_handle(),
@@ -134,11 +135,11 @@ mod imp {
         }
     }
 
-    // SAFETY: owner must be null or a valid SID for the duration of the call.
+    // SAFETY: owner is null or a valid SID throughout.
     unsafe fn check_owner(owner: PSID, path: &Path) -> io::Result<()> {
         let mut token = null_mut();
         let mut user = SE_TOKEN_USER::default();
-        // SAFETY: the token is owned on success. SE_TOKEN_USER holds TOKEN_USER and its SID.
+        // SAFETY: success owns the token; SE_TOKEN_USER yields its SID.
         unsafe {
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
                 return Err(io::Error::last_os_error());
@@ -170,7 +171,7 @@ mod imp {
     }
 
     fn is_system_pipe(path: &Path) -> bool {
-        // A user install can fall back to the system state directory.
+        // User installs can fall back to system state dir.
         detect_install_mode() == InstallMode::System
             || default_state_dir(InstallMode::System)
                 .ok()
@@ -184,7 +185,7 @@ mod imp {
 
         let mut sid = SID::default();
         let owner = (&raw mut sid).cast();
-        // SAFETY: the Everyone SID has one subauthority and fits in SID.
+        // SAFETY: the one-subauthority Everyone SID fits in SID.
         unsafe {
             let mut size = size_of::<SID>() as u32;
             assert_ne!(
@@ -199,7 +200,7 @@ mod imp {
 
 pub use imp::{ClientStream, Listener, ServerStream, connect};
 
-// The socket itself does not exist on Windows. Resolve its state directory instead.
+// No socket file on Windows, so resolve its state dir.
 #[cfg(any(windows, test))]
 fn control_path(path: &Path) -> io::Result<std::path::PathBuf> {
     let path = std::path::absolute(path)?;

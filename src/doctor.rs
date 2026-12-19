@@ -267,8 +267,7 @@ pub async fn collect_doctor_report(
     }
 }
 
-/// The daemon reads `<state>/token` as its own user; a token it cannot read leaves it standalone
-/// while Portal shows the machine as never seen.
+/// An unreadable token leaves the daemon standalone, unseen by Portal.
 fn token_tip(paths: &Paths, problem: TokenProblem) -> DoctorTip {
     let token = paths.token_file();
     let user = system_user_name();
@@ -346,7 +345,7 @@ fn linux_user_unit_installed() -> bool {
     user_unit_path().is_some_and(|p| p.exists())
 }
 
-/// Older installers wrote these keys even on systemd < 254 (Ubuntu 22.04 ships 249).
+/// Old installers wrote these even on systemd < 254 (22.04).
 #[cfg(any(target_os = "linux", test))]
 fn restart_backoff_tip_for(
     mode: InstallMode,
@@ -726,7 +725,7 @@ mod tests {
         fs::write(paths.token_file(), "kdm_token\n").unwrap();
         fs::set_permissions(paths.token_file(), fs::Permissions::from_mode(0o000)).unwrap();
 
-        // Root ignores mode bits, so the unreadable case only exists for unprivileged runs.
+        // Root ignores mode bits, so only unprivileged runs apply.
         if fs::File::open(paths.token_file()).is_err() {
             let report =
                 collect_doctor_report(&paths, Some(Path::new("/nonexistent/tesserax"))).await;

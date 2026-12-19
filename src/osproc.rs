@@ -23,7 +23,7 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// Asks `pid` to stop (SIGTERM on Unix, a hard kill on Windows). True when delivered.
+/// SIGTERM (Windows: hard kill). True when delivered.
 pub fn terminate_pid(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -31,7 +31,7 @@ pub fn terminate_pid(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        // shortcut: Windows has no SIGTERM, this is a hard kill; add a console ctrl event if graceful stop is needed
+        // shortcut: Windows hard-kills, add console ctrl event if needed
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
         let pid = Pid::from_u32(pid);
         let mut sys = System::new();
@@ -58,12 +58,12 @@ pub fn kill_pid(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn signal(pid: u32, sig: nix::sys::signal::Signal) -> bool {
-    // A pid above i32::MAX would wrap negative and signal a process group.
+    // Pids above i32::MAX would signal a process group.
     i32::try_from(pid)
         .is_ok_and(|p| nix::sys::signal::kill(nix::unistd::Pid::from_raw(p), sig).is_ok())
 }
 
-/// Prepares `cmd` for a child that outlives this process: no console window on Windows.
+/// Detaches a long-lived child (no console window on Windows).
 pub fn detach(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
@@ -76,8 +76,7 @@ pub fn detach(cmd: &mut std::process::Command) {
     }
 }
 
-/// Puts this process in a kill-on-close job so its children die with it
-/// (the systemd cgroup equivalent). Failure is reported and ignored.
+/// Kill-on-close job so children die with us. Failure is ignored.
 #[cfg(windows)]
 pub fn kill_children_on_exit() {
     use windows_sys::Win32::System::JobObjects::{
@@ -87,8 +86,7 @@ pub fn kill_children_on_exit() {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    // SAFETY: plain Win32 calls with a zeroed POD struct of the size passed; the job handle
-    // is deliberately leaked so it closes only when this process exits.
+    // SAFETY: zeroed POD with correct size; job handle deliberately leaked.
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
@@ -113,8 +111,7 @@ pub fn kill_children_on_exit() {
 const RESTART_MIN: Duration = Duration::from_secs(2);
 const RESTART_MAX: Duration = Duration::from_secs(60);
 
-/// Backoff before restarting a crashed child: resets to 2 s after a run of 60 s or more,
-/// otherwise doubles `prev` (at least 2 s) up to 60 s. Mirrors systemd `RestartSec`/`RestartMaxDelaySec`.
+/// 2s doubling to 60s, reset after 60s run (systemd-like).
 pub fn next_restart_delay(prev: Duration, ran: Duration) -> Duration {
     if ran >= RESTART_MAX {
         RESTART_MIN

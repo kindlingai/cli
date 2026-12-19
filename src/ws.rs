@@ -16,7 +16,7 @@ const WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
 
 static RUSTLS_CRYPTO_INIT: Once = Once::new();
 
-/// Ensures a default rustls CryptoProvider (`ring`) is installed once before any TLS connect.
+/// Installs rustls `ring` provider once, before any TLS connect.
 #[allow(deprecated)]
 pub fn ensure_rustls_provider() {
     RUSTLS_CRYPTO_INIT.call_once(|| {
@@ -30,7 +30,7 @@ pub struct WsConfig {
     pub token: String,
 }
 
-/// Converts a portal HTTP(S) base URL to the WebSocket wake-up endpoint URL.
+/// Portal HTTP(S) URL to WebSocket wake-up URL.
 pub fn portal_ws_url(portal_url: &str) -> Option<String> {
     let trimmed = portal_url.trim().trim_end_matches('/');
     if let Some(rest) = trimmed.strip_prefix("https://") {
@@ -42,10 +42,7 @@ pub fn portal_ws_url(portal_url: &str) -> Option<String> {
     }
 }
 
-/// Runs the instant-control WebSocket wake-up loop.
-/// Holds a single WebSocket connection while `cfg_rx` carries `Some(WsConfig)`,
-/// disconnects immediately on `None` or shutdown, and calls `wake_notify.notify_one()`
-/// whenever a text `"sync"` message arrives.
+/// Holds a wake-up WebSocket while configured, notifying on `"sync"`.
 pub async fn run_ws_client(
     mut cfg_rx: watch::Receiver<Option<WsConfig>>,
     wake_notify: Arc<Notify>,

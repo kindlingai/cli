@@ -106,8 +106,7 @@ pub enum PauseRule {
     },
     Hours {
         window: DonateHours,
-        /// When true, busy OUTSIDE the window (default for `hours:HH:MM-HH:MM`).
-        /// When false, busy INSIDE the window.
+        /// True: busy outside window (`hours:` default). False: inside.
         active_inside: bool,
     },
     Http {
@@ -369,8 +368,7 @@ pub fn format_hours_window(hours: &DonateHours) -> String {
     )
 }
 
-/// Returns true when `minute_of_day` (0..1440) is inside the `[start_min, end_min)` window.
-/// Supports midnight wrap (e.g. `22:00-06:00`) and treats `start_min == end_min` as all-day.
+/// Inside `[start, end)`; wraps midnight, `start == end` means all-day.
 pub fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
     if hours.start_min == hours.end_min {
         return true;
@@ -682,15 +680,14 @@ impl PauseGate {
         self.busy_since_ms = None;
     }
 
-    /// Evaluates all configured rules using the configured clock and returns the combined
-    /// pause-gate state including idle dwell hysteresis.
+    /// All rules' verdict at clock time, with idle dwell hysteresis.
     pub async fn evaluate(&mut self) -> PauseEvaluation {
         let now_ms = self.clock.now_unix_ms();
         let minute = self.clock.local_minute_of_day();
         self.evaluate_at(now_ms, minute).await
     }
 
-    /// Evaluates all rules at an explicit timestamp (unix ms) and local minute of day.
+    /// Evaluates all rules at unix ms and local minute.
     pub async fn evaluate_at(&mut self, now_ms: u64, minute_of_day: u16) -> PauseEvaluation {
         let is_initial = !self.initialized;
         self.initialized = true;
@@ -812,7 +809,7 @@ impl PauseGate {
         }
     }
 
-    /// Returns true once `raw_busy` has been sustained continuously for at least `busy_sustain`.
+    /// True once `raw_busy` has lasted at least `busy_sustain`.
     pub fn should_preempt_at(&self, now_ms: u64) -> bool {
         let Some(since) = self.busy_since_ms else {
             return false;
@@ -1055,10 +1052,7 @@ async fn eval_single_rule(
     }
 }
 
-/// Inspects an HTTP 2xx body for explicit load/busy hints.
-/// - Returns `Some(true)` if an explicit busy/active load is detected.
-/// - Returns `Some(false)` if an explicit idle state is detected (e.g. `{"busy": false}` or zero active requests).
-/// - Returns `None` for generic 200 responses (caller treats 2xx as busy).
+/// Busy/idle hint. `None` (generic 2xx) is treated as busy.
 fn inspect_http_load_hint(body: &str) -> Option<bool> {
     let trimmed = body.trim();
     if trimmed.is_empty() {
@@ -1097,7 +1091,7 @@ fn inspect_http_load_hint(body: &str) -> Option<bool> {
         }
     }
 
-    // Check known Prometheus request-count gauges if body looks like Prometheus text.
+    // Known Prometheus request-count gauges.
     const KNOWN_GAUGES: &[&str] = &[
         "vllm:num_requests_running",
         "vllm:num_requests_waiting",
