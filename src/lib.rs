@@ -24,7 +24,7 @@ pub use kindling_core::{
 };
 pub use kindling_daemon::{link, proxy, sync};
 use kindling_runtime::campfire_loader;
-pub use kindling_runtime::{donate, guard, lend, supervisor};
+pub use kindling_runtime::{donate, guard, lend, lend_tunnel, supervisor};
 
 use std::path::{Path, PathBuf};
 
