@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.7.6](https://github.com/kindlingai/cli/compare/v0.7.5...v0.7.6) (2026-12-19)
+
+
+### Features
+
+* **cli:** add local consent and sync types for GPU lending ([#141](https://github.com/kindlingai/cli/issues/141)) ([34237e4](https://github.com/kindlingai/cli/commit/34237e4709bf65bc869e2c70fce35909564ff5e4))
+* **cli:** evict GPU lending sessions when host memory runs low ([#146](https://github.com/kindlingai/cli/issues/146)) ([d1df860](https://github.com/kindlingai/cli/commit/d1df86002e1ab96774acc78560316b70961f618f))
+* **cli:** run and evict GPU lending sessions from desired state ([#143](https://github.com/kindlingai/cli/issues/143)) ([095dbe7](https://github.com/kindlingai/cli/commit/095dbe79945f3d76064f81d8ada7e8defc6f8b03))
+* **cli:** run, inspect and list schema 2 recipes through the engine ([#156](https://github.com/kindlingai/cli/issues/156)) ([3a46076](https://github.com/kindlingai/cli/commit/3a4607613793896446bea82d1847292528ffc9cf))
+* **cli:** serve schema 2 recipes through the daemon ([#161](https://github.com/kindlingai/cli/issues/161)) ([f0b4aa2](https://github.com/kindlingai/cli/commit/f0b4aa28e0191adfeb0b7c62d434d59e89008ea6))
+* **cli:** tunnel GPU lending sessions over outbound websockets ([#144](https://github.com/kindlingai/cli/issues/144)) ([bfd0eaa](https://github.com/kindlingai/cli/commit/bfd0eaabbd0d25991aa0af0350beb1c236c37c01))
+* **lend:** let the tunnel dial a given address ([#157](https://github.com/kindlingai/cli/issues/157)) ([3aebe5c](https://github.com/kindlingai/cli/commit/3aebe5c673e744e20d7afaee627274ca50cda22b))
+
+
+### Bug Fixes
+
+* **cli:** hand unsaved desired state to the applier ([#155](https://github.com/kindlingai/cli/issues/155)) ([500ad42](https://github.com/kindlingai/cli/commit/500ad42568185c840adef291daf313ab6bfdb0ca))
+* **cli:** keep syncing while desired state applies ([#152](https://github.com/kindlingai/cli/issues/152)) ([56206cb](https://github.com/kindlingai/cli/commit/56206cb210d9cb67b6f8aa004eba5daa591cd127))
+* restore public API used by the Kubernetes operator ([#162](https://github.com/kindlingai/cli/issues/162)) ([1754814](https://github.com/kindlingai/cli/commit/1754814597ee2b066167c454b5ee29bd4f6c1978))
+* start model-loader on demand and report a full disk as disk_full ([#154](https://github.com/kindlingai/cli/issues/154)) ([0427c6e](https://github.com/kindlingai/cli/commit/0427c6e4c9e4598b0a56b1c93d4c6dc7865ac28c))
+
 ## [0.7.5](https://github.com/kindlingai/cli/compare/v0.7.4...v0.7.5) (2026-12-19)
 
 

@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "kindling"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-components"
-version = "0.7.5"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-core"
-version = "0.1.0"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-daemon"
-version = "0.1.0"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-runtime"
-version = "0.1.0"
+version = "0.7.6"
 dependencies = [
  "anyhow",
  "chrono",
