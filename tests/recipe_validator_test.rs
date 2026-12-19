@@ -413,7 +413,7 @@ fn choice_must_exist() {
 
     let none = validate_recipe(BASE).unwrap();
     let err = validate_profile_choice(Some("full"), &none).unwrap_err();
-    assert!(err.message.contains("defines no profiles"));
+    assert!(err.message.contains("has no profiles"));
 }
 
 #[test]

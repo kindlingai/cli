@@ -481,7 +481,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
                 .map(|p| p.keys().map(String::as_str).collect())
                 .unwrap_or_default();
             if defined.is_empty() {
-                bail!("recipe defines no profiles, cannot use profile `{name}`");
+                bail!("recipe has no profiles, cannot use profile `{name}`");
             }
             bail!(
                 "recipe has no profile `{name}` (defined: {})",
