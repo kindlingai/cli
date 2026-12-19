@@ -1,7 +1,7 @@
 # Rules that stickler checks. Run tools/stickler.sh lint.
 
 # The stickler release that checks this repository.
-stickler.version = "0.4.36"
+stickler.version = "0.4.37"
 stickler.releases = "https://github.com/kindlingai/tessera-stickler/releases/download"
 
 # Words in one comment block. Adjacent comment lines are one block.
@@ -41,6 +41,19 @@ allowed_type_copies = [
     ["crates/kindling-core/src/proto.rs::DeviceCodeResponse", "src/auth_cli.rs::CliDeviceCodeResponse"],
     ["crates/kindling-core/src/proto.rs::LoaderState", "crates/kindling-components/src/mentat.rs::MentatState"],
     ["crates/kindling-core/src/proto.rs::NetInterface", "crates/kindling-components/src/net.rs::Interface"],
+]
+
+# Public items that only another repository names.
+external_api = [
+    { item = "crates/kindling-core/src/gpu.rs::OwnPidGpuProbe", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "crates/kindling-daemon/src/proxy.rs::DEFAULT_MAX_MULTIPART_BODY_BYTES", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "crates/kindling-runtime/src/donate.rs::SystemDonateClock", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "crates/kindling-runtime/src/guard.rs::CGROUP_EXTRA_BYTES", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "crates/kindling-runtime/src/guard.rs::knob_args", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "crates/kindling-runtime/src/guard.rs::mentat_cluster_args", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "crates/kindling-runtime/src/lend_tunnel.rs::run_tunnel", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "src/lib.rs::surface", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
+    { item = "src/lib.rs::lend_tunnel", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
 ]
 
 # Near-copy check: window lines, spacing and the cosine that fails.
