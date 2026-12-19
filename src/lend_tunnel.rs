@@ -4,7 +4,7 @@ use http::header::AUTHORIZATION;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::time::{Instant, interval_at, sleep};
+use tokio::time::{Instant, interval_at, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -19,7 +19,9 @@ async fn connect(
     let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))?;
     auth.set_sensitive(true);
     request.headers_mut().insert(AUTHORIZATION, auth);
-    Ok(connect_async(request).await?.0)
+    Ok(timeout(Duration::from_secs(10), connect_async(request))
+        .await??
+        .0)
 }
 
 pub(crate) async fn run_tunnel(
@@ -39,14 +41,21 @@ pub(crate) async fn run_tunnel(
             Ok(mut socket) => {
                 delay = 1;
                 let mut ping = interval_at(Instant::now() + PING, PING);
+                let mut seen = true;
                 loop {
                     tokio::select! {
                         _ = ping.tick() => {
+                            // No frame since the last ping means a dead relay.
+                            if !std::mem::take(&mut seen) {
+                                break;
+                            }
                             if socket.send(Message::Ping(Vec::new())).await.is_err() {
                                 break;
                             }
                         }
-                        frame = socket.next() => match frame {
+                        frame = socket.next() => {
+                            seen |= matches!(frame, Some(Ok(_)));
+                            match frame {
                             Some(Ok(Message::Text(text))) => {
                                 if let Some(conn) = text.strip_prefix("open ")
                                     && conn.len() == 16
@@ -58,6 +67,7 @@ pub(crate) async fn run_tunnel(
                             }
                             None | Some(Err(_) | Ok(Message::Close(_))) => break,
                             _ => {}
+                            }
                         }
                     }
                 }
@@ -94,10 +104,13 @@ async fn forward(url: String, token: String, port: u16) -> anyhow::Result<()> {
         }
         Ok(())
     };
-    tokio::select! {
+    let result: anyhow::Result<()> = tokio::select! {
         result = upload => result,
         result = download => result,
-    }
+    };
+    // A clean close lets the relay finish at once.
+    let _ = sink.close().await;
+    result
 }
 
 #[cfg(test)]
