@@ -11,7 +11,7 @@ pub mod guard;
 pub mod hw_runner;
 pub mod ipc;
 pub mod lend;
-mod lend_tunnel;
+pub mod lend_tunnel;
 pub mod link;
 pub mod loader;
 pub mod logs;

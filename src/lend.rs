@@ -380,7 +380,7 @@ impl<D: LendDocker> LendManager<D> {
                             spec.id,
                             spec.label,
                             spec.token,
-                            port,
+                            format!("127.0.0.1:{port}"),
                         ))
                     });
                 }
