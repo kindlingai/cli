@@ -1075,3 +1075,223 @@ fn v2_run_resolves() {
     }
     let _ = fs::remove_dir_all(&base);
 }
+
+/// Polls `ps --json` until one instance runs.
+async fn wait_running(state_dir: &std::path::Path) -> Value {
+    for _ in 0..150 {
+        let out = Command::new(kindling_bin())
+            .args(["ps", "--json", "--state-dir"])
+            .arg(state_dir)
+            .output()
+            .unwrap();
+        if let Ok(ps) = serde_json::from_slice::<Value>(&out.stdout)
+            && ps["instances"][0]["state"] == "running"
+        {
+            return ps;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no instance reached running");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v2_daemon_serve() {
+    let base = temp_dir("v2-daemon");
+    let repo = v2_repo(&base);
+    fs::write(repo.join("index.v2.json"), MOCK_INDEX_V2).unwrap();
+    let state_dir = base.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let port = pick_free_port().to_string();
+    let local = format!("version = 1\n\n[settings]\nbind = \"127.0.0.1\"\nport = {port}\n");
+    fs::write(state_dir.join("local.toml"), local).unwrap();
+    let new = [("FAKE_VERSION", "0.8.5")];
+
+    // Refusals happen before any daemon is involved.
+    let (out, calls) = run_v2(
+        &base,
+        &[("FAKE_VERSION", "0.8.4")],
+        &["serve", "demo", "-d"],
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no recipe `demo`"));
+    assert!(!calls.contains(" recipe"), "{calls}");
+    let (out, _) = run_v2(&base, &new, &["serve", "demo", "-d", "--profile", "x"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("which has no profiles: drop --profile"));
+    let no_fit = [new[0], ("FAKE_RECIPE_FITS", "0")];
+    let (out, _) = run_v2(&base, &no_fit, &["serve", "demo", "-d"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("could not select a variant on cuda-sm_12x-128g"),
+        "{err}"
+    );
+    assert!(err.contains("upgrade tesserax (have 0.8.5, min_tesserax >=9.0.0)"));
+    // `--budget-gb` caps the room the engine picks in.
+    let budget = ["serve", "demo", "-d", "--budget-gb", "8"];
+    let (_, calls) = run_v2(&base, &no_fit, &budget);
+    assert!(calls.contains(" recipe --json --vram-gib 8\n"), "{calls}");
+    // A discrete GPU keeps today's v1 lookup.
+    let discrete = json!({
+        "os": "linux", "arch": "x86_64", "device": "Fake GPU 32GB", "backend": "cuda",
+        "device_arch": "sm_120", "shares_host_memory": false, "device_memory_gb": 32.0,
+        "device_free_gb": 30.0, "host_memory_gb": 64.0, "host_available_gb": 60.0,
+        "class": "cuda-sm_12x-32g", "ram_step": 32
+    })
+    .to_string();
+    let env = [new[0], ("FAKE_MACHINE", discrete.as_str())];
+    let (out, calls) = run_v2(&base, &env, &["serve", "demo", "-d"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no recipe `demo`"));
+    assert!(!calls.contains(" recipe"), "{calls}");
+
+    let daemon_calls = base.join("daemon-calls.log");
+    let start_daemon = |env: &[(&str, &str)]| {
+        let child = Command::new(kindling_bin())
+            .args(["system", "daemon", "run", "--state-dir"])
+            .arg(&state_dir)
+            .arg("--tesserax")
+            .arg(fake_tesserax_bin())
+            .env("KINDLING_PORTAL_URL", "http://127.0.0.1:1")
+            .env("FAKE_DUMP_ENV", &daemon_calls)
+            .envs(env.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        ChildGuard(child)
+    };
+    // `size` needs the whole budget, so admission passes only if the pick left headroom.
+    let mut daemon = start_daemon(&[("FAKE_NEED_FROM_MEMORY", "1")]);
+    let sock = state_dir.join("control.sock");
+    for _ in 0..200 {
+        if is_socket_reachable(&sock).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let serve = ["serve", "demo", "-d", "--port", &port, "--slots", "2"];
+    let (out, calls) = run_v2(&base, &new, &serve);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("demo: class cuda-sm_12x-128g, variant bit400, KV fp8"),
+        "{err}"
+    );
+    // One engine call, with the user's slots and the room admission allows:
+    // min(device free, host available) = 100 GiB, less 2 GiB headroom.
+    let dir = repo.join("demo").display().to_string();
+    let asks: Vec<&str> = calls.lines().filter(|l| l.contains(" recipe")).collect();
+    let ask = format!("--recipe {dir} --slots 2 recipe --json --vram-gib 98");
+    assert_eq!(asks, [ask]);
+    assert!(
+        !calls.contains(" serve"),
+        "the daemon spawns the engine: {calls}"
+    );
+
+    let ps = wait_running(&state_dir).await;
+    assert_eq!(ps["instances"][0]["model_name"], "demo");
+    // The stored recipe is the engine's pick, with its knobs and need.
+    let stored = |key: &str| -> toml::Value {
+        let raw = fs::read_to_string(state_dir.join("local.toml")).unwrap();
+        let cfg: toml::Table = raw.parse().unwrap();
+        let instances = cfg["instances"].as_array().unwrap();
+        assert_eq!(instances.len(), 1, "{raw}");
+        instances[0]
+            .get(key)
+            .cloned()
+            .unwrap_or(toml::Value::from(""))
+    };
+    assert_eq!(stored("budget_bytes").as_integer(), Some(98 << 30));
+    assert_eq!(stored("profile").as_str(), Some(""));
+    let recipe: toml::Table = stored("recipe_toml").as_str().unwrap().parse().unwrap();
+    let serve = recipe["serve"].as_table().unwrap();
+    for (key, want) in [
+        ("kv_dtype", toml::Value::from("fp8")),
+        ("slots", toml::Value::from(4)),
+        ("kv_cache_tokens", toml::Value::from(65536)),
+        ("mtp", toml::Value::from(3)),
+        ("manifest", toml::Value::from("bit400")),
+    ] {
+        assert_eq!(serve[key], want, "{recipe}");
+    }
+    assert_eq!(
+        recipe["config"]["generation_config.json"]["top_p"].as_float(),
+        Some(0.95)
+    );
+    assert!(!recipe.contains_key("about"), "nulls are dropped: {recipe}");
+    let id = stored("id");
+    let spawned = fs::read_to_string(&daemon_calls).unwrap();
+    let serve_line = spawned.lines().find(|l| l.contains(" serve ")).unwrap();
+    for knob in [
+        "--max-model-len 32768",
+        "--slots 2",
+        "--kv-cache-tokens 65536",
+    ] {
+        assert!(serve_line.contains(knob), "{serve_line}");
+    }
+
+    let logs = Command::new(kindling_bin())
+        .args(["logs", "demo", "-n", "5", "--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    assert!(
+        logs.status.success(),
+        "{}",
+        String::from_utf8_lossy(&logs.stderr)
+    );
+
+    // A restart restores the instance with no repo and no resolving.
+    let stop = |args: &[&str]| {
+        let out = Command::new(kindling_bin())
+            .args(args)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    stop(&["system", "daemon", "stop"]);
+    daemon.0.wait().unwrap();
+    let offline = base.join("repo-offline");
+    fs::rename(&repo, &offline).unwrap();
+    let _daemon = start_daemon(&[("FAKE_RECIPE_FAIL", "1")]);
+    let ps = wait_running(&state_dir).await;
+    assert_eq!(ps["instances"][0]["model_name"], "demo");
+    fs::rename(&offline, &repo).unwrap();
+
+    // Starting it again with a smaller KV pool replaces it; `size` sets the budget.
+    let again = [
+        "serve",
+        "demo",
+        "-d",
+        "--port",
+        &port,
+        "--kv-cache-tokens",
+        "1000",
+    ];
+    let (out, _) = run_v2(&base, &new, &again);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stored("id"), id);
+    assert_eq!(stored("budget_bytes").as_integer(), Some(0));
+    assert_eq!(stored("knobs")["kv_cache_tokens"].as_integer(), Some(1000));
+    wait_running(&state_dir).await;
+
+    stop(&["stop", "demo"]);
+    let out = Command::new(kindling_bin())
+        .args(["ps", "--json", "--state-dir"])
+        .arg(&state_dir)
+        .output()
+        .unwrap();
+    let ps: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(ps["instances"].as_array().unwrap().len(), 0);
+    stop(&["system", "daemon", "stop"]);
+    let _ = fs::remove_dir_all(&base);
+}

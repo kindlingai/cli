@@ -27,8 +27,8 @@ use kindling::control::{
 use kindling::doctor::{DoctorTip, collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
 use kindling::guard::{
-    MIN_TESSERAX_LIVE_VERSION, SysinfoMemoryReader, append_knob_flags, probe_size, run_watchdog,
-    tesserax_supports_live,
+    MIN_TESSERAX_LIVE_VERSION, SysinfoMemoryReader, admission_room, append_knob_flags, probe_size,
+    run_watchdog, tesserax_supports_live,
 };
 use kindling::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use kindling::install_origin::detect_install_origin;
@@ -51,8 +51,8 @@ use kindling::local_state::{
 };
 use kindling::logs;
 use kindling::machine::{
-    P2pEnv, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
-    fallback_native_probe, probe_machine, resolve_v2,
+    MachineProbe, P2pEnv, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env,
+    detect_backend_native, fallback_native_probe, probe_machine, resolve_v2, v2_recipe_toml,
 };
 use kindling::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -79,9 +79,9 @@ use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
 use kindling::recipe::LIVE_WORKLOAD;
 use kindling::recipe::{is_valid_model_name, parse_knobs};
 use kindling::recipes_cli::{
-    ListFilters, check_recipe_path, fetch_entry_recipe_toml, fetch_index, fetch_index_v2,
-    fetch_recipe_folder, filter_recipes, find_recipe, is_bare_id, list_v2, resolve_recipe_target,
-    run_recipe_size, v2_target,
+    ListFilters, ResolvedRecipe, V2Target, check_recipe_path, fetch_entry_recipe_toml, fetch_index,
+    fetch_index_v2, fetch_recipe_folder, filter_recipes, find_recipe, is_bare_id, list_v2,
+    resolve_recipe_target, run_recipe_size, v2_target,
 };
 use kindling::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use kindling::sync::run_control_with;

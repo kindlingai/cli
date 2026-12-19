@@ -40,20 +40,16 @@ pub(super) async fn cmd_run_model(
         if profile.is_some() {
             bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
         }
-        let pick = resolve_v2(
+        let chosen = pick_v2(
             &tesserax_bin,
             &paths,
+            &model,
             &target.recipe,
             variant.as_deref(),
             knobs.slots,
+            None,
         )
         .await?;
-        let chosen = pick.choice(&model)?;
-        let kv = chosen.kv_dtype.as_deref().unwrap_or("-");
-        eprintln!(
-            "{model}: class {}, variant {}, KV {kv}",
-            pick.class, chosen.variant
-        );
         // The engine re-resolves the recipe, so pass only the pick.
         cmd.arg("--recipe")
             .arg(&target.recipe)
@@ -315,6 +311,78 @@ fn make_temp_recipe_dir(recipe_toml: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// The engine's v2 pick for `model`, announced on stderr.
+async fn pick_v2(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    model: &str,
+    recipe: &str,
+    variant: Option<&str>,
+    slots: Option<u64>,
+    room_bytes: Option<u64>,
+) -> Result<V2Chosen> {
+    let pick = resolve_v2(tesserax_bin, paths, recipe, variant, slots, room_bytes).await?;
+    let chosen = pick.choice(model)?.clone();
+    let kv = chosen.kv_dtype.as_deref().unwrap_or("-");
+    eprintln!(
+        "{model}: class {}, variant {}, KV {kv}",
+        pick.class, chosen.variant
+    );
+    Ok(chosen)
+}
+
+/// `model` as a v2 recipe resolved once here, so the daemon restarts offline.
+async fn resolve_v2_serve(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    model: &str,
+    (target, probe): (V2Target, MachineProbe),
+    (profile, budget_gb): (Option<&str>, Option<u64>),
+    knobs: &mut InstanceKnobs,
+) -> Result<(ResolvedRecipe, u64)> {
+    if profile.is_some() {
+        bail!("`{model}` is a v2 recipe, which has no profiles: drop --profile");
+    }
+    let model_name = (knobs.served_model_name.clone()).unwrap_or(target.served_name);
+    // Pick within what the daemon's admission checks allow beside the other instances.
+    let mut others = local_config_or_default(paths)?;
+    others
+        .instances
+        .retain(|i| !i.model_name.eq_ignore_ascii_case(&model_name));
+    let inv = &probe.inventory;
+    let desired = others.to_desired_state(inv.device_memory_bytes, inv.shares_host_memory);
+    let active = desired.instances.iter().map(|i| i.budget_bytes).sum();
+    let room = admission_room(&probe, desired.settings.headroom_bytes, active);
+    let room = budget_gb.map_or(room, |g| room.min(g.saturating_mul(GIB)));
+    // At the whole device the engine's own free memory is the tighter, exact bound.
+    let room = (room < inv.device_memory_bytes).then_some(room);
+    let (recipe, slots) = (&target.recipe, knobs.slots);
+    let chosen = pick_v2(tesserax_bin, paths, model, recipe, None, slots, room).await?;
+    // One engine call: the stored recipe, knobs and budget come from the same pick.
+    let recipe = chosen
+        .recipe
+        .as_ref()
+        .context("the engine chose no recipe")?;
+    let recipe_toml = v2_recipe_toml(recipe)?;
+    // The ask has no context or KV knobs, so `size` budgets those itself.
+    let user_sized = knobs.max_model_len.is_some() || knobs.kv_cache_tokens.is_some();
+    let need = match user_sized {
+        true => 0,
+        false => chosen.need_bytes.unwrap_or(0),
+    };
+    // User knobs win over the engine's pick.
+    knobs.max_model_len = knobs.max_model_len.or(chosen.max_model_len);
+    knobs.slots = knobs.slots.or(chosen.slots);
+    knobs.kv_cache_tokens = knobs.kv_cache_tokens.or(chosen.kv_cache_tokens);
+    let resolved = ResolvedRecipe {
+        model_name,
+        recipe_source: Some(model.to_string()),
+        recipe_toml,
+        entry: None,
+    };
+    Ok((resolved, need))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn cmd_serve(
     model: String,
@@ -322,7 +390,7 @@ pub(super) async fn cmd_serve(
     host: String,
     port: u16,
     profile: Option<String>,
-    knobs: InstanceKnobs,
+    mut knobs: InstanceKnobs,
     budget_gb: Option<u64>,
     repo: Option<String>,
     git_ref: Option<String>,
@@ -408,14 +476,41 @@ pub(super) async fn cmd_serve(
     // Validation needs the engine first: it names the allowed keys.
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     kindling::machine::use_engine(&tesserax_bin, &paths).await;
-    let resolved = resolve_recipe_target(
-        &paths,
-        &model,
-        knobs.served_model_name.as_deref(),
-        repo.as_deref(),
-        git_ref.as_deref(),
-    )
-    .await?;
+    let v2 = match detach && is_bare_id(&model) {
+        true => {
+            let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
+            let (repo, git_ref) = (repo.as_deref(), git_ref.as_deref());
+            v2_target(&paths, &model, repo, git_ref, &version).await
+        }
+        false => None,
+    };
+    // shortcut: v2 through the daemon is shared-memory only, as `recipe --vram-gib` also
+    // sets a discrete GPU's class; upgrade once `recipe` takes a room limit alone.
+    let v2 = match v2 {
+        Some(target) => probe_machine(&tesserax_bin, &paths)
+            .await
+            .ok()
+            .filter(|p| p.inventory.shares_host_memory)
+            .map(|p| (target, p)),
+        None => None,
+    };
+    let (resolved, v2_need) = match v2 {
+        Some(pick) => {
+            let ask = (profile.as_deref(), budget_gb);
+            resolve_v2_serve(&tesserax_bin, &paths, &model, pick, ask, &mut knobs).await?
+        }
+        None => {
+            let resolved = resolve_recipe_target(
+                &paths,
+                &model,
+                knobs.served_model_name.as_deref(),
+                repo.as_deref(),
+                git_ref.as_deref(),
+            )
+            .await?;
+            (resolved, 0)
+        }
+    };
     check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
     require_live_engine(
         &paths,
@@ -427,6 +522,7 @@ pub(super) async fn cmd_serve(
 
     if detach {
         let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
+        let budget_bytes = budget_bytes.or((v2_need > 0).then_some(v2_need));
         let workload = recipe_workload(&resolved.recipe_toml, profile.as_deref())?;
         let sock = paths.control_sock_file();
         if is_socket_reachable(&sock).await {

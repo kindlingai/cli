@@ -74,7 +74,7 @@ fn main() {
                 .unwrap_or_else(|_| kindling_components::tesserax_version().into())
         ),
         "machine" => cmd_machine(),
-        "recipe" => cmd_recipe(variant.as_deref()),
+        "recipe" => cmd_recipe(variant.as_deref(), &args[i + 1..]),
         "size" => cmd_size(recipe_dir.as_deref()),
         "fetch" => cmd_fetch(recipe_dir.as_deref()),
         "tune" => {
@@ -133,7 +133,7 @@ fn cmd_machine() {
 }
 
 /// Canned v2 `recipe --json`. `FAKE_RECIPE_FITS=0` fits nothing.
-fn cmd_recipe(variant: Option<&str>) {
+fn cmd_recipe(variant: Option<&str>, args: &[String]) {
     if let Ok(ms) = std::env::var("FAKE_RECIPE_DELAY_MS") {
         std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
     }
@@ -143,8 +143,24 @@ fn cmd_recipe(variant: Option<&str>) {
     }
     let fits = std::env::var("FAKE_RECIPE_FITS").as_deref() != Ok("0");
     let variant = variant.unwrap_or("bit400");
+    // Like the engine, the pick fills the room it is given.
+    let room = args.iter().position(|a| a == "--vram-gib");
+    let room = room.and_then(|at| args.get(at + 1)?.parse::<f64>().ok());
+    let need = room.map_or(2u64 << 30, |gib| (gib * (1u64 << 30) as f64).round() as u64);
     let chosen = json!({
         "variant": variant, "label": "EXLR8", "role": "default", "kv_dtype": "fp8",
+        "slots": 4, "kv_cache_tokens": 65536, "max_model_len": 32768,
+        "need_bytes": need,
+        "recipe": {
+            "name": "demo", "about": null,
+            "weights": {"hf": "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567"},
+            "serve": {
+                "task": "generate", "served_model_name": "demo", "manifest": variant,
+                "kv_dtype": "fp8", "slots": 4, "kv_cache_tokens": 65536,
+                "max_model_len": 32768, "mtp": 3
+            },
+            "config": {"generation_config.json": {"temperature": 1, "top_p": 0.95}}
+        },
         "layers": [
             {"doc": "model", "path": "base", "source": "model"},
             {"doc": "official", "path": "cuda/sm_12*", "source": "measured"}
@@ -214,6 +230,11 @@ fn cmd_size(recipe_dir: Option<&std::path::Path>) {
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(1024 * 1024 * 1024);
+    // `FAKE_NEED_FROM_MEMORY`: need exactly the budget the daemon gives.
+    let need = match std::env::var("FAKE_NEED_FROM_MEMORY") {
+        Ok(_) => std::env::var("TESSERA_MEMORY").map_or(need, |m| m.parse().unwrap_or(need)),
+        Err(_) => need,
+    };
     let backend = std::env::var("FAKE_SIZE_BACKEND")
         .ok()
         .filter(|s| !s.trim().is_empty())

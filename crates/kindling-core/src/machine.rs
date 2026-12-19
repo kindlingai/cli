@@ -510,6 +510,12 @@ pub struct V2Chosen {
     pub variant: String,
     pub role: Option<String>,
     pub kv_dtype: Option<String>,
+    pub slots: Option<u64>,
+    pub kv_cache_tokens: Option<u64>,
+    pub max_model_len: Option<u64>,
+    pub need_bytes: Option<u64>,
+    /// The flat resolved recipe for this pick.
+    pub recipe: Option<serde_json::Value>,
     pub layers: Vec<V2Layer>,
 }
 
@@ -566,6 +572,7 @@ pub async fn resolve_v2(
     recipe: &str,
     variant: Option<&str>,
     slots: Option<u64>,
+    room_bytes: Option<u64>,
 ) -> Result<V2Pick> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(recipe);
@@ -575,10 +582,12 @@ pub async fn resolve_v2(
     if let Some(n) = slots {
         cmd.arg("--slots").arg(n.to_string());
     }
-    cmd.arg("recipe")
-        .arg("--json")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
+    cmd.arg("recipe").arg("--json");
+    // Sets device memory too, so only shared-memory callers keep their class.
+    if let Some(bytes) = room_bytes {
+        cmd.arg("--vram-gib").arg((bytes as f64 / GIB).to_string());
+    }
+    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
     let output = cmd
         .output()
@@ -591,6 +600,29 @@ pub async fn resolve_v2(
         );
     }
     serde_json::from_slice(&output.stdout).context("failed to parse tesserax recipe JSON")
+}
+
+/// The engine's flat resolved v2 recipe as TOML; nulls are dropped, as the engine does.
+pub fn v2_recipe_toml(recipe: &serde_json::Value) -> Result<String> {
+    use serde_json::Value;
+    fn drop_nulls(v: &Value) -> Option<Value> {
+        match v {
+            Value::Null => None,
+            Value::Array(items) => {
+                Some(Value::Array(items.iter().filter_map(drop_nulls).collect()))
+            }
+            Value::Object(map) => Some(Value::Object(
+                map.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), drop_nulls(v)?)))
+                    .collect(),
+            )),
+            other => Some(other.clone()),
+        }
+    }
+    let table = drop_nulls(recipe)
+        .filter(Value::is_object)
+        .context("the engine's resolved recipe is empty")?;
+    toml::to_string(&table).context("the engine's resolved recipe is not valid TOML")
 }
 
 #[cfg(unix)]

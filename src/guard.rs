@@ -346,6 +346,19 @@ pub fn effective_free_bytes(probe: &MachineProbe) -> u64 {
     }
 }
 
+/// Most a new instance can need and still pass checks (a) and (c).
+pub fn admission_room(probe: &MachineProbe, headroom_bytes: u64, active_budget_sum: u64) -> u64 {
+    // (a): beside the active budgets on the whole device.
+    let left = (probe.inventory.device_memory_bytes).saturating_sub(active_budget_sum);
+    let free = match probe.inventory.backend == "metal" {
+        // shortcut: Metal's (c) reads free memory from `size`, which `machine` clamps to
+        // host, so the device stands in for it; use the probe once it is unclamped.
+        true => left,
+        false => effective_free_bytes(probe).min(left),
+    };
+    free.saturating_sub(effective_headroom_bytes(headroom_bytes, probe))
+}
+
 /// Admission check (c): `need + headroom_bytes <= effective_free_bytes(probe)`.
 pub fn live_free_fits(need: u64, headroom_bytes: u64, probe: &MachineProbe) -> bool {
     need.saturating_add(headroom_bytes) <= effective_free_bytes(probe)
