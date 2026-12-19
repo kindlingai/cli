@@ -1,45 +1,6 @@
-use super::*;
-use crate::paths::InstallMode;
-use crate::proto::GIB;
-use crate::recipe::validate_recipe;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn temp_paths(label: &str) -> (PathBuf, Paths) {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-local-state-test-{label}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    let paths = Paths::with_root(dir.clone(), InstallMode::User);
-    paths.ensure_layout().unwrap();
-    (dir, paths)
-}
-
-fn sample_recipe(name: &str) -> String {
-    format!(
-        "name = \"{name}\"\n\n[weights]\nhf = \"kindlingai/{name}@0123456789abcdef0123456789abcdef01234567\"\n\n[serve]\ntask = \"generate\"\nserved_model_name = \"{name}\"\n"
-    )
-}
-
-fn instance(id: &str, name: &str, workload: &str) -> LocalInstance {
-    LocalInstance {
-        id: id.to_string(),
-        model_name: name.to_string(),
-        recipe_source: None,
-        recipe_toml: sample_recipe(name),
-        workload: workload.to_string(),
-        profile: None,
-        budget_bytes: 0,
-        disk_bytes: 0,
-        gated: false,
-        start_seq: 1,
-        knobs: InstanceKnobs::default(),
-    }
-}
+use kindling_core::{local_state::*, proto::GIB, recipe::validate_recipe};
+use kindling_testkit_core::local::*;
+use std::fs;
 
 #[test]
 fn toml_round_trips() {
@@ -47,30 +8,10 @@ fn toml_round_trips() {
     assert!(load_local_config(&paths).unwrap().is_none());
     assert!(!is_linked(&paths));
 
-    let mut cfg = LocalConfig::default();
-    cfg.settings.bind = "0.0.0.0".to_string();
-    cfg.settings.port = 9090;
-    cfg.settings.headroom_bytes = Some(4 * GIB);
-
-    let inst1 = cfg.upsert_instance(LocalInstance {
-        recipe_source: Some("alpha-1x-spark".into()),
-        disk_bytes: 1024,
-        knobs: InstanceKnobs {
-            max_model_len: Some(8192),
-            slots: Some(4),
-            ..Default::default()
-        },
-        ..instance("aaaa1111bbbb", "alpha", "llm")
-    });
+    let (mut cfg, alpha, beta) = config_pair();
+    let inst1 = cfg.upsert_instance(alpha);
     assert_eq!(inst1.id, "aaaa1111bbbb");
-
-    let inst2 = cfg.upsert_instance(LocalInstance {
-        recipe_source: Some("beta-1x-spark".into()),
-        budget_bytes: 20 * GIB,
-        disk_bytes: 2048,
-        gated: true,
-        ..instance("cccc2222dddd", "beta", "llm")
-    });
+    let inst2 = cfg.upsert_instance(beta);
     assert_eq!(inst2.id, "cccc2222dddd");
 
     save_local_config(&paths, &cfg).unwrap();

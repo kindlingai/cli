@@ -1,16 +1,15 @@
 use super::*;
+use kindling_testkit_core::surface::*;
 
 #[test]
 fn default_headroom_reserve() {
     for gib in [0, 2, 4, 8, 16, 24, 32, 96] {
         assert_eq!(default_headroom_bytes(gib * GIB, false), 0);
     }
-    assert_eq!(default_headroom_bytes(0, true), 2 * GIB);
+    for gib in [0, 4, 8, 16, 128] {
+        assert_eq!(default_headroom_bytes(gib * GIB, true), 2 * GIB);
+    }
     assert_eq!(default_headroom_bytes(2 * GIB, true), GIB);
-    assert_eq!(default_headroom_bytes(4 * GIB, true), 2 * GIB);
-    assert_eq!(default_headroom_bytes(8 * GIB, true), 2 * GIB);
-    assert_eq!(default_headroom_bytes(16 * GIB, true), 2 * GIB);
-    assert_eq!(default_headroom_bytes(128 * GIB, true), 2 * GIB);
 }
 
 #[test]
@@ -45,21 +44,12 @@ fn p2p_fields_compatible() {
 
 #[test]
 fn lend_contract_examples() {
-    let status = serde_json::from_str::<serde_json::Value>(r#"{
-"lend": {"enabled": true,
-         "sessions": [{"id": "ls_…", "state": "running", "reason": null, "host_key": "ssh-ed25519 AAAA…"}]}
-        }"#).unwrap();
+    let status = serde_json::from_str::<serde_json::Value>(LEND_STATUS).unwrap();
     let report: LendStatus = serde_json::from_value(status["lend"].clone()).unwrap();
     assert_eq!(report.sessions[0].state, LendSessionState::Running);
     assert_eq!(serde_json::to_value(report).unwrap(), status["lend"]);
 
-    let desired = serde_json::from_str::<serde_json::Value>(r#"{
-"lend": {"relay_url": "wss://lend.kindlingai.dev/agent",
-         "relay_public_key": "ssh-ed25519 AAAA…",
-         "sessions": [{"id": "ls_…", "label": "spark-4-k3x9qa", "image": "ghcr.io/kindlingai/lend:cuda",
-                       "memory_bytes": 34359738368, "expires_at": 1766200000, "token": "<hex>",
-                       "evict": null}]}
-        }"#).unwrap();
+    let desired = serde_json::from_str::<serde_json::Value>(LEND_DESIRED).unwrap();
     let plan: DesiredLend = serde_json::from_value(desired["lend"].clone()).unwrap();
     assert_eq!(serde_json::to_value(plan).unwrap(), desired["lend"]);
 }

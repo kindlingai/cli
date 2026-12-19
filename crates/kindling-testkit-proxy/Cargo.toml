@@ -2,7 +2,7 @@
 name = "kindling-testkit-proxy"
 version = "0.7.8"
 edition = "2024"
-description = "Fake upstreams and request fixtures for Kindling proxy tests"
+description = "Fake upstreams for Kindling proxy and metrics tests"
 license = "MIT OR Apache-2.0"
 publish = false
 

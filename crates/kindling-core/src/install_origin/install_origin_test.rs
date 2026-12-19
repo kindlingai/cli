@@ -1,17 +1,10 @@
 use super::*;
 use crate::paths::InstallMode;
 use InstallOrigin::{External, Homebrew, Npm, SelfManaged};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
+use kindling_testkit::temp_state_dir;
 
 fn temp_paths(label: &str) -> (PathBuf, Paths) {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "kindling-origin-test-{label}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = temp_state_dir(label);
     let paths = Paths::with_root(root.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
     (root, paths)

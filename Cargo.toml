@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands", "crates/kindling-app", "crates/kindling-testkit", "crates/kindling-testkit-processes", "crates/kindling-testkit-proxy", "crates/kindling-testkit-commands"]
+members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands", "crates/kindling-app", "crates/kindling-testkit", "crates/kindling-testkit-processes", "crates/kindling-testkit-proxy", "crates/kindling-testkit-commands", "crates/kindling-testkit-core"]
 
 [package]
 name = "kindling"

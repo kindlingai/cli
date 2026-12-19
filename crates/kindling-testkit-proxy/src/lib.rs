@@ -1,3 +1,5 @@
+pub mod metrics;
+
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use http::{

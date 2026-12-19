@@ -43,7 +43,6 @@ pub mod standalone;
 pub mod tune;
 #[cfg(unix)]
 pub mod uninstall;
-pub mod validation;
 pub mod windows;
 pub mod workloads;
 

@@ -1074,6 +1074,8 @@ dependencies = [
  "chrono",
  "junction",
  "kindling-testkit",
+ "kindling-testkit-core",
+ "kindling-testkit-proxy",
  "nix",
  "rand 0.9.5",
  "reqwest",
@@ -1186,6 +1188,14 @@ dependencies = [
  "sha2",
  "tar",
  "tokio",
+]
+
+[[package]]
+name = "kindling-testkit-core"
+version = "0.7.8"
+dependencies = [
+ "kindling-core",
+ "kindling-testkit",
 ]
 
 [[package]]

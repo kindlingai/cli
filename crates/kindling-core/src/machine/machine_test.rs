@@ -1,30 +1,7 @@
 use super::*;
+use kindling_testkit::temp_state_dir as temp_root;
+use kindling_testkit_core::host::*;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn temp_root(label: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-machine-test-{label}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-#[cfg(unix)]
-fn write_engine(bin: &Path, body: &str) {
-    fs::write(
-        bin,
-        format!("#!/bin/sh\n[ \"$1\" = --cli-json ] || exit 2\n{body}\n"),
-    )
-    .unwrap();
-    crate::paths::set_mode(bin, 0o700).unwrap();
-}
 
 #[cfg(unix)]
 #[tokio::test]
@@ -33,15 +10,7 @@ async fn probe_needs_advertisement() {
     let bin = root.join("tesserax");
     let current = root.join("current");
     std::os::unix::fs::symlink(&bin, &current).unwrap();
-    for (json, status, supported) in [
-        (r#"{"env":["MODEL_LOADER_LOCAL_TOKEN"]}"#, 0, false),
-        (r#"{"env":["MODEL_LOADER_LOCAL_OWNER"]}"#, 1, false),
-        (
-            r#"{"env":["MODEL_LOADER_LOCAL_TOKEN","MODEL_LOADER_LOCAL_OWNER"]}"#,
-            0,
-            true,
-        ),
-    ] {
+    for &(json, status, supported) in LOADER_CASES {
         write_engine(&bin, &format!("echo '{json}'\nexit {status}"));
         let resolved = require_loader_owner(&current, &root).await;
         assert_eq!(resolved.is_ok(), supported);
@@ -60,10 +29,7 @@ async fn routes_from_cli() {
     let root = temp_root("cli-json-routes");
     let paths = Paths::resolve(Some(root.clone())).unwrap();
     let bin = root.join("tesserax");
-    write_engine(
-        &bin,
-        r#"echo '{"schema":1,"routes":[{"method":"POST","path":"/v1/brand-new","workload":"novel","generation":false}]}'"#,
-    );
+    write_engine(&bin, ROUTES);
     let routes = read_workload_routes(&bin, &paths).await;
     assert_eq!(
         routes.matches("/v1/brand-new"),
@@ -82,68 +48,29 @@ async fn routes_from_cli() {
 
 #[test]
 fn macos_detects_metal() {
-    let root = temp_root("macos");
-    let got = detect_backend_from_fs(
-        "macos",
-        "aarch64",
-        &root.join("dev"),
-        &root.join("sys"),
-        &root.join("nvidia-smi"),
-    );
+    let d = Devices::new("macos");
+    let got = detect_backend_from_fs("macos", "aarch64", &d.dev, &d.sys, &d.smi);
     assert_eq!(got, "metal");
-    let _ = fs::remove_dir_all(&root);
 }
-
 #[test]
 fn linux_probes_backends() {
-    let root = temp_root("linux");
-    let dev = root.join("dev");
-    let sys = root.join("sys");
-    let smi = root.join("nvidia-smi");
-    fs::create_dir_all(dev.join("dri")).unwrap();
-    fs::create_dir_all(&sys).unwrap();
-
-    // Empty Linux host => "host"
-    assert_eq!(
-        detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
-        "host"
-    );
-
+    let d = Devices::new("linux");
+    let probe = || detect_backend_from_fs("linux", "x86_64", &d.dev, &d.sys, &d.smi);
+    assert_eq!(probe(), "host");
     for (node, vendor, expected) in [
         ("renderD128", "0x1002\n", "host"),
         ("renderD129", "0x8086\n", "intel"),
     ] {
-        fs::write(dev.join("dri").join(node), b"").unwrap();
-        let device = sys.join(node).join("device");
-        fs::create_dir_all(&device).unwrap();
-        fs::write(device.join("vendor"), vendor).unwrap();
-        let backend = detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi);
-        assert_eq!(backend, expected, "{node}");
+        d.render(node, vendor);
+        assert_eq!(probe(), expected, "{node}");
     }
-
-    // /dev/kfd takes precedence over Intel => "rocm"
-    fs::write(dev.join("kfd"), b"").unwrap();
-    assert_eq!(
-        detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
-        "rocm"
-    );
-
-    // /usr/bin/nvidia-smi => "cuda"
-    fs::write(&smi, b"").unwrap();
-    assert_eq!(
-        detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
-        "cuda"
-    );
-    fs::remove_file(&smi).unwrap();
-
-    // /dev/nvidia0 => "cuda"
-    fs::write(dev.join("nvidia0"), b"").unwrap();
-    assert_eq!(
-        detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
-        "cuda"
-    );
-
-    let _ = fs::remove_dir_all(&root);
+    fs::write(d.dev.join("kfd"), b"").unwrap();
+    assert_eq!(probe(), "rocm");
+    fs::write(&d.smi, b"").unwrap();
+    assert_eq!(probe(), "cuda");
+    fs::remove_file(&d.smi).unwrap();
+    fs::write(d.dev.join("nvidia0"), b"").unwrap();
+    assert_eq!(probe(), "cuda");
 }
 
 #[test]
@@ -177,10 +104,7 @@ fn base_env_minimal() {
     let home = Path::new("kindling-home");
     let mut cmd = std::process::Command::new("x");
     apply_base_env(&mut cmd, home);
-    let envs: std::collections::BTreeMap<_, _> = cmd
-        .get_envs()
-        .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v?.to_owned())))
-        .collect();
+    let envs = environment(&cmd);
     assert_eq!(envs["HOME"], home.as_os_str());
     #[cfg(unix)]
     assert_eq!(envs["PATH"], "/usr/bin:/bin");
@@ -194,18 +118,8 @@ fn base_env_minimal() {
 
 #[test]
 fn passes_k8s_vars() {
-    for var in [
-        "CUDA_VISIBLE_DEVICES",
-        "NVIDIA_VISIBLE_DEVICES",
-        "NVIDIA_DRIVER_CAPABILITIES",
-        "ROCR_VISIBLE_DEVICES",
-        "HIP_VISIBLE_DEVICES",
-        "HSA_OVERRIDE_GFX_VERSION",
-    ] {
-        assert!(
-            GPU_ENV_PASS_THROUGH.contains(&var),
-            "GPU_ENV_PASS_THROUGH missing {var}"
-        );
+    for &var in GPU_VARS {
+        assert!(GPU_ENV_PASS_THROUGH.contains(&var), "missing {var}");
     }
 }
 
@@ -216,27 +130,18 @@ fn env_propagates_p2p() {
     let envs_of = |p2p: P2pEnv| {
         let mut cmd = Command::new("tesserax");
         apply_tesserax_env(&mut cmd, &paths, None, None, p2p);
-        cmd.as_std()
-            .get_envs()
-            .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v?.to_str()?.to_owned())))
-            .collect::<std::collections::BTreeMap<_, _>>()
+        environment(cmd.as_std())
     };
-
-    let disabled = P2pEnv {
-        p2p: false,
-        p2p_seed: false,
-    };
-    let seeding = P2pEnv {
-        p2p: true,
-        p2p_seed: true,
-    };
+    let policy = |p2p, p2p_seed| P2pEnv { p2p, p2p_seed };
+    let disabled = policy(false, false);
+    let seeding = policy(true, true);
     for (policy, no_p2p, seed) in [
         (P2pEnv::default(), None, None),
         (disabled, Some("1"), None),
         (seeding, None, Some("1")),
     ] {
         let env = envs_of(policy);
-        let value = |key: &str| env.get(key).map(String::as_str);
+        let value = |key: &str| env.get(key).and_then(|v| v.to_str());
         assert_eq!(value("TESSERA_NO_P2P"), no_p2p, "{policy:?}");
         assert_eq!(value("TESSERA_P2P_SEED"), seed, "{policy:?}");
     }
@@ -249,10 +154,7 @@ fn env_propagates_p2p() {
     crate::local_state::save_local_config(&paths, &cfg).unwrap();
     assert_eq!(
         P2pEnv::from_paths(&paths, false, false),
-        P2pEnv {
-            p2p: false,
-            p2p_seed: true,
-        }
+        policy(false, true)
     );
     // --no-p2p overrides local.toml seeding unless --p2p-seed also passed.
     assert_eq!(P2pEnv::from_paths(&paths, true, false), disabled);

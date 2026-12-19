@@ -1,4 +1,5 @@
 use super::*;
+use kindling_testkit_core::surface::*;
 
 #[test]
 fn released_surface_parses() {
@@ -38,13 +39,13 @@ fn routes_match_prefixes() {
 #[test]
 fn engine_generation_routes() {
     let routes = WorkloadRoutes::without_engine();
-    let generation: BTreeSet<&str> = routes
-        .routes()
-        .iter()
-        .filter(|r| r.generation)
-        .map(|r| r.route.as_str())
-        .collect();
-    assert!(generation.contains("/v1/chat/completions"));
+    let chat = "/v1/chat/completions";
+    assert!(
+        routes
+            .routes()
+            .iter()
+            .any(|r| r.generation && r.route == chat)
+    );
     assert!(routes.is_generation("/v1/responses"));
     assert!(!routes.is_generation("/v1/embeddings"));
     assert!(!routes.is_generation("/v1/realtime"));
@@ -53,14 +54,7 @@ fn engine_generation_routes() {
 
 #[test]
 fn table_is_engines() {
-    let json = br#"{"schema":2,"routes":[
-            {"method":"POST","path":"/v1/new","workload":"newthing","generation":true},
-            {"method":null,"path":"/v1/new/","workload":"newthing","generation":false},
-            {"method":"GET","path":"/metrics","workload":null,"generation":false},
-            {"method":"POST","path":"/v1/bad","workload":"Bad Name","generation":false},
-            {"method":"POST","path":"relative","workload":"llm","generation":false}
-        ],"unknown_block":{"ignored":true}}"#;
-    let routes = WorkloadRoutes::from_cli_json(json).unwrap();
+    let routes = WorkloadRoutes::from_cli_json(ENGINE_JSON).unwrap();
     assert_eq!(routes.matches("/v1/new"), Some(("newthing", "/v1/new")));
     assert_eq!(routes.matches("/v1/new/1"), Some(("newthing", "/v1/new")));
     assert!(routes.is_generation("/v1/new"));
@@ -71,13 +65,7 @@ fn table_is_engines() {
 
 #[test]
 fn old_engines_surfaceless() {
-    for json in [
-        r#"{"commands":[],"env":["TESSERA_RECIPES"]}"#,
-        r#"{"schema":0,"routes":[]}"#,
-        r#"{"schema":1}"#,
-        "not json",
-        "",
-    ] {
+    for json in OLD_ENGINES {
         let routes = WorkloadRoutes::from_cli_json(json.as_bytes());
         assert_eq!(routes, None, "{json}");
     }

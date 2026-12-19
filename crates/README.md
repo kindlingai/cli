@@ -11,6 +11,7 @@
 <tr><td><a href="kindling-runtime">kindling-runtime/</a></td><td>kindling-runtime</td><td>Workload scheduling, supervision and resource management for Kindling</td></tr>
 <tr><td><a href="kindling-testkit">kindling-testkit/</a></td><td>kindling-testkit</td><td>Shared helpers for Kindling integration tests</td></tr>
 <tr><td><a href="kindling-testkit-commands">kindling-testkit-commands/</a></td><td>kindling-testkit-commands</td><td>Control, recipe and update fixtures for Kindling commands</td></tr>
+<tr><td><a href="kindling-testkit-core">kindling-testkit-core/</a></td><td>kindling-testkit-core</td><td>Recipe and host fixtures for Kindling core</td></tr>
 <tr><td><a href="kindling-testkit-processes">kindling-testkit-processes/</a></td><td>kindling-testkit-processes</td><td>Stand-in executables for Kindling process tests</td></tr>
-<tr><td><a href="kindling-testkit-proxy">kindling-testkit-proxy/</a></td><td>kindling-testkit-proxy</td><td>Fake upstreams and request fixtures for Kindling proxy tests</td></tr>
+<tr><td><a href="kindling-testkit-proxy">kindling-testkit-proxy/</a></td><td>kindling-testkit-proxy</td><td>Fake upstreams for Kindling proxy and metrics tests</td></tr>
 </table>

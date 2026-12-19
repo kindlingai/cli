@@ -515,6 +515,3 @@ pub fn synthesize_pinned_hf_recipe(
     );
     Ok((model_name, toml_str))
 }
-
-#[cfg(test)]
-mod local_state_test;
