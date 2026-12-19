@@ -5,7 +5,7 @@ use crate::guard::{
     WEIGHTS_SCAN_INTERVAL, append_cluster_flags, append_knob_flags, append_recipe_args,
     apply_linux_isolation, check_admission, check_disk_space, check_live_disk_space,
     cleanup_linux_cgroup, dir_size_bytes, is_no_space_error, parse_fetch_progress_line,
-    process_remove_weights, scan_weights_dir, should_use_mentat_cluster, tesserax_supports_live,
+    process_remove_weights, scan_weights_dir, tesserax_supports_live, use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
 #[cfg(windows)]
@@ -16,7 +16,7 @@ use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
 use crate::osproc::generate_internal_key;
 pub use crate::osproc::open_truncated_log;
-pub(crate) use crate::osproc::terminate_child_with_grace;
+pub use crate::osproc::terminate_child_with_grace;
 use crate::paths::{Paths, create_mode, read_trimmed_secret, set_mode, write_atomic};
 use crate::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, DonateStatus,
@@ -223,7 +223,7 @@ pub struct Supervisor {
     weights_cache: RwLock<WeightsCache>,
     downloads: Arc<DownloadManager>,
     next_start_order: AtomicU64,
-    pub(crate) sync_wake: Arc<Notify>,
+    pub sync_wake: Arc<Notify>,
     server_offset_ms: AtomicI64,
     net_probe: Mutex<LinkProbeManager>,
     router: RwLock<Option<RouterSpec>>,
@@ -383,20 +383,20 @@ impl Supervisor {
         })
     }
 
-    pub(crate) fn attach_lend(&self, backend: String) {
+    pub fn attach_lend(&self, backend: String) {
         self.lend.get_or_init(|| {
             crate::lend::LendManager::new(self.paths.clone(), backend, crate::lend::Docker)
         });
     }
 
-    pub(crate) fn lend_status(&self) -> Option<crate::proto::LendStatus> {
+    pub fn lend_status(&self) -> Option<crate::proto::LendStatus> {
         self.lend.get().map(|manager| crate::proto::LendStatus {
             enabled: crate::lend::lend_enabled(&self.paths),
             sessions: manager.status(),
         })
     }
 
-    pub(crate) async fn run_lend(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run_lend(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let Some(manager) = self.lend.get() else {
             return;
         };

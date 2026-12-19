@@ -67,10 +67,10 @@ file_types = [
 # Splitting the crate is a design change outside this cleanup.
 # Lower each `max` whenever the crate shrinks.
 line_limits = [
-    { path = "./", max = 55000, reason = "Measured 51,542 lines after extracting components." },
+    { path = "./", max = 45000, reason = "Measured 41,931 lines after extracting runtime." },
 ]
 file_limits = [
-    { path = "./", max = 99, reason = "Target 99. Measured 106 files after extracting components." },
+    { path = "./", max = 99, reason = "Target 99. Measured 84 files after extracting runtime." },
 ]
 
 # Test files whose timing is the point: speed assertions, clock inputs.

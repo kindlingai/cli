@@ -339,8 +339,7 @@ impl Supervisor {
 
         let mentat_addr = self.mentat_control_addr().await;
         let use_mentat =
-            should_use_mentat_cluster(&cluster, mentat_addr.as_deref(), &self.tesserax_version)
-                .is_some();
+            use_mentat_cluster(&cluster, mentat_addr.as_deref(), &self.tesserax_version).is_some();
 
         let scheduled_launch = if !use_mentat {
             // Armed: weights are cached, waiting for portal to coordinate launch_at.

@@ -33,7 +33,7 @@ fn catalog(jobs: &[Value], job: Option<&str>) -> LoaderCatalog {
     catalog_from_pins(pins)
 }
 
-pub(crate) struct CampfireLoader {
+pub struct CampfireLoader {
     child: Option<Child>,
     endpoint: String,
     encoder_gb: u64,

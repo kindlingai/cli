@@ -86,7 +86,9 @@ fn find_test_binary(name: &str) -> PathBuf {
         "--message-format=json",
     ])
     .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if name != "fake_exlr8enc" {
+    if name == "fake_exlr8enc" {
+        cmd.args(["-p", "kindling-runtime"]);
+    } else {
         cmd.args(["-p", "kindling-components"]);
     }
     if cfg!(not(debug_assertions)) {

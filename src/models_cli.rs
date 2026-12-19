@@ -258,7 +258,7 @@ fn parse_removable_repo(repo: &str) -> Result<(Option<&str>, &str)> {
     bail!("invalid model repository name `{repo}` (expected `owner/name` or cached model name)");
 }
 
-fn in_use_local_repos(paths: &Paths) -> BTreeSet<String> {
+fn in_use_repos(paths: &Paths) -> BTreeSet<String> {
     let mut used = BTreeSet::new();
     if let Ok(Some(cfg)) = load_local_config(paths) {
         for inst in &cfg.instances {
@@ -280,7 +280,7 @@ pub fn remove_cached_model(paths: &Paths, repo: &str, force: bool) -> Result<Rem
         None => name.to_string(),
     };
 
-    if !force && in_use_local_repos(paths).contains(&normalized) {
+    if !force && in_use_repos(paths).contains(&normalized) {
         bail!(
             "model `{normalized}` is referenced by an active local instance in local.toml; stop it first (`kindling stop`) or pass --force"
         );

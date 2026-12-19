@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kindling-core", "crates/kindling-components"]
+members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime"]
 
 [package]
 name = "kindling"
@@ -19,14 +19,10 @@ path = "src/bin/kindling/main.rs"
 name = "release-sign"
 path = "src/bin/release_sign.rs"
 
-[[test]]
-name = "fake_exlr8enc"
-path = "tests/fake_exlr8enc.rs"
-harness = false
-
 [dependencies]
 kindling-components = { path = "crates/kindling-components" }
 kindling-core = { path = "crates/kindling-core" }
+kindling-runtime = { path = "crates/kindling-runtime" }
 anyhow = "1"
 base64 = "0.22"
 bytes = "1"
