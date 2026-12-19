@@ -60,7 +60,8 @@ pub trait DonateClock: Send + Sync {
     fn local_hour_key(&self) -> i64;
 }
 
-struct SystemDonateClock;
+// The operator node agent uses this clock.
+pub struct SystemDonateClock;
 
 impl DonateClock for SystemDonateClock {
     fn now_unix_s(&self) -> i64 {

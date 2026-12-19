@@ -351,6 +351,9 @@ pub async fn resolve_channel_version(
     Ok(ptr.version)
 }
 
+// The Kubernetes operator imports this name.
+pub use channel_version_fallback as resolve_channel_version_with_fallback;
+
 /// [`resolve_channel_version`], with `canary` falling back to `stable`.
 pub async fn channel_version_fallback(
     client: &Client,

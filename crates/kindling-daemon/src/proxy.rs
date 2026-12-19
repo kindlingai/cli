@@ -49,7 +49,8 @@ mod forwarding;
 use forwarding::*;
 
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
+// The operator gateway shares this default.
+pub const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Max in-flight skew before a sticky session spills over.
 const STICKY_OVERLOAD_SKEW: usize = 4;
@@ -428,6 +429,11 @@ impl ProxyContext {
         self.client = build_http_client(Some(policy.connect_timeout));
         self.retry_policy = policy;
         self
+    }
+
+    /// The Kubernetes operator uses this builder name.
+    pub fn with_max_multipart_body_bytes(self, max_bytes: usize) -> Self {
+        self.with_multipart_limit(max_bytes)
     }
 
     /// Caps buffered multipart bodies. Zero keeps the current limit.
