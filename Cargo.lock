@@ -970,12 +970,41 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "kindling-app",
  "kindling-commands",
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
  "kindling-runtime",
  "nix",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+]
+
+[[package]]
+name = "kindling-app"
+version = "0.7.7"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "clap",
+ "flate2",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kindling-commands",
+ "kindling-components",
+ "kindling-core",
+ "kindling-daemon",
+ "kindling-runtime",
  "rand 0.9.5",
  "reqwest",
  "semver",
@@ -985,7 +1014,6 @@ dependencies = [
  "subtle",
  "tar",
  "tokio",
- "tokio-tungstenite",
  "toml",
 ]
 
