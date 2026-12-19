@@ -1,6 +1,6 @@
 [package]
 name = "kindling-core"
-version = "0.7.6"
+version = "0.7.7"
 edition = "2024"
 description = "Host capabilities, recipes, protocol types and local state for Kindling"
 license = "MIT OR Apache-2.0"

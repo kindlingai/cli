@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.7](https://github.com/kindlingai/cli/compare/v0.7.6...v0.7.7) (2026-12-19)
+
+
+### Bug Fixes
+
+* **cli:** resolve schema 2 recipes when the state dir is not writable ([#167](https://github.com/kindlingai/cli/issues/167)) ([fa7d6a6](https://github.com/kindlingai/cli/commit/fa7d6a6b3cec488e030bfc036ef018375021ac3e))
+
 ## [0.7.6](https://github.com/kindlingai/cli/compare/v0.7.5...v0.7.6) (2026-12-19)
 
 
