@@ -32,7 +32,7 @@ fn set_on(paths: &Paths, enabled: bool, linux: bool) -> Result<()> {
 
 const PREFIX: &str = "kindling-lend-";
 
-pub fn lend_run_args(
+fn lend_run_args(
     session: &DesiredLendSession,
     backend: &str,
     run_dir: &Path,
