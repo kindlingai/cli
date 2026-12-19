@@ -340,24 +340,31 @@ async fn resolve_v2_serve(
     profile: Option<&str>,
     knobs: &mut InstanceKnobs,
 ) -> Result<(ResolvedRecipe, u64)> {
+    if profile.is_some() {
+        bail!("`{model}` is a v2 recipe, which has no profiles: drop --profile");
+    }
     let chosen = pick_v2(
         tesserax_bin,
         paths,
         model,
         &target.recipe,
-        profile,
+        None,
         None,
         knobs.slots,
     )
     .await?;
-    let recipe_toml = resolve_v2_toml(
-        tesserax_bin,
-        paths,
-        &target.recipe,
-        &chosen.variant,
-        knobs.slots,
-    )
-    .await?;
+    // One engine call: the stored recipe, knobs and budget come from the same pick.
+    let recipe = chosen
+        .recipe
+        .as_ref()
+        .context("the engine chose no recipe")?;
+    let recipe_toml = v2_recipe_toml(recipe)?;
+    // The ask has no context or KV knobs, so `size` budgets those itself.
+    let user_sized = knobs.max_model_len.is_some() || knobs.kv_cache_tokens.is_some();
+    let need = match user_sized {
+        true => 0,
+        false => chosen.need_bytes.unwrap_or(0),
+    };
     // User knobs win over the engine's pick.
     knobs.max_model_len = knobs.max_model_len.or(chosen.max_model_len);
     knobs.slots = knobs.slots.or(chosen.slots);
@@ -371,7 +378,7 @@ async fn resolve_v2_serve(
         recipe_toml,
         entry: None,
     };
-    Ok((resolved, chosen.need_bytes.unwrap_or(0)))
+    Ok((resolved, need))
 }
 
 #[allow(clippy::too_many_arguments)]

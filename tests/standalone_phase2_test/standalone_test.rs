@@ -1115,7 +1115,7 @@ async fn v2_daemon_serve() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no recipe `demo`"));
     assert!(!calls.contains(" recipe"), "{calls}");
     let (out, _) = run_v2(&base, &new, &["serve", "demo", "-d", "--profile", "x"]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("with --variant, not --profile"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("which has no profiles: drop --profile"));
     let no_fit = [new[0], ("FAKE_RECIPE_FITS", "0")];
     let (out, _) = run_v2(&base, &no_fit, &["serve", "demo", "-d"]);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1151,15 +1151,7 @@ async fn v2_daemon_serve() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let serve = [
-        "serve",
-        "demo",
-        "-d",
-        "--port",
-        &port,
-        "--max-model-len",
-        "4096",
-    ];
+    let serve = ["serve", "demo", "-d", "--port", &port, "--slots", "2"];
     let (out, calls) = run_v2(&base, &new, &serve);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
@@ -1167,15 +1159,10 @@ async fn v2_daemon_serve() {
         err.contains("demo: class cuda-sm_12x-128g, variant bit400, KV fp8"),
         "{err}"
     );
+    // One engine call, carrying the user's slots.
     let dir = repo.join("demo").display().to_string();
-    assert!(
-        calls.contains(&format!("--recipe {dir} recipe --json")),
-        "{calls}"
-    );
-    assert!(
-        calls.contains(&format!("--recipe {dir} --variant bit400 recipe\n")),
-        "{calls}"
-    );
+    let asks: Vec<&str> = calls.lines().filter(|l| l.contains(" recipe")).collect();
+    assert_eq!(asks, [format!("--recipe {dir} --slots 2 recipe --json")]);
     assert!(
         !calls.contains(" serve"),
         "the daemon spawns the engine: {calls}"
@@ -1183,20 +1170,67 @@ async fn v2_daemon_serve() {
 
     let ps = wait_running(&state_dir).await;
     assert_eq!(ps["instances"][0]["model_name"], "demo");
-    // The stored recipe is the engine's output, with its knobs and need.
-    let stored = fs::read_to_string(state_dir.join("local.toml")).unwrap();
-    assert!(stored.contains("variant: bit400 (default)"), "{stored}");
-    assert!(stored.contains("budget_bytes = 2147483648"), "{stored}");
-    assert!(!stored.contains("profile"), "{stored}");
+    // The stored recipe is the engine's pick, with its knobs and need.
+    let stored = |key: &str| -> toml::Value {
+        let raw = fs::read_to_string(state_dir.join("local.toml")).unwrap();
+        let cfg: toml::Table = raw.parse().unwrap();
+        let instances = cfg["instances"].as_array().unwrap();
+        assert_eq!(instances.len(), 1, "{raw}");
+        instances[0]
+            .get(key)
+            .cloned()
+            .unwrap_or(toml::Value::from(""))
+    };
+    assert_eq!(stored("budget_bytes").as_integer(), Some(2 << 30));
+    assert_eq!(stored("profile").as_str(), Some(""));
+    let recipe: toml::Table = stored("recipe_toml").as_str().unwrap().parse().unwrap();
+    let serve = recipe["serve"].as_table().unwrap();
+    for (key, want) in [
+        ("kv_dtype", toml::Value::from("fp8")),
+        ("slots", toml::Value::from(4)),
+        ("kv_cache_tokens", toml::Value::from(65536)),
+        ("mtp", toml::Value::from(3)),
+        ("manifest", toml::Value::from("bit400")),
+    ] {
+        assert_eq!(serve[key], want, "{recipe}");
+    }
+    assert_eq!(
+        recipe["config"]["generation_config.json"]["top_p"].as_float(),
+        Some(0.95)
+    );
+    assert!(!recipe.contains_key("about"), "nulls are dropped: {recipe}");
+    let id = stored("id");
     let spawned = fs::read_to_string(&daemon_calls).unwrap();
     let serve_line = spawned.lines().find(|l| l.contains(" serve ")).unwrap();
     for knob in [
-        "--max-model-len 4096",
-        "--slots 4",
+        "--max-model-len 32768",
+        "--slots 2",
         "--kv-cache-tokens 65536",
     ] {
         assert!(serve_line.contains(knob), "{serve_line}");
     }
+
+    // Starting it again with a smaller KV pool replaces it; `size` sets the budget.
+    let again = [
+        "serve",
+        "demo",
+        "-d",
+        "--port",
+        &port,
+        "--kv-cache-tokens",
+        "1000",
+    ];
+    let (out, _) = run_v2(&base, &new, &again);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stored("id"), id);
+    assert_eq!(stored("budget_bytes").as_integer(), Some(0));
+    assert_eq!(stored("knobs")["kv_cache_tokens"].as_integer(), Some(1000));
+    wait_running(&state_dir).await;
+
     let logs = Command::new(kindling_bin())
         .args(["logs", "demo", "-n", "5", "--state-dir"])
         .arg(&state_dir)

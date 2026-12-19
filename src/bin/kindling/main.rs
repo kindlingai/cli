@@ -52,7 +52,7 @@ use kindling::local_state::{
 use kindling::logs;
 use kindling::machine::{
     P2pEnv, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
-    fallback_native_probe, probe_machine, resolve_v2, resolve_v2_toml,
+    fallback_native_probe, probe_machine, resolve_v2, v2_recipe_toml,
 };
 use kindling::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,

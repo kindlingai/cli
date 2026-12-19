@@ -514,6 +514,8 @@ pub struct V2Chosen {
     pub kv_cache_tokens: Option<u64>,
     pub max_model_len: Option<u64>,
     pub need_bytes: Option<u64>,
+    /// The flat resolved recipe for this pick.
+    pub recipe: Option<serde_json::Value>,
     pub layers: Vec<V2Layer>,
 }
 
@@ -571,31 +573,6 @@ pub async fn resolve_v2(
     variant: Option<&str>,
     slots: Option<u64>,
 ) -> Result<V2Pick> {
-    let out = engine_recipe(tesserax_bin, paths, recipe, variant, slots, true).await?;
-    serde_json::from_slice(&out).context("failed to parse tesserax recipe JSON")
-}
-
-/// The engine's resolved v2 recipe as standalone TOML.
-pub async fn resolve_v2_toml(
-    tesserax_bin: &Path,
-    paths: &Paths,
-    recipe: &str,
-    variant: &str,
-    slots: Option<u64>,
-) -> Result<String> {
-    let out = engine_recipe(tesserax_bin, paths, recipe, Some(variant), slots, false).await?;
-    String::from_utf8(out).context("tesserax recipe output was not valid UTF-8")
-}
-
-/// Stdout of `tesserax --recipe <recipe> recipe [--json]`.
-async fn engine_recipe(
-    tesserax_bin: &Path,
-    paths: &Paths,
-    recipe: &str,
-    variant: Option<&str>,
-    slots: Option<u64>,
-    json: bool,
-) -> Result<Vec<u8>> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(recipe);
     if let Some(v) = variant {
@@ -604,11 +581,10 @@ async fn engine_recipe(
     if let Some(n) = slots {
         cmd.arg("--slots").arg(n.to_string());
     }
-    cmd.arg("recipe");
-    if json {
-        cmd.arg("--json");
-    }
-    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
+    cmd.arg("recipe")
+        .arg("--json")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
     let output = cmd
         .output()
@@ -620,7 +596,30 @@ async fn engine_recipe(
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(output.stdout)
+    serde_json::from_slice(&output.stdout).context("failed to parse tesserax recipe JSON")
+}
+
+/// The engine's flat resolved v2 recipe as TOML; nulls are dropped, as the engine does.
+pub fn v2_recipe_toml(recipe: &serde_json::Value) -> Result<String> {
+    use serde_json::Value;
+    fn drop_nulls(v: &Value) -> Option<Value> {
+        match v {
+            Value::Null => None,
+            Value::Array(items) => {
+                Some(Value::Array(items.iter().filter_map(drop_nulls).collect()))
+            }
+            Value::Object(map) => Some(Value::Object(
+                map.iter()
+                    .filter_map(|(k, v)| Some((k.clone(), drop_nulls(v)?)))
+                    .collect(),
+            )),
+            other => Some(other.clone()),
+        }
+    }
+    let table = drop_nulls(recipe)
+        .filter(Value::is_object)
+        .context("the engine's resolved recipe is empty")?;
+    toml::to_string(&table).context("the engine's resolved recipe is not valid TOML")
 }
 
 #[cfg(unix)]
