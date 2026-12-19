@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.5](https://github.com/kindlingai/cli/compare/v0.7.4...v0.7.5) (2026-12-19)
+
+
+### Features
+
+* **cli:** read engine vocabulary from tesserax --cli-json ([#131](https://github.com/kindlingai/cli/issues/131)) ([9fe6acc](https://github.com/kindlingai/cli/commit/9fe6acc75eff8fa66ec5ab72b654e0650db56995))
+
 ## [0.7.4](https://github.com/kindlingai/cli/compare/v0.7.3...v0.7.4) (2026-12-18)
 
 
