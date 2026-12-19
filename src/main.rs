@@ -386,6 +386,11 @@ struct LinkArgs {
 
 #[derive(Subcommand)]
 enum SystemCommands {
+    /// Manage local consent for GPU lending.
+    Lend {
+        #[command(subcommand)]
+        action: LendCommands,
+    },
     /// Manage signed runtime components (tesserax, model-loader, mentat, exlr8enc, realmark).
     Components {
         #[command(subcommand)]
@@ -406,6 +411,31 @@ enum SystemCommands {
     Loader {
         #[command(subcommand)]
         action: LoaderCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum LendCommands {
+    /// Enable GPU lending (Linux only).
+    On {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Disable GPU lending.
+    Off {
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Show whether GPU lending is enabled locally.
+    Status {
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+        /// Override the state directory path.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
 }
 
@@ -1337,6 +1367,30 @@ async fn main() -> Result<()> {
             tesserax,
         } => cmd_doctor(json, state_dir, tesserax).await,
         Commands::System { action } => match action {
+            SystemCommands::Lend { action } => match action {
+                LendCommands::On { state_dir } => {
+                    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                    kindling::lend::set_lend_enabled(&paths, true)?;
+                    eprintln!(
+                        "People you invite will run their own code in a GPU container on this machine. A container is not a security boundary."
+                    );
+                    Ok(())
+                }
+                LendCommands::Off { state_dir } => {
+                    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                    kindling::lend::set_lend_enabled(&paths, false)
+                }
+                LendCommands::Status { json, state_dir } => {
+                    let paths = Paths::resolve_cli_state_dir(state_dir)?;
+                    let enabled = kindling::lend::lend_enabled(&paths);
+                    if json {
+                        println!("{}", serde_json::json!({"enabled": enabled}));
+                    } else {
+                        println!("{}", if enabled { "enabled" } else { "disabled" });
+                    }
+                    Ok(())
+                }
+            },
             SystemCommands::Components { action } => cmd_components(action).await,
             SystemCommands::Daemon { action } => cmd_daemon(action).await,
             SystemCommands::Mesh { action } => cmd_mesh(action).await,

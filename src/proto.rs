@@ -55,6 +55,8 @@ pub struct SyncRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub donate: Option<DonateStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lend: Option<LendStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<LoaderStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentat: Option<MentatStatus>,
@@ -88,6 +90,30 @@ pub enum DonateState {
 pub struct DonateStatus {
     pub state: DonateState,
     pub active_s_total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LendStatus {
+    pub enabled: bool,
+    pub sessions: Vec<LendSessionStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LendSessionStatus {
+    pub id: String,
+    pub state: LendSessionState,
+    pub reason: Option<String>,
+    pub host_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LendSessionState {
+    Starting,
+    Running,
+    Evicting,
+    Stopped,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -307,11 +333,51 @@ pub struct DesiredState {
     #[serde(default)]
     pub donate: Option<DesiredDonate>,
     #[serde(default)]
+    pub lend: Option<DesiredLend>,
+    #[serde(default)]
     pub model_loader: Option<DesiredModelLoader>,
     #[serde(default)]
     pub mentat: Option<DesiredMentat>,
     #[serde(default)]
     pub tune: Option<DesiredTuneJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredLend {
+    pub relay_url: String,
+    pub relay_public_key: String,
+    pub sessions: Vec<DesiredLendSession>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredLendSession {
+    pub id: String,
+    pub label: String,
+    pub image: String,
+    pub memory_bytes: u64,
+    pub expires_at: u64,
+    pub token: String,
+    pub evict: Option<LendEvict>,
+}
+
+impl std::fmt::Debug for DesiredLendSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesiredLendSession")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("image", &self.image)
+            .field("memory_bytes", &self.memory_bytes)
+            .field("expires_at", &self.expires_at)
+            .field("token", &"[REDACTED]")
+            .field("evict", &self.evict)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LendEvict {
+    pub reason: String,
+    pub deadline: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -34,3 +34,24 @@ fn p2p_fields_compatible() {
     assert_eq!(legacy_loader.p2p_port_map, None);
     assert_eq!(legacy_loader.p2p_port, None);
 }
+
+#[test]
+fn lend_contract_examples() {
+    let status = serde_json::from_str::<serde_json::Value>(r#"{
+"lend": {"enabled": true,
+         "sessions": [{"id": "ls_…", "state": "running", "reason": null, "host_key": "ssh-ed25519 AAAA…"}]}
+        }"#).unwrap();
+    let report: LendStatus = serde_json::from_value(status["lend"].clone()).unwrap();
+    assert_eq!(report.sessions[0].state, LendSessionState::Running);
+    assert_eq!(serde_json::to_value(report).unwrap(), status["lend"]);
+
+    let desired = serde_json::from_str::<serde_json::Value>(r#"{
+"lend": {"relay_url": "wss://lend.kindlingai.dev/agent",
+         "relay_public_key": "ssh-ed25519 AAAA…",
+         "sessions": [{"id": "ls_…", "label": "spark-4-k3x9qa", "image": "ghcr.io/kindlingai/lend:cuda",
+                       "memory_bytes": 34359738368, "expires_at": 1766200000, "token": "<hex>",
+                       "evict": null}]}
+        }"#).unwrap();
+    let plan: DesiredLend = serde_json::from_value(desired["lend"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(plan).unwrap(), desired["lend"]);
+}

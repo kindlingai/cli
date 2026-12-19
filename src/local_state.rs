@@ -328,6 +328,7 @@ impl LocalConfig {
             local_network: None,
             router: None,
             donate,
+            lend: None,
             model_loader: None,
             mentat: None,
             tune: None,
