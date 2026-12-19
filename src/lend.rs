@@ -332,10 +332,12 @@ impl<D: LendDocker> LendManager<D> {
             }
         }
         if let Some(desired) = &desired {
-            let urgent = (available_bytes < LOW_MEMORY_BYTES).then(|| LendEvict {
-                reason: "low_memory".into(),
-                deadline: now_unix.saturating_add(10),
-            });
+            // Zero means the reading failed, not low memory.
+            let urgent =
+                (available_bytes != 0 && available_bytes < LOW_MEMORY_BYTES).then(|| LendEvict {
+                    reason: "low_memory".into(),
+                    deadline: now_unix.saturating_add(10),
+                });
             for spec in &desired.sessions {
                 let mut session = previous
                     .iter()

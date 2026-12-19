@@ -284,6 +284,8 @@ async fn low_memory_eviction_survives_recovery() {
     m.docker.key = Some("ssh-ed25519 BBBB".into());
     m.check_memory(2, LOW_MEMORY_BYTES, State::Running, None)
         .await;
+    // A failed reading of zero evicts nothing.
+    m.check_memory(3, 0, State::Running, None).await;
     m.check_memory(5, LOW_MEMORY_BYTES - 1, State::Evicting, Some("low_memory"))
         .await;
     let notice = json!({"reason":"low_memory","deadline":15,"grace_s":10});
@@ -303,9 +305,9 @@ async fn low_memory_keeps_earliest_reclaim_deadline() {
         m.check(1, State::Starting, None).await;
         m.set_desired(Some(desired(Some(reclaim))));
         m.check(5, State::Evicting, Some("reclaim")).await;
-        m.check_memory(10, 0, State::Evicting, Some(reason)).await;
+        m.check_memory(10, 1, State::Evicting, Some(reason)).await;
         assert_eq!(m.read("eviction.json")["deadline"], deadline);
-        m.check_memory(deadline, 0, State::Stopped, Some(reason))
+        m.check_memory(deadline, 1, State::Stopped, Some(reason))
             .await;
         assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
         m.cleanup();
@@ -315,7 +317,7 @@ async fn low_memory_keeps_earliest_reclaim_deadline() {
 #[tokio::test]
 async fn low_memory_prevents_start() {
     let m = LendManager::fixture();
-    m.check_memory(1, 0, State::Failed, Some("low_memory"))
+    m.check_memory(1, 1, State::Failed, Some("low_memory"))
         .await;
     m.check(2, State::Failed, Some("low_memory")).await;
     assert_eq!(*m.docker.runs.lock().unwrap(), 0);
