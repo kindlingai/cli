@@ -1,0 +1,39 @@
+name: CI gate
+
+# Posts stickler findings and failed tests as one PR comment, and reports
+# the `success` check run through the CI gate GitHub App.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: CI workflow run ID to evaluate
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: ci-gate-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      contains(fromJSON('["pull_request","push"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: kindlingai/tessera-stickler/gate@36c09e187d6d6608e4708be24169ccd48ffb0b15 # v0.4.37
+        with:
+          app-client-id: ${{ secrets.CI_GATE_APP_ID }}
+          app-private-key: ${{ secrets.CI_GATE_APP_PRIVATE_KEY }}
