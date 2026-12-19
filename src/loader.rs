@@ -29,7 +29,10 @@ use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 
 pub const DEFAULT_LOADER_VERSION: &str = "0.2.2";
+pub const MIN_LOADER_MIN_FREE_VERSION: &str = "0.3.1";
+pub const DEFAULT_LOADER_MIN_FREE: &str = "5G";
 pub const DEFAULT_LOADER_PORT: u16 = 7762;
+const EMPTY_SELECTION_TOML: &str = "wanted = []\n";
 const LOADER_BIN_ENV: &str = "KINDLING_LOADER_BIN";
 
 const LOADER_STOP_GRACE: Duration = Duration::from_secs(10);
@@ -378,13 +381,36 @@ async fn catalog_ready_over<S: AsyncRead + AsyncWrite + Unpin>(
     matches!(parse_http_response(&raw), Some((200, _)))
 }
 
+/// Returns true when `version` is a `model-loader` release that supports `--min-free` (>= 0.3.1).
+pub fn loader_supports_min_free(version: &str) -> bool {
+    let trimmed = version.trim().trim_start_matches('v');
+    match (
+        semver::Version::parse(trimmed),
+        semver::Version::parse(MIN_LOADER_MIN_FREE_VERSION),
+    ) {
+        (Ok(installed), Ok(min)) => installed >= min,
+        _ => false,
+    }
+}
+
+/// Writes an empty `selection.toml` (`wanted = []`) under `loader_dir` so `model-loader`
+/// serves only on-demand requests instead of eagerly mirroring every repo in `catalog.toml`.
+pub fn ensure_empty_selection(loader_dir: &Path) -> anyhow::Result<PathBuf> {
+    let selection_path = loader_dir.join("selection.toml");
+    write_atomic(&selection_path, EMPTY_SELECTION_TOML.as_bytes(), false)?;
+    Ok(selection_path)
+}
+
 /// `model-loader serve` args: mentat discovery when running, else static.
+#[allow(clippy::too_many_arguments)]
 pub fn build_loader_serve_args(
     store_dir: &Path,
     catalog_path: &Path,
+    selection_path: &Path,
     listen: SocketAddrV4,
     peers: &[String],
     mentat_http_url: Option<&str>,
+    min_free: Option<&str>,
     p2p: &LoaderP2pOptions,
 ) -> Vec<String> {
     let mut args = vec![
@@ -395,11 +421,18 @@ pub fn build_loader_serve_args(
         store_dir.display().to_string(),
         "--catalog".to_string(),
         catalog_path.display().to_string(),
+        "--selection".to_string(),
+        selection_path.display().to_string(),
         "--listen".to_string(),
         listen.to_string(),
         "--local-listen".to_string(),
         local_listen_arg(),
     ];
+
+    if let Some(floor) = min_free.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--min-free".to_string());
+        args.push(floor.to_string());
+    }
 
     if let Some(url) = mentat_http_url.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--discovery".to_string());
@@ -544,6 +577,10 @@ impl LoaderManager {
         self.loader_dir().join("catalog.toml")
     }
 
+    pub fn selection_file(&self) -> PathBuf {
+        self.loader_dir().join("selection.toml")
+    }
+
     pub fn socket_file(&self) -> PathBuf {
         self.loader_dir().join(SOCKET_NAME)
     }
@@ -640,6 +677,18 @@ impl LoaderManager {
             return;
         }
 
+        let selection_path = match ensure_empty_selection(&loader_dir) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!(
+                    "kindling: failed to write {}: {err}",
+                    self.selection_file().display()
+                );
+                *self.state.write().await = LoaderState::Error;
+                return;
+            }
+        };
+
         let (stop_tx, stop_rx) = watch::channel(false);
         let mgr = Arc::clone(self);
         let spec_clone = spec.clone();
@@ -651,6 +700,7 @@ impl LoaderManager {
                 filtered_peers,
                 mentat_url_clone,
                 catalog_path,
+                selection_path,
                 stop_rx,
             )
             .await;
@@ -673,6 +723,7 @@ impl LoaderManager {
     pub async fn cleanup_on_revoke(&self) {
         self.stop_inner(LoaderState::Off).await;
         let _ = fs::remove_file(self.catalog_file());
+        let _ = fs::remove_file(self.selection_file());
         self.remove_socket_file();
     }
 
@@ -685,6 +736,7 @@ impl LoaderManager {
         *self.state.write().await = next_state;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn supervise_loader(
         self: Arc<Self>,
         spec: DesiredModelLoader,
@@ -692,6 +744,7 @@ impl LoaderManager {
         peers: Vec<String>,
         mentat_url: Option<String>,
         catalog_path: PathBuf,
+        selection_path: PathBuf,
         mut stop_rx: watch::Receiver<bool>,
     ) {
         let mut crash_times: VecDeque<Instant> = VecDeque::new();
@@ -756,12 +809,16 @@ impl LoaderManager {
                 .await
                 .or_else(|| mentat_url.clone());
             let p2p_opts = LoaderP2pOptions::from(&spec);
+            let min_free =
+                loader_supports_min_free(&spec.version).then_some(DEFAULT_LOADER_MIN_FREE);
             let args = build_loader_serve_args(
                 &store_dir,
                 &catalog_path,
+                &selection_path,
                 listen,
                 &peers,
                 effective_mentat_url.as_deref(),
+                min_free,
                 &p2p_opts,
             );
             let mut cmd = Command::new(&bin_path);

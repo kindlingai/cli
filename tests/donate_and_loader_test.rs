@@ -1286,7 +1286,8 @@ async fn loader_v020_env() {
     .await;
     assert_eq!(loader.state().await, LoaderState::Running);
 
-    // Check started.json from fake_model_loader: no HF_TOKEN, off-network peer dropped.
+    // Check started.json from fake_model_loader: no HF_TOKEN, off-network peer dropped,
+    // and empty selection.toml passed so model-loader never mirrors the full catalog eagerly.
     let started: Value =
         serde_json::from_str(&fs::read_to_string(paths.loader_dir().join("started.json")).unwrap())
             .unwrap();
@@ -1294,6 +1295,21 @@ async fn loader_v020_env() {
     assert_eq!(
         started["peers"],
         Value::String("192.168.50.20:7762".to_string())
+    );
+    let args: Vec<&str> = started["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    let sel_idx = args.iter().position(|a| *a == "--selection").unwrap();
+    assert_eq!(
+        std::path::Path::new(args[sel_idx + 1]),
+        loader.selection_file().as_path()
+    );
+    assert_eq!(
+        fs::read_to_string(loader.selection_file()).unwrap().trim(),
+        "wanted = []"
     );
 
     // catalog.toml is valid model-loader v0.2.0, excluding gated repos.

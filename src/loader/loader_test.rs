@@ -7,9 +7,11 @@ fn listen_per_os() {
     let args = build_loader_serve_args(
         Path::new("store"),
         Path::new("catalog.toml"),
+        Path::new("selection.toml"),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LOADER_PORT),
         &[],
         None,
+        Some(DEFAULT_LOADER_MIN_FREE),
         &LoaderP2pOptions::default(),
     );
     let i = args.iter().position(|a| a == "--local-listen").unwrap();
@@ -19,8 +21,25 @@ fn listen_per_os() {
         "unix:model-loader.sock"
     };
     assert_eq!(args[i + 1], want);
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--selection", "selection.toml"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--min-free", DEFAULT_LOADER_MIN_FREE])
+    );
     assert!(!args.iter().any(|a| a == "--no-p2p"));
     assert!(!args.iter().any(|a| a == "--p2p-seed"));
+}
+
+#[test]
+fn min_free_version_gate() {
+    assert!(!loader_supports_min_free("0.2.2"));
+    assert!(!loader_supports_min_free("0.3.0"));
+    assert!(loader_supports_min_free("0.3.1"));
+    assert!(loader_supports_min_free("v0.3.7"));
+    assert!(!loader_supports_min_free("not-a-version"));
 }
 
 #[test]
@@ -31,8 +50,10 @@ fn args_propagate_p2p() {
     let default_args = build_loader_serve_args(
         Path::new("store"),
         Path::new("catalog.toml"),
+        Path::new("selection.toml"),
         listen,
         &[],
+        None,
         None,
         &LoaderP2pOptions::default(),
     );
@@ -42,13 +63,16 @@ fn args_propagate_p2p() {
     assert!(!default_args.contains(&"--p2p-seed-rate".to_string()));
     assert!(!default_args.contains(&"--p2p-port-map".to_string()));
     assert!(!default_args.contains(&"--p2p-port".to_string()));
+    assert!(!default_args.contains(&"--min-free".to_string()));
 
     // Disabled peer-to-peer -> --no-p2p emitted.
     let no_p2p_args = build_loader_serve_args(
         Path::new("store"),
         Path::new("catalog.toml"),
+        Path::new("selection.toml"),
         listen,
         &[],
+        None,
         None,
         &LoaderP2pOptions {
             p2p: Some(false),
@@ -62,9 +86,11 @@ fn args_propagate_p2p() {
     let full_args = build_loader_serve_args(
         Path::new("store"),
         Path::new("catalog.toml"),
+        Path::new("selection.toml"),
         listen,
         &[],
         None,
+        Some("5G"),
         &LoaderP2pOptions {
             p2p: Some(true),
             p2p_seed: Some(true),

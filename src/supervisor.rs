@@ -4,8 +4,8 @@ use crate::guard::{
     DiskReader, INSTANCE_OOM_SCORE_ADJ, MIN_TESSERAX_LIVE_VERSION, StatvfsDiskReader,
     WEIGHTS_SCAN_INTERVAL, append_cluster_flags, append_knob_flags, append_recipe_args,
     apply_linux_isolation, check_admission, check_disk_space, check_live_disk_space,
-    cleanup_linux_cgroup, dir_size_bytes, parse_fetch_progress_line, process_remove_weights,
-    scan_weights_dir, should_use_mentat_cluster, tesserax_supports_live,
+    cleanup_linux_cgroup, dir_size_bytes, is_no_space_error, parse_fetch_progress_line,
+    process_remove_weights, scan_weights_dir, should_use_mentat_cluster, tesserax_supports_live,
 };
 use crate::loader::LoaderManager;
 use crate::machine::{P2pEnv, instance_command};

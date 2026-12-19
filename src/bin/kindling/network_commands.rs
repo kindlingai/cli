@@ -591,12 +591,17 @@ pub(super) async fn cmd_loader(action: LoaderCommands) -> Result<()> {
                 .map_err(|e| anyhow::anyhow!("failed to open {}: {e}", log_path.display()))?;
 
             let p2p_opts = LoaderP2pOptions::from(&cfg);
+            let selection_path = ensure_empty_selection(&loader_dir)?;
+            let min_free =
+                loader_supports_min_free(&cfg.version).then_some(DEFAULT_LOADER_MIN_FREE);
             let args = build_loader_serve_args(
                 &loader_dir,
                 &catalog_path,
+                &selection_path,
                 listen_addr,
                 &filtered_peers,
                 effective_mentat_url.as_deref(),
+                min_free,
                 &p2p_opts,
             );
             let mut cmd = std::process::Command::new(&bin_path);
