@@ -28,7 +28,12 @@ max_test_percent = 1
 max_module_test_percent = 25
 # The percent of a crate's source lines that are test code.
 max_crate_test_percent = 15
-crate_test_limits = []
+crate_test_limits = [
+    { path = "crates/kindling-app/", max = 30, reason = "Measured 30 with the end-to-end suites. Target 15." },
+    { path = "crates/kindling-core/", max = 23, reason = "Measured 23 after test consolidation. Target 15." },
+    { path = "crates/kindling-daemon/", max = 46, reason = "Measured 46 with the proxy and sync suites. Target 15." },
+    { path = "crates/kindling-runtime/", max = 26, reason = "Measured 26 with the supervisor suites. Target 15." },
+]
 
 # Twin types the crate split exposed. Merge them later.
 allowed_type_copies = [
