@@ -25,6 +25,22 @@ fn sample_recipe(name: &str) -> String {
     )
 }
 
+fn instance(id: &str, name: &str, workload: &str) -> LocalInstance {
+    LocalInstance {
+        id: id.to_string(),
+        model_name: name.to_string(),
+        recipe_source: None,
+        recipe_toml: sample_recipe(name),
+        workload: workload.to_string(),
+        profile: None,
+        budget_bytes: 0,
+        disk_bytes: 0,
+        gated: false,
+        start_seq: 1,
+        knobs: InstanceKnobs::default(),
+    }
+}
+
 #[test]
 fn toml_round_trips() {
     let (dir, paths) = temp_paths("roundtrip");
@@ -37,38 +53,23 @@ fn toml_round_trips() {
     cfg.settings.headroom_bytes = Some(4 * GIB);
 
     let inst1 = cfg.upsert_instance(LocalInstance {
-        id: "aaaa1111bbbb".to_string(),
-        model_name: "alpha".to_string(),
-        recipe_source: Some("alpha-1x-spark".to_string()),
-        recipe_toml: sample_recipe("alpha"),
-        workload: "llm".to_string(),
-        profile: None,
-        budget_bytes: 0,
+        recipe_source: Some("alpha-1x-spark".into()),
         disk_bytes: 1024,
-        gated: false,
-        start_seq: 1,
         knobs: InstanceKnobs {
             max_model_len: Some(8192),
             slots: Some(4),
-            served_model_name: None,
-            kv_cache_tokens: None,
-            default_reasoning_effort: None,
+            ..Default::default()
         },
+        ..instance("aaaa1111bbbb", "alpha", "llm")
     });
     assert_eq!(inst1.id, "aaaa1111bbbb");
 
     let inst2 = cfg.upsert_instance(LocalInstance {
-        id: "cccc2222dddd".to_string(),
-        model_name: "beta".to_string(),
-        recipe_source: Some("beta-1x-spark".to_string()),
-        recipe_toml: sample_recipe("beta"),
-        workload: "llm".to_string(),
-        profile: None,
+        recipe_source: Some("beta-1x-spark".into()),
         budget_bytes: 20 * GIB,
         disk_bytes: 2048,
         gated: true,
-        start_seq: 1,
-        knobs: InstanceKnobs::default(),
+        ..instance("cccc2222dddd", "beta", "llm")
     });
     assert_eq!(inst2.id, "cccc2222dddd");
 
@@ -97,17 +98,10 @@ fn toml_round_trips() {
 
     // Upserting same model name bumps start_seq and keeps id.
     let updated = cfg.upsert_instance(LocalInstance {
-        id: generate_instance_id(),
         model_name: "ALPHA".to_string(),
         recipe_source: Some("alpha-1x-spark".to_string()),
-        recipe_toml: sample_recipe("alpha"),
-        workload: "llm".to_string(),
-        profile: None,
-        budget_bytes: 0,
         disk_bytes: 1024,
-        gated: false,
-        start_seq: 1,
-        knobs: InstanceKnobs::default(),
+        ..instance(&generate_instance_id(), "alpha", "llm")
     });
     assert_eq!(updated.id, "aaaa1111bbbb");
     assert_eq!(updated.start_seq, 2);
@@ -143,23 +137,11 @@ fn workload_follows_task() {
     assert_eq!(recipe_workload(toml, Some("small")).unwrap(), "embed");
     assert_eq!(recipe_workload(toml, Some("big")).unwrap(), "llm");
     assert_eq!(recipe_workload("name = \"m\"\n", None).unwrap(), "llm");
-    assert_eq!(
-        recipe_workload("[serve]\ntask = \"detect\"\n", None).unwrap(),
-        "detect"
-    );
-    assert_eq!(
-        recipe_workload("[serve]\ntask = \"decide\"\n", None).unwrap(),
-        "decide"
-    );
     // Any valid lowercase task passes, no allowlist.
-    assert_eq!(
-        recipe_workload("[serve]\ntask = \"rerank\"\n", None).unwrap(),
-        "rerank"
-    );
-    assert_eq!(
-        recipe_workload("[serve]\ntask = \"ocr_v2\"\n", None).unwrap(),
-        "ocr_v2"
-    );
+    for task in ["detect", "decide", "rerank", "ocr_v2"] {
+        let recipe = format!("[serve]\ntask = \"{task}\"\n");
+        assert_eq!(recipe_workload(&recipe, None).unwrap(), task, "{task}");
+    }
     let err = recipe_workload(toml, Some("nope")).unwrap_err().to_string();
     assert!(err.contains("big") && err.contains("small"), "{err}");
     assert!(recipe_workload("name = \"m\"\n", Some("x")).is_err());
@@ -179,19 +161,6 @@ fn live_workload_mapping() {
 
 #[test]
 fn realtime_needs_live() {
-    let instance = |id: &str, name: &str, workload: &str| LocalInstance {
-        id: id.to_string(),
-        model_name: name.to_string(),
-        recipe_source: None,
-        recipe_toml: sample_recipe(name),
-        workload: workload.to_string(),
-        profile: None,
-        budget_bytes: 0,
-        disk_bytes: 0,
-        gated: false,
-        start_seq: 1,
-        knobs: InstanceKnobs::default(),
-    };
     let mut cfg = LocalConfig::default();
     assert!(!cfg.to_desired_state(64 * GIB, true).settings.realtime);
     cfg.instances.push(instance("aaaa1111bbbb", "chat", "llm"));

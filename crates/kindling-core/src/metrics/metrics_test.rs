@@ -95,18 +95,57 @@ async fn spawn_body_server(body: Arc<Mutex<String>>) -> (u16, tokio::task::JoinH
     (port, server)
 }
 
-#[tokio::test]
-async fn cached_tokens_diff() {
+async fn scrape_store(port: u16, key: &str) -> Arc<MetricsStore> {
+    let store = MetricsStore::new();
+    let url = format!("http://127.0.0.1:{port}");
+    store
+        .register_scrape_target("inst1".into(), url, key.into())
+        .await;
+    store
+}
+
+async fn body_store() -> (
+    Arc<MetricsStore>,
+    Arc<Mutex<String>>,
+    tokio::task::JoinHandle<()>,
+) {
     let body = Arc::new(Mutex::new(String::new()));
     let (port, server) = spawn_body_server(Arc::clone(&body)).await;
-    let store = MetricsStore::new();
+    (scrape_store(port, "k").await, body, server)
+}
+
+async fn chat_request(
+    store: &MetricsStore,
+    status: u16,
+    duration: u64,
+    ttfb: Option<u64>,
+    now: u64,
+) {
     store
-        .register_scrape_target(
-            "inst1".into(),
-            format!("http://127.0.0.1:{port}"),
-            "k".into(),
+        .end_request(
+            "inst1",
+            "/v1/chat/completions",
+            status,
+            duration,
+            ttfb,
+            None,
+            now,
         )
         .await;
+}
+
+fn assert_tokens(bucket: &UsageBucket, prompt: u64, generation: u64) {
+    assert_eq!(bucket.prompt_tokens, prompt, "bucket {}", bucket.start);
+    assert_eq!(
+        bucket.generation_tokens, generation,
+        "bucket {}",
+        bucket.start
+    );
+}
+
+#[tokio::test]
+async fn cached_tokens_diff() {
+    let (store, body, server) = body_store().await;
     let t_ms = (bucket_start_for(1_700_001_000) + 10) * 1000;
     let mut step = 0;
     let mut scrape = |p: u64, g: u64, c: Option<u64>| {
@@ -159,16 +198,7 @@ async fn cached_tokens_diff() {
 
 #[tokio::test]
 async fn voice_survives_resets() {
-    let body = Arc::new(Mutex::new(String::new()));
-    let (port, server) = spawn_body_server(Arc::clone(&body)).await;
-    let store = MetricsStore::new();
-    store
-        .register_scrape_target(
-            "inst1".into(),
-            format!("http://127.0.0.1:{port}"),
-            "k".into(),
-        )
-        .await;
+    let (store, body, server) = body_store().await;
     let t_ms = (bucket_start_for(1_700_001_000) + 10) * 1000;
     let voice = |pending: &PendingSyncBuckets| pending.buckets[0].voice;
 
@@ -243,54 +273,15 @@ async fn ttfb_only_2xx() {
     let bucket_s = bucket_start_for(1_700_001_000);
     let t_ms = (bucket_s + 10) * 1000;
 
-    // 200 with Some(45) -> recorded in ttfb_hist and duration_hist.
-    store
-        .end_request(
-            "inst1",
-            "/v1/chat/completions",
-            200,
-            500,
-            Some(45),
-            None,
-            t_ms,
-        )
-        .await;
-    // 200 with None: in duration_hist only, not ttfb_hist.
-    store
-        .end_request(
-            "inst1",
-            "/v1/chat/completions",
-            200,
-            1_200,
-            None,
-            None,
-            t_ms + 100,
-        )
-        .await;
-    // 500 with Some(30): in duration_hist only, not ttfb_hist.
-    store
-        .end_request(
-            "inst1",
-            "/v1/chat/completions",
-            500,
-            30,
-            Some(30),
-            None,
-            t_ms + 200,
-        )
-        .await;
-    // 400 with Some(20) -> NOT recorded in ttfb_hist, recorded in duration_hist.
-    store
-        .end_request(
-            "inst1",
-            "/v1/chat/completions",
-            400,
-            20,
-            Some(20),
-            None,
-            t_ms + 300,
-        )
-        .await;
+    // Only successful requests with TTFB contribute latency.
+    for (offset, status, duration, ttfb) in [
+        (0, 200, 500, Some(45)),
+        (100, 200, 1_200, None),
+        (200, 500, 30, Some(30)),
+        (300, 400, 20, Some(20)),
+    ] {
+        chat_request(&store, status, duration, ttfb, t_ms + offset).await;
+    }
 
     let pending = store.prepare_sync_buckets(t_ms + 1_000).await;
     assert_eq!(pending.buckets.len(), 1);
@@ -336,50 +327,22 @@ async fn prefers_current_bucket() {
     let generation = Arc::new(AtomicU64::new(200));
     let (port, server) = spawn_metrics_server(Arc::clone(&prompt), Arc::clone(&generation)).await;
 
-    let store = MetricsStore::new();
-    store
-        .register_scrape_target(
-            "inst1".to_string(),
-            format!("http://127.0.0.1:{port}"),
-            "secret".to_string(),
-        )
-        .await;
+    let store = scrape_store(port, "secret").await;
 
     let b0 = bucket_start_for(1_700_001_000);
     let b1 = b0 + BUCKET_SECS;
 
     // Activity in older unsealed b0 and current b1.
-    store
-        .end_request(
-            "inst1",
-            "/v1/chat/completions",
-            200,
-            100,
-            None,
-            None,
-            (b0 + 10) * 1000,
-        )
-        .await;
-    store
-        .end_request(
-            "inst1",
-            "/v1/chat/completions",
-            200,
-            100,
-            None,
-            None,
-            (b1 + 5) * 1000,
-        )
-        .await;
+    for time in [b0 + 10, b1 + 5] {
+        chat_request(&store, 200, 100, None, time * 1000).await;
+    }
 
     let pending = store.prepare_sync_buckets((b1 + 10) * 1000).await;
     assert_eq!(pending.buckets.len(), 2);
-    let bucket0 = pending.buckets.iter().find(|b| b.start == b0).unwrap();
-    let bucket1 = pending.buckets.iter().find(|b| b.start == b1).unwrap();
-    assert_eq!(bucket0.prompt_tokens, 0);
-    assert_eq!(bucket0.generation_tokens, 0);
-    assert_eq!(bucket1.prompt_tokens, 100);
-    assert_eq!(bucket1.generation_tokens, 200);
+    for (start, prompt, generation) in [(b0, 0, 0), (b1, 100, 200)] {
+        let bucket = pending.buckets.iter().find(|b| b.start == start).unwrap();
+        assert_tokens(bucket, prompt, generation);
+    }
 
     // Next rollover: idle b2, so delta goes to b1.
     prompt.store(150, Ordering::SeqCst);
@@ -388,8 +351,7 @@ async fn prefers_current_bucket() {
     store.ack_sync_buckets(&pending).await;
     let pending2 = store.prepare_sync_buckets((b2 + 1) * 1000).await;
     let sealed_b1 = pending2.buckets.iter().find(|b| b.start == b1).unwrap();
-    assert_eq!(sealed_b1.prompt_tokens, 150);
-    assert_eq!(sealed_b1.generation_tokens, 280);
+    assert_tokens(sealed_b1, 150, 280);
 
     server.abort();
 }
@@ -400,36 +362,18 @@ async fn captures_final_tokens() {
     let generation = Arc::new(AtomicU64::new(120));
     let (port, server) = spawn_metrics_server(Arc::clone(&prompt), Arc::clone(&generation)).await;
 
-    let store = MetricsStore::new();
-    store
-        .register_scrape_target(
-            "inst1".to_string(),
-            format!("http://127.0.0.1:{port}"),
-            "secret".to_string(),
-        )
-        .await;
+    let store = scrape_store(port, "secret").await;
 
     let b0 = bucket_start_for(1_700_001_000);
     let t_ms = (b0 + 20) * 1000;
     store
         .record_busy_interval("inst1", t_ms, t_ms + 1_000)
         .await;
-    store
-        .end_request(
-            "inst1",
-            "/v1/chat/completions",
-            200,
-            1_000,
-            None,
-            None,
-            t_ms + 1_000,
-        )
-        .await;
+    chat_request(&store, 200, 1_000, None, t_ms + 1_000).await;
 
     // First periodic sync sees (50, 120).
     let p1 = store.prepare_sync_buckets(t_ms + 2_000).await;
-    assert_eq!(p1.buckets[0].prompt_tokens, 50);
-    assert_eq!(p1.buckets[0].generation_tokens, 120);
+    assert_tokens(&p1.buckets[0], 50, 120);
     store.ack_sync_buckets(&p1).await;
 
     // More tokens generated right before instance stops.
@@ -441,6 +385,5 @@ async fn captures_final_tokens() {
     server.abort();
     let p2 = store.prepare_sync_buckets(t_ms + 6_000).await;
     assert_eq!(p2.buckets.len(), 1);
-    assert_eq!(p2.buckets[0].prompt_tokens, 90);
-    assert_eq!(p2.buckets[0].generation_tokens, 300);
+    assert_tokens(&p2.buckets[0], 90, 300);
 }

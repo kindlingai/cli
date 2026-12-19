@@ -17,6 +17,16 @@ fn temp_root(label: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
+fn write_engine(bin: &Path, body: &str) {
+    fs::write(
+        bin,
+        format!("#!/bin/sh\n[ \"$1\" = --cli-json ] || exit 2\n{body}\n"),
+    )
+    .unwrap();
+    crate::paths::set_mode(bin, 0o700).unwrap();
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn probe_needs_advertisement() {
     let root = temp_root("loader-probe");
@@ -32,12 +42,7 @@ async fn probe_needs_advertisement() {
             true,
         ),
     ] {
-        fs::write(
-            &bin,
-            format!("#!/bin/sh\n[ \"$1\" = --cli-json ] || exit 2\necho '{json}'\nexit {status}\n"),
-        )
-        .unwrap();
-        crate::paths::set_mode(&bin, 0o700).unwrap();
+        write_engine(&bin, &format!("echo '{json}'\nexit {status}"));
         let resolved = require_loader_owner(&current, &root).await;
         assert_eq!(resolved.is_ok(), supported);
         if supported {
@@ -55,16 +60,8 @@ async fn routes_from_cli() {
     let root = temp_root("cli-json-routes");
     let paths = Paths::resolve(Some(root.clone())).unwrap();
     let bin = root.join("tesserax");
-    let write = |body: &str| {
-        fs::write(
-            &bin,
-            format!("#!/bin/sh\n[ \"$1\" = --cli-json ] || exit 2\n{body}\n"),
-        )
-        .unwrap();
-        crate::paths::set_mode(&bin, 0o700).unwrap();
-    };
-
-    write(
+    write_engine(
+        &bin,
         r#"echo '{"schema":1,"routes":[{"method":"POST","path":"/v1/brand-new","workload":"novel","generation":false}]}'"#,
     );
     let routes = read_workload_routes(&bin, &paths).await;
@@ -76,7 +73,7 @@ async fn routes_from_cli() {
 
     // Old or failing engines have no routes of their own.
     for body in [r#"echo '{"env":[]}'"#, "exit 1"] {
-        write(body);
+        write_engine(&bin, body);
         let routes = read_workload_routes(&bin, &paths).await;
         assert_eq!(&routes, WorkloadRoutes::without_engine(), "{body}");
     }
@@ -112,23 +109,17 @@ fn linux_probes_backends() {
         "host"
     );
 
-    // Non-Intel DRM render node => still "host"
-    fs::write(dev.join("dri/renderD128"), b"").unwrap();
-    fs::create_dir_all(sys.join("renderD128/device")).unwrap();
-    fs::write(sys.join("renderD128/device/vendor"), "0x1002\n").unwrap();
-    assert_eq!(
-        detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
-        "host"
-    );
-
-    // Intel PCI vendor 0x8086 => "intel"
-    fs::write(dev.join("dri/renderD129"), b"").unwrap();
-    fs::create_dir_all(sys.join("renderD129/device")).unwrap();
-    fs::write(sys.join("renderD129/device/vendor"), "0x8086\n").unwrap();
-    assert_eq!(
-        detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi),
-        "intel"
-    );
+    for (node, vendor, expected) in [
+        ("renderD128", "0x1002\n", "host"),
+        ("renderD129", "0x8086\n", "intel"),
+    ] {
+        fs::write(dev.join("dri").join(node), b"").unwrap();
+        let device = sys.join(node).join("device");
+        fs::create_dir_all(&device).unwrap();
+        fs::write(device.join("vendor"), vendor).unwrap();
+        let backend = detect_backend_from_fs("linux", "x86_64", &dev, &sys, &smi);
+        assert_eq!(backend, expected, "{node}");
+    }
 
     // /dev/kfd takes precedence over Intel => "rocm"
     fs::write(dev.join("kfd"), b"").unwrap();
@@ -231,32 +222,24 @@ fn env_propagates_p2p() {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
 
-    // Default: peer-to-peer on, seeding off -> neither env var set.
-    let default_envs = envs_of(P2pEnv::default());
-    assert!(!default_envs.contains_key("TESSERA_NO_P2P"));
-    assert!(!default_envs.contains_key("TESSERA_P2P_SEED"));
-
-    // Opt-out: TESSERA_NO_P2P=1.
-    let no_p2p_envs = envs_of(P2pEnv {
+    let disabled = P2pEnv {
         p2p: false,
         p2p_seed: false,
-    });
-    assert_eq!(
-        no_p2p_envs.get("TESSERA_NO_P2P").map(String::as_str),
-        Some("1")
-    );
-    assert!(!no_p2p_envs.contains_key("TESSERA_P2P_SEED"));
-
-    // Opt-in seeding: TESSERA_P2P_SEED=1.
-    let seed_envs = envs_of(P2pEnv {
+    };
+    let seeding = P2pEnv {
         p2p: true,
         p2p_seed: true,
-    });
-    assert!(!seed_envs.contains_key("TESSERA_NO_P2P"));
-    assert_eq!(
-        seed_envs.get("TESSERA_P2P_SEED").map(String::as_str),
-        Some("1")
-    );
+    };
+    for (policy, no_p2p, seed) in [
+        (P2pEnv::default(), None, None),
+        (disabled, Some("1"), None),
+        (seeding, None, Some("1")),
+    ] {
+        let env = envs_of(policy);
+        let value = |key: &str| env.get(key).map(String::as_str);
+        assert_eq!(value("TESSERA_NO_P2P"), no_p2p, "{policy:?}");
+        assert_eq!(value("TESSERA_P2P_SEED"), seed, "{policy:?}");
+    }
 
     // Persisted local.toml settings propagate through P2pEnv::from_paths.
     paths.ensure_layout().unwrap();
@@ -272,13 +255,7 @@ fn env_propagates_p2p() {
         }
     );
     // --no-p2p overrides local.toml seeding unless --p2p-seed also passed.
-    assert_eq!(
-        P2pEnv::from_paths(&paths, true, false),
-        P2pEnv {
-            p2p: false,
-            p2p_seed: false,
-        }
-    );
+    assert_eq!(P2pEnv::from_paths(&paths, true, false), disabled);
 
     let _ = fs::remove_dir_all(&root);
 }

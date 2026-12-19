@@ -15,25 +15,24 @@ fn released_surface_parses() {
 #[test]
 fn routes_match_prefixes() {
     let routes = WorkloadRoutes::without_engine();
-    let m = |p: &str| routes.matches(p);
-    assert_eq!(
-        m("/v1/chat/completions"),
-        Some(("llm", "/v1/chat/completions"))
-    );
-    assert_eq!(m("/v1/responses/abc"), Some(("llm", "/v1/responses")));
-    assert_eq!(m("/v1/responses"), Some(("llm", "/v1/responses")));
-    assert_eq!(
-        m("/v1/audio/voices/alice"),
-        Some(("speech", "/v1/audio/voices"))
-    );
-    assert_eq!(m("/v1/systemone"), Some(("decide", "/v1/systemone")));
-    assert_eq!(m("/v1/videos"), Some(("video", "/v1/videos")));
-    assert_eq!(m("/v1/responsesx"), None);
-    assert_eq!(m("/v1/chat/completions/x"), None);
-    // Workload-free routes stay unmatched.
-    assert_eq!(m("/metrics"), None);
-    assert_eq!(m("/version"), None);
-    assert_eq!(m("/tune/x"), None);
+    let chat = "/v1/chat/completions";
+    let voices = "/v1/audio/voices";
+    let responses = "/v1/responses";
+    for (path, expected) in [
+        (chat, Some(("llm", chat))),
+        ("/v1/responses/abc", Some(("llm", responses))),
+        (responses, Some(("llm", responses))),
+        ("/v1/audio/voices/alice", Some(("speech", voices))),
+        ("/v1/systemone", Some(("decide", "/v1/systemone"))),
+        ("/v1/videos", Some(("video", "/v1/videos"))),
+        ("/v1/responsesx", None),
+        ("/v1/chat/completions/x", None),
+        ("/metrics", None),
+        ("/version", None),
+        ("/tune/x", None),
+    ] {
+        assert_eq!(routes.matches(path), expected, "{path}");
+    }
 }
 
 #[test]
@@ -79,11 +78,8 @@ fn old_engines_surfaceless() {
         "not json",
         "",
     ] {
-        assert_eq!(
-            WorkloadRoutes::from_cli_json(json.as_bytes()),
-            None,
-            "{json}"
-        );
+        let routes = WorkloadRoutes::from_cli_json(json.as_bytes());
+        assert_eq!(routes, None, "{json}");
     }
     assert_eq!(
         RecipeKeys::from_cli_json(br#"{"env":[]}"#),

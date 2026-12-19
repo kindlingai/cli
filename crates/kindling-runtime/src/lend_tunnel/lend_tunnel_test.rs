@@ -51,18 +51,14 @@ async fn data_survives_reconnect() {
     ));
     timeout(Duration::from_secs(5), async {
         let mut control = accept(&relay, CONTROL).await;
-        for text in ["open BAD", "hello"] {
-            control.send(Message::Text(text.into())).await.unwrap();
+        let open = "open abcdefgh12345678";
+        for command in ["open BAD", "hello", open] {
+            control.send(Message::Text(command.into())).await.unwrap();
+            if command != open {
+                let incoming = timeout(Duration::from_millis(150), relay.accept()).await;
+                assert!(incoming.is_err(), "{command}");
+            }
         }
-        assert!(
-            timeout(Duration::from_millis(150), relay.accept())
-                .await
-                .is_err()
-        );
-        control
-            .send(Message::Text("open abcdefgh12345678".into()))
-            .await
-            .unwrap();
         let mut data = accept(&relay, DATA).await;
         echo(&mut data, &[0, 255, 42]).await;
         drop(control);

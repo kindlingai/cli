@@ -1,8 +1,6 @@
 use super::*;
 use crate::paths::write_atomic;
-use crate::proto::{
-    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, PersistedDesired,
-};
+use crate::proto::{DesiredInstance, DesiredState, InstanceKnobs, PersistedDesired};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -44,25 +42,25 @@ fn sample_instance(id: &str, catalog_id: &str, served_name: Option<&str>) -> Des
     }
 }
 
+fn write_and_tail(path: &Path, text: &str, count: usize) -> (Vec<String>, u64) {
+    fs::write(path, text).unwrap();
+    read_tail_lines(path, count).unwrap()
+}
+
 #[test]
 fn tail_handles_edges() {
     let dir = temp_dir("tail");
 
-    // 1. Empty file.
-    let empty = dir.join("empty.log");
-    fs::write(&empty, b"").unwrap();
-    let (lines, off) = read_tail_lines(&empty, 10).unwrap();
-    assert!(lines.is_empty());
-    assert_eq!(off, 0);
+    for (name, text, expected, offset) in [
+        ("empty.log", "", &[][..], 0),
+        ("short.log", "alpha\nbeta\n", &["alpha", "beta"], 11),
+    ] {
+        let (lines, off) = write_and_tail(&dir.join(name), text, 10);
+        assert_eq!(lines, expected, "{name}");
+        assert_eq!(off, offset, "{name}");
+    }
 
-    // 2. Fewer lines than N.
-    let short = dir.join("short.log");
-    fs::write(&short, "alpha\nbeta\n").unwrap();
-    let (lines, off) = read_tail_lines(&short, 10).unwrap();
-    assert_eq!(lines, vec!["alpha", "beta"]);
-    assert_eq!(off, 11);
-
-    // 3. Over N lines, multi-chunk, with multi-byte UTF-8.
+    // Over N lines, multi-chunk, with multi-byte UTF-8.
     let long = dir.join("long.log");
     let mut content = String::new();
     for i in 0..800 {
@@ -70,14 +68,13 @@ fn tail_handles_edges() {
             "line-{i:04}: 23\u{2192}60 tokens \u{2014} café-🚀-padding-0123456789\n"
         ));
     }
-    fs::write(&long, content.as_bytes()).unwrap();
-    let (lines, off) = read_tail_lines(&long, 5).unwrap();
+    let (lines, off) = write_and_tail(&long, &content, 5);
     assert_eq!(off, content.len() as u64);
     assert_eq!(lines.len(), 5);
     assert!(lines[0].starts_with("line-0795: 23\u{2192}60"));
     assert!(lines[4].starts_with("line-0799: 23\u{2192}60"));
 
-    // 4. N = 0: empty, full offset.
+    // N = 0: empty, full offset.
     let (zero, off_z) = read_tail_lines(&long, 0).unwrap();
     assert!(zero.is_empty());
     assert_eq!(off_z, content.len() as u64);
@@ -94,8 +91,6 @@ fn resolves_log_targets() {
     let persisted = PersistedDesired {
         generation: 1,
         desired: DesiredState {
-            settings: DesiredSettings::default(),
-            keys: vec![],
             instances: vec![
                 sample_instance(
                     "inst11110001",
@@ -108,7 +103,6 @@ fn resolves_log_targets() {
                     Some("qwen3-asr-1.7b"),
                 ),
             ],
-            remove_weights: vec![],
             ..Default::default()
         },
     };
@@ -119,30 +113,23 @@ fn resolves_log_targets() {
     )
     .unwrap();
 
-    // Exact instance_id.
-    let by_id = resolve_target(&paths, "inst11110001", None).unwrap();
-    assert_eq!(by_id.instance_id, "inst11110001");
-    assert_eq!(by_id.log_path, paths.instance_log_file("inst11110001"));
-
-    // Exact served_model_name.
-    let by_model = resolve_target(&paths, "qwen4-35b-a3b", None).unwrap();
-    assert_eq!(by_model.instance_id, "inst11110001");
-
-    // Exact catalog_id.
-    let by_cat = resolve_target(&paths, "qwen3-asr-1.7b-metal", None).unwrap();
-    assert_eq!(by_cat.instance_id, "inst22220002");
-
-    // Unique prefix.
-    let by_prefix = resolve_target(&paths, "qwen4", None).unwrap();
-    assert_eq!(by_prefix.instance_id, "inst11110001");
-
-    // Ambiguous prefix ("qwen" matches both qwen4 and qwen3).
-    let ambig = resolve_target(&paths, "qwen", None).unwrap_err();
-    assert!(ambig.to_string().contains("ambiguous"));
-
-    // Missing target.
-    let missing = resolve_target(&paths, "does-not-exist", None).unwrap_err();
-    assert!(missing.to_string().contains("no instance matching"));
+    for (query, id) in [
+        ("inst11110001", "inst11110001"),
+        ("qwen4-35b-a3b", "inst11110001"),
+        ("qwen3-asr-1.7b-metal", "inst22220002"),
+        ("qwen4", "inst11110001"),
+    ] {
+        let target = resolve_target(&paths, query, None).unwrap();
+        assert_eq!(target.instance_id, id, "{query}");
+        assert_eq!(target.log_path, paths.instance_log_file(id), "{query}");
+    }
+    for (query, message) in [
+        ("qwen", "ambiguous"),
+        ("does-not-exist", "no instance matching"),
+    ] {
+        let err = resolve_target(&paths, query, None).unwrap_err();
+        assert!(err.to_string().contains(message), "{query}: {err}");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -151,9 +138,7 @@ fn resolves_log_targets() {
 async fn follow_handles_truncation() {
     let dir = temp_dir("follow");
     let log_path = dir.join("instance.log");
-    fs::write(&log_path, "initial line\n").unwrap();
-
-    let (initial, offset) = read_tail_lines(&log_path, 10).unwrap();
+    let (initial, offset) = write_and_tail(&log_path, "initial line\n", 10);
     assert_eq!(initial, vec!["initial line"]);
 
     let (tx, rx) = watch::channel(false);
@@ -187,14 +172,9 @@ async fn follow_handles_truncation() {
     appender.await.unwrap();
 
     let text = String::from_utf8(captured).unwrap();
-    assert!(
-        text.contains("appended one\n"),
-        "expected appended line in `{text}`"
-    );
-    assert!(
-        text.contains("rotated\n"),
-        "expected post-truncation line in `{text}`"
-    );
+    for line in ["appended one\n", "rotated\n"] {
+        assert!(text.contains(line), "expected {line:?} in {text:?}");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
