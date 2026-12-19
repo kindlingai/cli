@@ -5,7 +5,7 @@ use super::*;
 async fn gates_cluster_flags() {
     let root = std::env::temp_dir().join(format!("kindling-version-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    let paths = Paths::with_root(root.clone(), kindling::paths::InstallMode::User);
+    let paths = Paths::with_root(root.clone(), crate::paths::InstallMode::User);
     let bin = root.join("tesserax");
     for (version, status, mentat) in [
         ("0.6.11", 0, false),
@@ -19,9 +19,9 @@ async fn gates_cluster_flags() {
             ),
         )
         .unwrap();
-        kindling::paths::set_mode(&bin, 0o700).unwrap();
+        crate::paths::set_mode(&bin, 0o700).unwrap();
         let detected = runtime_tesserax_version(&paths, &bin).await;
-        assert_eq!(kindling::guard::tesserax_supports_mentat(&detected), mentat);
+        assert_eq!(crate::guard::tesserax_supports_mentat(&detected), mentat);
     }
     fs::remove_dir_all(root).unwrap();
 }

@@ -30,12 +30,12 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 const DEFAULT_AUTH_URL: &str = "https://auth.kindlingai.dev";
-pub const CLI_TOKEN_ENV: &str = "KINDLING_CLI_TOKEN";
+pub(crate) const CLI_TOKEN_ENV: &str = "KINDLING_CLI_TOKEN";
 const PKCE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// User CLI credentials (`0600`), apart from `<state>/token`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CliCredentials {
+pub(crate) struct CliCredentials {
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
@@ -49,7 +49,7 @@ pub struct CliCredentials {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WhoamiReport {
+pub(crate) struct WhoamiReport {
     pub logged_in: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
@@ -201,7 +201,7 @@ pub(crate) fn credentials_path() -> Result<PathBuf> {
         .join("credentials.json"))
 }
 
-pub fn load_credentials() -> Result<Option<CliCredentials>> {
+pub(crate) fn load_credentials() -> Result<Option<CliCredentials>> {
     let path = credentials_path()?;
     load_credentials_from(&path)
 }
@@ -222,7 +222,7 @@ fn load_credentials_from(path: &Path) -> Result<Option<CliCredentials>> {
     Ok(Some(parsed))
 }
 
-pub fn save_credentials(creds: &CliCredentials) -> Result<PathBuf> {
+pub(crate) fn save_credentials(creds: &CliCredentials) -> Result<PathBuf> {
     let path = credentials_path()?;
     save_credentials_to(&path, creds)?;
     Ok(path)
@@ -234,7 +234,7 @@ fn save_credentials_to(path: &Path, creds: &CliCredentials) -> Result<()> {
     write_atomic(path, &bytes, true)
 }
 
-pub fn delete_credentials() -> Result<bool> {
+pub(crate) fn delete_credentials() -> Result<bool> {
     let path = credentials_path()?;
     delete_credentials_at(&path)
 }
@@ -248,7 +248,10 @@ fn delete_credentials_at(path: &Path) -> Result<bool> {
 }
 
 /// `--portal`, debug `KINDLING_PORTAL_URL`, stored, then default.
-pub fn resolve_cli_portal_url(explicit: Option<&str>, creds: Option<&CliCredentials>) -> String {
+pub(crate) fn resolve_cli_portal_url(
+    explicit: Option<&str>,
+    creds: Option<&CliCredentials>,
+) -> String {
     if let Some(url) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return url.trim_end_matches('/').to_string();
     }
@@ -265,7 +268,7 @@ pub fn resolve_cli_portal_url(explicit: Option<&str>, creds: Option<&CliCredenti
 }
 
 /// PKCE auth base: auth host in production, else Portal's.
-pub fn resolve_auth_url(portal_base: &str) -> String {
+pub(crate) fn resolve_auth_url(portal_base: &str) -> String {
     #[cfg(debug_assertions)]
     if let Ok(val) = std::env::var("KINDLING_AUTH_URL")
         && !val.trim().is_empty()
@@ -444,7 +447,7 @@ async fn fetch_portal_me(
 }
 
 /// Logs in using a pre-issued CLI token (`--token` or `KINDLING_CLI_TOKEN`).
-pub async fn login_with_token(
+pub(crate) async fn login_with_token(
     client: &Client,
     portal_base: &str,
     raw_token: &str,
@@ -465,7 +468,10 @@ pub async fn login_with_token(
 }
 
 /// Logs in via the RFC 8628 device code flow.
-pub async fn login_with_device_code(client: &Client, portal_base: &str) -> Result<CliCredentials> {
+pub(crate) async fn login_with_device_code(
+    client: &Client,
+    portal_base: &str,
+) -> Result<CliCredentials> {
     let base = portal_base.trim_end_matches('/');
     let code_url = format!("{base}/api/v1/cli/device/code");
     let token_url = format!("{base}/api/v1/cli/device/token");
@@ -576,7 +582,7 @@ pub async fn login_with_device_code(client: &Client, portal_base: &str) -> Resul
 }
 
 /// Logs in via localhost PKCE OAuth callback.
-pub async fn login_with_pkce(
+pub(crate) async fn login_with_pkce(
     client: &Client,
     portal_base: &str,
     auth_base: &str,
@@ -752,7 +758,7 @@ pub async fn wait_for_pkce_callback(
 }
 
 /// Best-effort trade of a `kdu_*` token for Campfire `eq_*`.
-pub async fn exchange_campfire_key(token: &str) -> Result<CampfireKeyResponse> {
+pub(crate) async fn exchange_campfire_key(token: &str) -> Result<CampfireKeyResponse> {
     let base = campfire_url();
     exchange_campfire_key_at(&base, token).await
 }
@@ -789,7 +795,7 @@ async fn exchange_campfire_key_at(campfire_base: &str, token: &str) -> Result<Ca
 }
 
 /// Best-effort revocation of the CLI token via `POST {portal_url}/api/v1/cli/logout`.
-pub async fn revoke_cli_token(portal_base: &str, token: &str) -> Result<()> {
+pub(crate) async fn revoke_cli_token(portal_base: &str, token: &str) -> Result<()> {
     let client = build_cli_http_client(portal_base, Duration::from_secs(10))?;
     let url = format!("{}/api/v1/cli/logout", portal_base.trim_end_matches('/'));
     let resp = client
@@ -813,7 +819,7 @@ pub async fn revoke_cli_token(portal_base: &str, token: &str) -> Result<()> {
 }
 
 /// Combines cached credentials, live `/api/v1/me` and link status.
-pub async fn build_whoami_report(
+pub(crate) async fn build_whoami_report(
     paths: &Paths,
     portal_override: Option<&str>,
 ) -> Result<WhoamiReport> {

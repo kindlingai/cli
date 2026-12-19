@@ -365,7 +365,7 @@ impl SigTerm {
     }
 }
 
-pub async fn run_campfire_hw(paths: &Paths, args: HwRunnerArgs) -> Result<()> {
+pub(crate) async fn run_campfire_hw(paths: &Paths, args: HwRunnerArgs) -> Result<()> {
     // Offline probe mode: requires ZERO auth and ZERO network.
     if args.probe {
         let report = probe_hardware_offline(&args).await?;

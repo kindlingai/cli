@@ -19,7 +19,7 @@ pub(super) async fn cmd_run_model(
     paths.ensure_layout()?;
     let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
-    kindling::machine::use_engine(&tesserax_bin, &paths).await;
+    crate::machine::use_engine(&tesserax_bin, &paths).await;
     // Files, folders and pinned refs skip the probe and fetch.
     let v2 = match is_bare_id(&model) {
         true => {
@@ -79,7 +79,7 @@ pub(super) async fn cmd_run_model(
             profile.as_deref(),
         )
         .await?;
-        let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
+        let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
         cmd.arg("--recipe").arg(&tmp_dir);
         if let Some(ref p) = profile {
             cmd.arg("--profile").arg(p);
@@ -300,7 +300,7 @@ fn pick_ephemeral_port(host: &str) -> Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-fn make_temp_recipe_dir(recipe_toml: &str) -> Result<PathBuf> {
+fn temp_recipe_dir(recipe_toml: &str) -> Result<PathBuf> {
     let dir = std::env::temp_dir().join(format!(
         "kindling-run-{}-{:016x}",
         std::process::id(),
@@ -475,7 +475,7 @@ pub(super) async fn cmd_serve(
 
     // Validation needs the engine first: it names the allowed keys.
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
-    kindling::machine::use_engine(&tesserax_bin, &paths).await;
+    crate::machine::use_engine(&tesserax_bin, &paths).await;
     let v2 = match detach && is_bare_id(&model) {
         true => {
             let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
@@ -595,7 +595,7 @@ pub(super) async fn cmd_serve(
     }
 
     // Foreground serve works linked or unlinked, without auth.
-    let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
+    let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
     // 0 means auto, same as the detached daemon.
     let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB)).filter(|b| *b > 0);
 

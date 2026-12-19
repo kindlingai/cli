@@ -1,6 +1,6 @@
 use super::*;
 /// Machine ID: state file, daemon, `desired.json`, then hostname match.
-pub async fn resolve_linked_machine_id(
+pub(crate) async fn resolve_linked_machine_id(
     paths: &Paths,
     client: &Client,
     portal_base: &str,
@@ -81,7 +81,7 @@ pub struct PortalCreatedInstance {
 }
 
 /// Forwards `serve -d` through Portal on linked machines.
-pub async fn portal_serve_instance(
+pub(crate) async fn portal_serve_instance(
     client: &Client,
     portal_base: &str,
     user_token: &str,
@@ -378,7 +378,7 @@ pub(super) fn response_catalog_id(catalog: &Value, query: &str) -> Result<String
 }
 
 #[derive(Debug, Clone)]
-pub struct PortalStoppedInstance {
+pub(crate) struct PortalStoppedInstance {
     pub id: String,
     pub label: String,
 }
@@ -392,7 +392,7 @@ struct PortalInstanceSummary {
 }
 
 /// Forwards `stop` through Portal on linked machines.
-pub async fn portal_stop_instances(
+pub(crate) async fn portal_stop_instances(
     client: &Client,
     portal_base: &str,
     user_token: &str,

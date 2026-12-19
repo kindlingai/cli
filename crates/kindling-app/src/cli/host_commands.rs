@@ -315,8 +315,7 @@ pub(super) async fn cmd_link(args: LinkArgs) -> Result<()> {
     };
 
     // An admin must not execute the daemon's writable runtime cache.
-    let inventory = if cfg!(windows) && paths.install_mode() == kindling::paths::InstallMode::System
-    {
+    let inventory = if cfg!(windows) && paths.install_mode() == crate::paths::InstallMode::System {
         client_get_status(&paths.control_sock_file())
             .await
             .context("start the Kindling system task before linking")?

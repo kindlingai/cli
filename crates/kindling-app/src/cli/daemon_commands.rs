@@ -211,7 +211,7 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
     // shortcut: old supervisor exe pins one `versions/<v>`. Re-exec if needed
     loop {
         // Looping here because self-update exits 0 on purpose.
-        let current = paths.current_dir().join(kindling::paths::KINDLING_BIN);
+        let current = paths.current_dir().join(crate::paths::KINDLING_BIN);
         let exe = if current.is_file() {
             current
         } else {
@@ -368,7 +368,7 @@ async fn cmd_daemon_stop(state_dir: Option<PathBuf>) -> Result<()> {
 
     let reachable = is_socket_reachable(&sock).await;
     // Admin must not trust a service-writable PID file to kill.
-    if cfg!(windows) && paths.install_mode() == kindling::paths::InstallMode::System && !reachable {
+    if cfg!(windows) && paths.install_mode() == crate::paths::InstallMode::System && !reachable {
         bail!("cannot stop the system daemon without its control pipe");
     }
 

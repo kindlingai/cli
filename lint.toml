@@ -38,7 +38,7 @@ crate_test_limits = [
 # Twin types the crate split exposed. Merge them later.
 allowed_type_copies = [
     ["crates/kindling-core/src/machine.rs::MachineProbe", "crates/kindling-commands/src/bench_cli.rs::BenchMachine"],
-    ["crates/kindling-core/src/proto.rs::DeviceCodeResponse", "src/auth_cli.rs::CliDeviceCodeResponse"],
+    ["crates/kindling-core/src/proto.rs::DeviceCodeResponse", "crates/kindling-app/src/auth_cli.rs::CliDeviceCodeResponse"],
     ["crates/kindling-core/src/proto.rs::LoaderState", "crates/kindling-components/src/mentat.rs::MentatState"],
     ["crates/kindling-core/src/proto.rs::NetInterface", "crates/kindling-components/src/net.rs::Interface"],
 ]
@@ -62,17 +62,6 @@ file_types = [
     "*.rs", "*.toml", "*.lock", "*.md", "*.json", "*.yml", "*.sh", "*.txt",
     "*.js", "*.mjs", "*.pub", ".gitignore", ".gitattributes",
     "LICENSE-APACHE", "LICENSE-MIT", "TESSERAX_VERSION",
-]
-
-# Larger limits for one crate directory ending in `/`, or one file.
-# `./` is the crate at the repository root. Each needs a reason.
-# Splitting the crate is a design change outside this cleanup.
-# Lower each `max` whenever the crate shrinks.
-line_limits = [
-    { path = "./", max = 25000, reason = "Measured 21,005 lines after extracting commands." },
-]
-file_limits = [
-    { path = "./", max = 99, reason = "Target 99. Measured 39 files after extracting commands." },
 ]
 
 # Test files whose timing is the point: speed assertions, clock inputs.

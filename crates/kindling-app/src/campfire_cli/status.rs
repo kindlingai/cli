@@ -77,7 +77,7 @@ pub async fn collect_donate_status(paths: &Paths) -> Result<DonateStatusView> {
     }
 }
 
-pub fn format_donate_status(view: &DonateStatusView) -> String {
+pub(crate) fn format_donate_status(view: &DonateStatusView) -> String {
     let mut lines = Vec::new();
     lines.push(format!(
         "Campfire donation: {} (mode: {})",
@@ -392,7 +392,7 @@ pub async fn collect_campfire_status(
     })
 }
 
-pub fn format_campfire_status(report: &CampfireStatusReport) -> String {
+pub(crate) fn format_campfire_status(report: &CampfireStatusReport) -> String {
     let mut lines = Vec::new();
     lines.push(format!("Campfire: {}", report.campfire_url));
     if report.authenticated {

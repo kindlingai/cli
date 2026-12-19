@@ -98,7 +98,7 @@ pub(super) async fn supervise_child_process(
             }
             _ = ticker.tick() => {
                 if start.elapsed() >= job_timeout {
-                    stop_docker_if_set(docker_container).await;
+                    stop_docker(docker_container).await;
                     terminate_child_with_grace(child, Duration::from_secs(5)).await;
                     return Ok(JobOutcome::Timeout {
                         detail: format!("job exceeded {}s", job_timeout.as_secs()),
@@ -117,7 +117,7 @@ pub(super) async fn supervise_child_process(
                     let hb_status = client.send_heartbeat(lease_id, &telemetry).await;
                     last_hb = Instant::now();
                     if hb_status == "cancelled" || hb_status == "expired" {
-                        stop_docker_if_set(docker_container).await;
+                        stop_docker(docker_container).await;
                         terminate_child_with_grace(child, Duration::from_secs(5)).await;
                         return Ok(JobOutcome::Cancelled {
                             detail: format!("heartbeat:{hb_status}"),
@@ -126,7 +126,7 @@ pub(super) async fn supervise_child_process(
                 }
 
                 if gate.should_preempt() {
-                    stop_docker_if_set(docker_container).await;
+                    stop_docker(docker_container).await;
                     terminate_child_with_grace(child, Duration::from_secs(5)).await;
                     return Ok(JobOutcome::Preempted {
                         reason: eval.reason,
@@ -137,7 +137,7 @@ pub(super) async fn supervise_child_process(
     }
 }
 
-async fn stop_docker_if_set(container: Option<&str>) {
+async fn stop_docker(container: Option<&str>) {
     if let Some(name) = container {
         let _ = Command::new("docker")
             .args(["rm", "-f", name])
