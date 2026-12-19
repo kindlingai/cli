@@ -1102,6 +1102,7 @@ dependencies = [
  "kindling-core",
  "kindling-runtime",
  "kindling-testkit",
+ "kindling-testkit-proxy",
  "multer",
  "nix",
  "rand 0.9.5",
@@ -1171,6 +1172,21 @@ name = "kindling-testkit-processes"
 version = "0.7.8"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "kindling-testkit-proxy"
+version = "0.7.8"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "kindling-core",
+ "kindling-daemon",
+ "kindling-runtime",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

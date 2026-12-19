@@ -41,7 +41,7 @@ impl DiskReader for MockDiskReader {
     }
 }
 
-pub fn make_instance(id: &str, workload: &str, model_name: &str) -> DesiredInstance {
+fn make_instance(id: &str, workload: &str, model_name: &str) -> DesiredInstance {
     DesiredInstance {
         workload: workload.to_string(),
         disk_bytes: GIB,
@@ -58,7 +58,7 @@ fn fake_probe() -> kindling_core::machine::MachineProbe {
     .unwrap()
 }
 
-pub async fn wait_for_running_models(proxy_port: u16, expected_models: &[&str]) {
+async fn wait_for_running_models(proxy_port: u16, expected_models: &[&str]) {
     let client = Client::builder().no_proxy().build().unwrap();
     crate::wait_for_models(
         &client,
@@ -94,14 +94,14 @@ fn build_multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -
     out
 }
 
-pub fn test_paths(label: &str) -> (std::path::PathBuf, Paths) {
+fn test_paths(label: &str) -> (std::path::PathBuf, Paths) {
     let dir = temp_state_dir(label);
     let paths = Paths::with_root(dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
     (dir, paths)
 }
 
-pub fn cpu_probe(name: &str) -> kindling_core::machine::MachineProbe {
+fn cpu_probe(name: &str) -> kindling_core::machine::MachineProbe {
     parse_machine_json(
         r#"{"os":"linux","arch":"x86_64","device":"CPU","backend":"host","device_arch":"cpu","driver":"","shares_host_memory":true,"device_memory_gb":32.0,"device_free_gb":16.0,"host_memory_gb":32.0,"host_available_gb":16.0}"#,
         name.to_string(),
@@ -196,7 +196,7 @@ async fn post_json(client: &Client, url: &str, body: Value) -> reqwest::Response
     client.post(url).json(&body).send().await.unwrap()
 }
 
-pub async fn start_cpu(
+async fn start_cpu(
     paths: &Paths,
     probe: kindling_core::machine::MachineProbe,
     version: &str,
@@ -227,7 +227,7 @@ pub async fn start_cpu(
     (port, sup, metrics, tx, handle)
 }
 
-pub fn detector(id: &str, name: &str) -> DesiredInstance {
+fn detector(id: &str, name: &str) -> DesiredInstance {
     let mut inst = make_instance(id, "detect", name);
     inst.recipe_toml = format!(
         r#"name = "{name}"
@@ -257,7 +257,7 @@ pub async fn check_hits(metrics: &MetricsStore, route: &str, expected: u64) {
     assert_eq!(route_hits, expected, "{route}");
 }
 
-pub fn decider() -> DesiredInstance {
+fn decider() -> DesiredInstance {
     let mut dec = make_instance("dec000000001", "decide", "clef-2");
     dec.recipe_toml = r#"name = "clef-2"
 
@@ -443,7 +443,7 @@ pub async fn sealed_snapshot(store: &MetricsStore, bucket0_s: u64) {
     assert!(store.pending_buckets().await.is_empty());
 }
 
-pub fn six_models() -> Vec<DesiredInstance> {
+fn six_models() -> Vec<DesiredInstance> {
     let routes = kindling_core::surface::WorkloadRoutes::without_engine();
     [
         ("wkld00000001", "/v1/chat/completions", "llm-model"),
@@ -463,7 +463,7 @@ pub fn six_models() -> Vec<DesiredInstance> {
     .collect()
 }
 
-pub async fn wait_six(proxy_port: u16) {
+async fn wait_six(proxy_port: u16) {
     wait_for_running_models(
         proxy_port,
         &[
@@ -682,7 +682,7 @@ pub async fn missing_model(client: &Client, url: &str) {
     assert_eq!(resp.status(), 404);
 }
 
-pub async fn serve_usage(
+async fn serve_usage(
     proxy_port: u16,
 ) -> (
     u16,
@@ -825,7 +825,7 @@ pub async fn check_idle(received_syncs: &Mutex<Vec<SyncRequest>>) {
     }
 }
 
-pub async fn serve_models(
+async fn serve_models(
     paths: &Paths,
     instances: Vec<DesiredInstance>,
 ) -> (
@@ -853,7 +853,7 @@ pub async fn serve_models(
     (sup, metrics, proxy_port, shutdown_tx, proxy_handle)
 }
 
-pub async fn stop_proxy(
+async fn stop_proxy(
     sup: &Supervisor,
     dir: &Path,
     tx: watch::Sender<bool>,
@@ -865,7 +865,7 @@ pub async fn stop_proxy(
     let _ = fs::remove_dir_all(dir);
 }
 
-pub fn start_sync(
+fn start_sync(
     paths: &Paths,
     portal_port: u16,
     update_tx: watch::Sender<Option<kindling_core::proto::UpdateSpec>>,
@@ -920,3 +920,6 @@ pub async fn request_decision(proxy_port: u16) -> Value {
     let val: Value = resp.json().await.unwrap();
     val
 }
+
+mod rigs;
+pub use rigs::{Scenario, with_models, with_usage};

@@ -706,7 +706,7 @@ pub async fn disable_donate(
     }
 }
 
-pub async fn serve_mini(paths: &Paths) -> (Arc<Supervisor>, Arc<MetricsStore>, MachineProbe, u16) {
+async fn serve_mini(paths: &Paths) -> (Arc<Supervisor>, Arc<MetricsStore>, MachineProbe, u16) {
     let tesserax_bin = find_test_binary("fake_tesserax");
     let metrics = MetricsStore::new();
     let probe = make_probe("cuda", 64);
@@ -753,7 +753,7 @@ pub async fn serve_mini(paths: &Paths) -> (Arc<Supervisor>, Arc<MetricsStore>, M
     (supervisor, metrics, probe, proxy_port)
 }
 
-pub async fn attach_donate(
+async fn attach_donate(
     paths: &Paths,
     site_url: &str,
     probe: &MachineProbe,
@@ -785,7 +785,7 @@ pub async fn attach_donate(
     (donate, idle_real, client)
 }
 
-pub async fn wait_encoding(
+async fn wait_encoding(
     donate: &Arc<DonateManager>,
     paths: &Paths,
     shutdown_rx: &mut watch::Receiver<bool>,
@@ -805,7 +805,7 @@ pub async fn wait_encoding(
     assert!(work_line_count(paths) >= 2);
 }
 
-pub async fn start_proxy(
+async fn start_proxy(
     paths: &Paths,
     probe: MachineProbe,
     supervisor: &Arc<Supervisor>,
@@ -907,4 +907,49 @@ pub async fn gate_resume(
     clock.advance(600);
     assert_eq!(gate.tick(shutdown).await, DonateState::Paused);
     assert!(gate.busy_file().exists());
+}
+
+pub async fn with_encoder(
+    test: impl AsyncFnOnce(
+        &Client,
+        u16,
+        &Arc<DonateManager>,
+        &Paths,
+        &mut watch::Receiver<bool>,
+        &Arc<Supervisor>,
+    ),
+) {
+    let (root, paths) = temp_paths("donate-proxy");
+    kindling_core::paths::write_atomic(&paths.token_file(), b"machine-tok-proxy\n", true).unwrap();
+    let site_state = mock_site(200, "eq_proxy_key");
+    let (site_url, site_srv) = spawn_mock_site(Arc::clone(&site_state)).await;
+    let (supervisor, metrics, probe, proxy_port) = serve_mini(&paths).await;
+    let (donate, idle_real, client): (_, Arc<IdleTracker>, _) =
+        attach_donate(&paths, &site_url, &probe, &supervisor).await;
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    wait_encoding(&donate, &paths, &mut shutdown_rx).await;
+    let proxy_task = start_proxy(
+        &paths,
+        probe,
+        &supervisor,
+        &metrics,
+        &idle_real,
+        &donate,
+        &shutdown_rx,
+    )
+    .await;
+    test(
+        &client,
+        proxy_port,
+        &donate,
+        &paths,
+        &mut shutdown_rx,
+        &supervisor,
+    )
+    .await;
+    let _ = shutdown_tx.send(true);
+    let _ = proxy_task.await;
+    supervisor.stop_all().await;
+    site_srv.abort();
+    let _ = fs::remove_dir_all(&root);
 }

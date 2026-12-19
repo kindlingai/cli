@@ -96,7 +96,7 @@ fn empty_req(method: Method, uri: &str, headers: &[(&str, &str)]) -> Request<Pro
     builder.body(body).unwrap()
 }
 
-pub fn sample_instance(id: &str, name: &str) -> DesiredInstance {
+fn sample_instance(id: &str, name: &str) -> DesiredInstance {
     DesiredInstance {
         instance_id: id.to_string(),
         start_seq: 1,
@@ -303,7 +303,7 @@ pub async fn allow_loopback(ctx: &ProxyContext) {
     assert_eq!(lb_bad_key.status(), StatusCode::OK);
 }
 
-pub async fn wait_proxy(ctx: &ProxyContext, client: &Client, port1: u16, secret1: &str) {
+async fn wait_proxy(ctx: &ProxyContext, client: &Client, port1: u16, secret1: &str) {
     // Wait until port1 is bound and instance running.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -589,7 +589,7 @@ pub async fn check_peers(
     }
 }
 
-pub async fn start_lan(
+async fn start_lan(
     ctx: &ProxyContext,
     port1: u16,
     k1: &ApiKeyEntry,
@@ -609,4 +609,45 @@ pub async fn start_lan(
     let proxy_task = tokio::spawn(run_proxy(ctx.clone(), shutdown_rx));
     let client = Client::builder().no_proxy().build().unwrap();
     (shutdown_tx, proxy_task, client)
+}
+
+pub async fn with_lan(
+    test: impl AsyncFnOnce(
+        &ProxyContext,
+        &Client,
+        [u16; 3],
+        [&str; 2],
+        &ApiKeyEntry,
+        &ApiKeyEntry,
+        DesiredInstance,
+    ),
+) {
+    use crate::{fake_tesserax_bin, pick_free_port};
+    let tesserax = fake_tesserax_bin();
+    let (state_dir, ctx) = make_test_ctx("live-rebind", tesserax);
+    let port1 = pick_free_port();
+    let port2 = pick_free_port();
+    let port_blocked = pick_free_port();
+    let secret1 = "kd_live_secret_one_0000000000000001";
+    let secret2 = "kd_live_secret_two_0000000000000002";
+    let k1 = make_key(secret1);
+    let k2 = make_key(secret2);
+    let inst = sample_instance("aaaa77770001", "rebind-model");
+
+    let (shutdown_tx, proxy_task, client) = start_lan(&ctx, port1, &k1, &k2, &inst).await;
+    wait_proxy(&ctx, &client, port1, secret1).await;
+    test(
+        &ctx,
+        &client,
+        [port1, port2, port_blocked],
+        [secret1, secret2],
+        &k1,
+        &k2,
+        inst,
+    )
+    .await;
+    let _ = shutdown_tx.send(true);
+    let _ = proxy_task.await;
+    ctx.status.as_ref().unwrap().supervisor.stop_all().await;
+    let _ = fs::remove_dir_all(&state_dir);
 }
