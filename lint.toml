@@ -59,6 +59,7 @@ external_api = [
 # Near-copy check: window lines, spacing and the cosine that fails.
 similar_window = 20
 similar_spacing = 7
+similar_allow = "stickler/allow.toml"
 max_similarity = 0.97
 max_lean = 0.03
 simcheck_seconds = { staged = 60, range = 300 }

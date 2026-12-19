@@ -213,13 +213,13 @@ fn flags_bad_owner() {
 
 #[cfg(unix)]
 #[test]
-fn client_recipes_dir_leaves_a_read_only_state_dir() {
+fn recipes_skip_readonly_state() {
     use std::os::unix::fs::PermissionsExt;
     let root = temp_dir("client-recipes");
     let paths = Paths::with_root(root.clone(), InstallMode::System);
     assert_eq!(paths.client_recipes_dir(), root.join("recipes"));
     fs::set_permissions(root.join("recipes"), fs::Permissions::from_mode(0o555)).unwrap();
-    // Root writes anywhere, so only check the fallback when the dir really is read-only.
+    // Root writes anywhere. Test fallback only for truly read-only directories.
     if !dir_writable(&root.join("recipes")) {
         assert_ne!(paths.client_recipes_dir(), root.join("recipes"));
     }

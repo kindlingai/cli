@@ -278,7 +278,7 @@ async fn failed_run() {
 }
 
 #[tokio::test]
-async fn low_memory_eviction_survives_recovery() {
+async fn low_memory_eviction_persists() {
     let mut m = LendManager::fixture();
     m.check(1, State::Starting, None).await;
     m.docker.key = Some("ssh-ed25519 BBBB".into());
@@ -299,7 +299,7 @@ async fn low_memory_eviction_survives_recovery() {
 }
 
 #[tokio::test]
-async fn low_memory_keeps_earliest_reclaim_deadline() {
+async fn low_memory_earliest_deadline() {
     for (reclaim, deadline, reason) in [(80, 20, "low_memory"), (15, 15, "reclaim")] {
         let m = LendManager::fixture();
         m.check(1, State::Starting, None).await;

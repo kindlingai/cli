@@ -185,14 +185,14 @@ async fn load_progress_health() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn size_enospc_reports_disk_full_and_disk_check_runs_before_size() {
+async fn precheck_size_enospc() {
     use std::os::unix::fs::PermissionsExt;
 
     let state_dir = temp_state_dir("size-enospc");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // Fake tesserax that logs when `size` runs and fails with ENOSPC.
+    // Fake tesserax logs `size` calls and fails with ENOSPC.
     let size_ran = state_dir.join("size-ran");
     let wrapper = state_dir.join("enospc-tesserax");
     let script = format!(
@@ -211,7 +211,7 @@ exec '{}' \"$@\"\n",
     fs::write(&wrapper, script).unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
 
-    // 1. When disk_bytes > 0 exceeds free space, disk check fails BEFORE `tesserax size` runs.
+    // When `disk_bytes` exceeds free space, reject before `tesserax size`.
     let low_disk_sup = Supervisor::with_disk_reader(
         paths.clone(),
         wrapper.clone(),
@@ -239,7 +239,7 @@ exec '{}' \"$@\"\n",
         "tesserax size must not run when static disk check already failed"
     );
 
-    // 2. When disk_bytes == 0 (unknown) and `tesserax size` fails with ENOSPC -> DiskFull (not NoFit).
+    // Unknown `disk_bytes` (0). `tesserax size` ENOSPC means DiskFull, not NoFit.
     let sup = Supervisor::with_disk_reader(
         paths.clone(),
         wrapper,

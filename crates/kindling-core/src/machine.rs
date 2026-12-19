@@ -583,13 +583,13 @@ pub async fn resolve_v2(
         cmd.arg("--slots").arg(n.to_string());
     }
     cmd.arg("recipe").arg("--json");
-    // Sets device memory too, so only shared-memory callers keep their class.
+    // Sets device memory too. Only shared-memory callers retain their class.
     if let Some(bytes) = room_bytes {
         cmd.arg("--vram-gib").arg((bytes as f64 / GIB).to_string());
     }
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
-    // A client that cannot write the daemon's recipe cache resolves into its own.
+    // Clients use their cache if daemon recipe cache is unwritable.
     cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
     let output = cmd
         .output()
@@ -604,7 +604,7 @@ pub async fn resolve_v2(
     serde_json::from_slice(&output.stdout).context("failed to parse tesserax recipe JSON")
 }
 
-/// The engine's flat resolved v2 recipe as TOML; nulls are dropped, as the engine does.
+/// Flat resolved v2 TOML omits nulls like the engine.
 pub fn v2_recipe_toml(recipe: &serde_json::Value) -> Result<String> {
     use serde_json::Value;
     fn drop_nulls(v: &Value) -> Option<Value> {

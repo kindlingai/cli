@@ -12,7 +12,7 @@ use crate::paths::{Paths, write_atomic};
 use anyhow::{Result, bail, ensure};
 use std::fs;
 
-// shortcut: fixed 2 GiB floor, make it configurable if owners ask
+// shortcut: Fixed 2 GiB floor. Make configurable if owners ask.
 const LOW_MEMORY_BYTES: u64 = 2 << 30;
 
 const CONSENT: &str = "lend_enabled";

@@ -143,7 +143,7 @@ fn cmd_recipe(variant: Option<&str>, args: &[String]) {
     }
     let fits = std::env::var("FAKE_RECIPE_FITS").as_deref() != Ok("0");
     let variant = variant.unwrap_or("bit400");
-    // Like the engine, the pick fills the room it is given.
+    // Like the engine, the pick fills all available room.
     let room = args.iter().position(|a| a == "--vram-gib");
     let room = room.and_then(|at| args.get(at + 1)?.parse::<f64>().ok());
     let need = room.map_or(2u64 << 30, |gib| (gib * (1u64 << 30) as f64).round() as u64);

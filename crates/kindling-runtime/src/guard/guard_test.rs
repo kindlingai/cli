@@ -182,7 +182,7 @@ fn admission_room_follows_checks() {
     spark.host_available_bytes = 110 * GIB;
     assert_eq!(admission_room(&spark, 2 * GIB, 0), 108 * GIB);
     assert_eq!(admission_room(&spark, 2 * GIB, 100 * GIB), 26 * GIB);
-    // Metal: the OS reserve covers headroom; active budgets still count.
+    // Metal's OS reserve covers headroom. Active budgets still count.
     let mut mac = spark.clone();
     mac.inventory.backend = "metal".into();
     mac.inventory.device_memory_bytes = 24 * GIB;

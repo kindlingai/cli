@@ -436,8 +436,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Uncached `fetch` needs disk_bytes + 5 GiB free. Checked before `tesserax size`,
-                    // which downloads headers into the same filesystem.
+                    // Check uncached fetch space before `tesserax size`. See docs/internals.md#daemon-disk-recovery.
                     if let Err(detail) = check_disk_space(
                         &self.paths,
                         &validated.repos,

@@ -331,7 +331,7 @@ async fn pick_v2(
     Ok(chosen)
 }
 
-/// `model` as a v2 recipe resolved once here, so the daemon restarts offline.
+/// Resolve v2 recipe `model` once for offline daemon restarts.
 async fn resolve_v2_serve(
     tesserax_bin: &Path,
     paths: &Paths,
@@ -344,7 +344,7 @@ async fn resolve_v2_serve(
         bail!("`{model}` is a v2 recipe, which has no profiles: drop --profile");
     }
     let model_name = (knobs.served_model_name.clone()).unwrap_or(target.served_name);
-    // Pick within what the daemon's admission checks allow beside the other instances.
+    // Choose within daemon admission limits alongside other instances.
     let mut others = local_config_or_default(paths)?;
     others
         .instances
@@ -354,17 +354,17 @@ async fn resolve_v2_serve(
     let active = desired.instances.iter().map(|i| i.budget_bytes).sum();
     let room = admission_room(&probe, desired.settings.headroom_bytes, active);
     let room = budget_gb.map_or(room, |g| room.min(g.saturating_mul(GIB)));
-    // At the whole device the engine's own free memory is the tighter, exact bound.
+    // At whole-device size, engine free memory is the exact bound.
     let room = (room < inv.device_memory_bytes).then_some(room);
     let (recipe, slots) = (&target.recipe, knobs.slots);
     let chosen = pick_v2(tesserax_bin, paths, model, recipe, None, slots, room).await?;
-    // One engine call: the stored recipe, knobs and budget come from the same pick.
+    // Recipe, knobs and budget all come from one engine pick.
     let recipe = chosen
         .recipe
         .as_ref()
         .context("the engine chose no recipe")?;
     let recipe_toml = v2_recipe_toml(recipe)?;
-    // The ask has no context or KV knobs, so `size` budgets those itself.
+    // `size` budgets context and KV knobs absent from the request.
     let user_sized = knobs.max_model_len.is_some() || knobs.kv_cache_tokens.is_some();
     let need = match user_sized {
         true => 0,
@@ -484,8 +484,7 @@ pub(super) async fn cmd_serve(
         }
         false => None,
     };
-    // shortcut: v2 through the daemon is shared-memory only, as `recipe --vram-gib` also
-    // sets a discrete GPU's class; upgrade once `recipe` takes a room limit alone.
+    // shortcut: Daemon v2 requires shared memory. See docs/internals.md#v2-daemon-requests.
     let v2 = match v2 {
         Some(target) => probe_machine(&tesserax_bin, &paths)
             .await

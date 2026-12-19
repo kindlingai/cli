@@ -29,7 +29,7 @@ use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinHandle;
 
 pub const DEFAULT_LOADER_VERSION: &str = "0.2.2";
-pub const MIN_LOADER_MIN_FREE_VERSION: &str = "0.3.1";
+const MIN_LOADER_MIN_FREE_VERSION: &str = "0.3.1";
 pub const DEFAULT_LOADER_MIN_FREE: &str = "5G";
 pub const DEFAULT_LOADER_PORT: u16 = 7762;
 const EMPTY_SELECTION_TOML: &str = "wanted = []\n";
@@ -381,7 +381,7 @@ async fn catalog_ready_over<S: AsyncRead + AsyncWrite + Unpin>(
     matches!(parse_http_response(&raw), Some((200, _)))
 }
 
-/// Returns true when `version` is a `model-loader` release that supports `--min-free` (>= 0.3.1).
+/// `model-loader` supports `--min-free` from version 0.3.1 onward.
 pub fn loader_supports_min_free(version: &str) -> bool {
     let trimmed = version.trim().trim_start_matches('v');
     match (
@@ -393,8 +393,7 @@ pub fn loader_supports_min_free(version: &str) -> bool {
     }
 }
 
-/// Writes an empty `selection.toml` (`wanted = []`) under `loader_dir` so `model-loader`
-/// serves only on-demand requests instead of eagerly mirroring every repo in `catalog.toml`.
+/// Write `loader_dir/selection.toml` with `wanted = []` for on-demand loading only.
 pub fn ensure_empty_selection(loader_dir: &Path) -> anyhow::Result<PathBuf> {
     let selection_path = loader_dir.join("selection.toml");
     write_atomic(&selection_path, EMPTY_SELECTION_TOML.as_bytes(), false)?;

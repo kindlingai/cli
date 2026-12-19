@@ -153,7 +153,7 @@ impl Paths {
             .unwrap_or_else(|| self.root.join("recipes"))
     }
 
-    /// The recipe cache this user can write: the state dir's, else their own.
+    /// Prefer the state directory's writable recipe cache, then the user's.
     pub fn client_recipes_dir(&self) -> PathBuf {
         let dir = self.recipes_dir();
         if dir_writable(&dir) {
