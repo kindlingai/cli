@@ -23,7 +23,10 @@ fn accepts_serve_fields_and_draft_tables() {
     let ok = [
         "[serve]\nattic = true\nreads = \"direct\"\nread_threads = 2\n",
         "[serve]\nkv_store = \"ram:,size=64G,keep=all\"\n",
-        "[serve]\nkv_store = \"cache:spare,kind=spare_ram,floor=2G; ram:,size=8G,cache=spare\"\n",
+        "[serve]\nkv_store = \"cache:spare,kind=spare_ram,floor=2G; ram:,size=8G,persist=off,spare_ram_cache=off,spare_ram_floor=1G\"\n",
+        "[serve]\nkv_store = false\ndraft = false\nvision_path = false\n",
+        "[serve]\nkv_store = [\"ram:,size=4G,name=hot\", \"mem:,size=8G,name=warm\"]\n",
+        "[serve]\nkv_store = \"none\"\ndraft = \"auto\"\nvision_path = \"off\"\n",
         "[draft.lower]\ndtype = []\n[draft.lower.pins]\nkept = \"bf16\"\n",
         "[draft.lower]\nshape = [[\"delta:threads\", 256]]\n",
         "[profile.alt.draft.lower]\nshape = [[\"delta:threads\", 128]]\n[profile.alt.serve]\nattic = true\n",
@@ -52,6 +55,17 @@ fn rejects_unsafe_serve_values() {
         "[serve]\nkv_store = \"ram:\"\n",
         "[serve]\nkv_store = \"ram:,size=0G\"\n",
         "[serve]\nkv_store = \"\"\n",
+        // Tessera: "ram: store cannot attach spare_ram cache".
+        "[serve]\nkv_store = \"cache:spare,kind=spare_ram,floor=2G; ram:,size=8G,cache=spare\"\n",
+        "[serve]\nkv_store = \"ram:,size=8G,spare_ram_cache=on\"\n",
+        "[serve]\nkv_store = \"off; ram:,size=8G\"\n",
+        "[serve]\nkv_store = true\n",
+        "[serve]\nkv_store = [\"ram:,size=4G\", 1]\n",
+        "[serve]\nkv_store = [\"ram:,size=4G\", \"remote:10.0.0.2:7000,size=1G\"]\n",
+        "[serve]\ndraft = true\n",
+        "[serve]\ndraft = \"false\"\n",
+        "[serve]\nvision_path = true\n",
+        "[serve]\nvision_path = \"auto,off\"\n",
         "[serve]\nmanifest = \"dense/x\"\n",
     ];
     for toml in bad {

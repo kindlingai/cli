@@ -54,6 +54,10 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Fetch the latest Tessera cli.json for the tests
+        shell: bash
+        run: scripts/tessera-cli-json.sh
+
       - name: Run tests
         run: cargo test --locked
 
@@ -67,4 +71,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           node scripts/npm-stage-test.mjs
-          shellcheck scripts/update-homebrew.sh
+          shellcheck scripts/update-homebrew.sh scripts/tessera-cli-json.sh scripts/check-workload-literals.sh
+
+      - name: Check workload literals
+        if: runner.os == 'Linux'
+        run: |
+          command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
+          scripts/check-workload-literals.sh

@@ -381,21 +381,12 @@ pub fn apply_tesserax_env(
     }
 }
 
-#[cfg(any(windows, test))]
-async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
+/// Runs `tesserax --cli-json` and returns its stdout.
+async fn run_cli_json(bin: &Path, home: &Path) -> Result<Vec<u8>> {
     use std::process::Stdio;
     use std::time::Duration;
 
-    #[derive(Deserialize)]
-    struct Surface {
-        env: Vec<String>,
-    }
-
-    // Resolve the current junction once so the probe and launch target the same build.
-    let bin = bin
-        .canonicalize()
-        .context("cannot resolve tesserax; pass its full path")?;
-    let mut probe = Command::new(&bin);
+    let mut probe = Command::new(bin);
     apply_base_env(probe.as_std_mut(), home);
     probe
         .arg("--cli-json")
@@ -410,8 +401,67 @@ async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
         "--cli-json exited with {}",
         output.status
     );
-    let surface: Surface =
-        serde_json::from_slice(&output.stdout).context("invalid --cli-json output")?;
+    Ok(output.stdout)
+}
+
+/// Asks an engine for its routes and allowed recipe keys with one `tesserax --cli-json` call.
+/// An engine older than schema 1, or one that fails to answer, gives
+/// [`EngineSurface::without_engine`](crate::surface::EngineSurface::without_engine).
+pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::EngineSurface {
+    use crate::surface::EngineSurface;
+
+    match run_cli_json(bin, paths.root()).await {
+        Ok(stdout) => EngineSurface::from_cli_json(&stdout).unwrap_or_else(|| {
+            eprintln!(
+                "kindling: {} --cli-json has no routes or recipe keys (schema < {}); update tesserax",
+                bin.display(),
+                crate::surface::MIN_SURFACE_SCHEMA,
+            );
+            EngineSurface::without_engine().clone()
+        }),
+        Err(err) => {
+            eprintln!("kindling: {} --cli-json failed ({err:#})", bin.display());
+            EngineSurface::without_engine().clone()
+        }
+    }
+}
+
+/// Makes `bin` the engine whose routes the proxy serves and whose recipe keys
+/// [`crate::recipe::validate_recipe`] accepts. Call it before validating or routing: it asks the
+/// engine again only when the binary has changed, so an upgraded engine is picked up.
+pub async fn use_engine(bin: &Path, paths: &Paths) {
+    type Stamp = (PathBuf, Option<std::time::SystemTime>, u64);
+    static ASKED: std::sync::Mutex<Option<Stamp>> = std::sync::Mutex::new(None);
+
+    let Ok(meta) = std::fs::metadata(bin) else {
+        return;
+    };
+    let stamp = (bin.to_path_buf(), meta.modified().ok(), meta.len());
+    if ASKED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&stamp) {
+        return;
+    }
+    crate::surface::EngineSurface::set_current(read_engine_surface(bin, paths).await);
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(stamp);
+}
+
+/// The installed engine's route table: see [`read_engine_surface`].
+pub async fn read_workload_routes(bin: &Path, paths: &Paths) -> crate::surface::WorkloadRoutes {
+    read_engine_surface(bin, paths).await.routes
+}
+
+#[cfg(any(windows, test))]
+async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
+    #[derive(Deserialize)]
+    struct Surface {
+        env: Vec<String>,
+    }
+
+    // Resolve the current junction once so the probe and launch target the same build.
+    let bin = bin
+        .canonicalize()
+        .context("cannot resolve tesserax; pass its full path")?;
+    let stdout = run_cli_json(&bin, home).await?;
+    let surface: Surface = serde_json::from_slice(&stdout).context("invalid --cli-json output")?;
     anyhow::ensure!(
         surface
             .env
@@ -591,6 +641,42 @@ mod tests {
             if supported {
                 assert_eq!(resolved.unwrap(), bin.canonicalize().unwrap());
             }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workload_routes_come_from_engine_cli_json() {
+        use crate::surface::WorkloadRoutes;
+
+        let root = temp_root("cli-json-routes");
+        let paths = Paths::resolve(Some(root.clone())).unwrap();
+        let bin = root.join("tesserax");
+        let write = |body: &str| {
+            fs::write(
+                &bin,
+                format!("#!/bin/sh\n[ \"$1\" = --cli-json ] || exit 2\n{body}\n"),
+            )
+            .unwrap();
+            crate::paths::set_mode(&bin, 0o700).unwrap();
+        };
+
+        write(
+            r#"echo '{"schema":1,"routes":[{"method":"POST","path":"/v1/brand-new","workload":"novel","generation":false}]}'"#,
+        );
+        let routes = read_workload_routes(&bin, &paths).await;
+        assert_eq!(
+            routes.matches("/v1/brand-new"),
+            Some(("novel", "/v1/brand-new"))
+        );
+        assert_eq!(routes.matches("/v1/chat/completions"), None);
+
+        // Pre-schema-1 engines, and engines that fail, have no routes of their own.
+        for body in [r#"echo '{"env":[]}'"#, "exit 1"] {
+            write(body);
+            let routes = read_workload_routes(&bin, &paths).await;
+            assert_eq!(&routes, WorkloadRoutes::without_engine(), "{body}");
         }
         fs::remove_dir_all(root).unwrap();
     }

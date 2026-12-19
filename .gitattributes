@@ -1,0 +1,2 @@
+# Pinned engine surface: keep byte-identical to the Tessera release asset on every OS.
+schema/tessera/cli.json -text

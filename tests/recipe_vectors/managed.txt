@@ -1,0 +1,19 @@
+# Bad vectors that only managed readers (the cli and the portal) must reject.
+#
+# Tessera's remote-recipe check accepts these: they fail later, when `tesserax serve` parses the
+# value, or never (Tessera has no size limit and no `[config]` key check). The public lint
+# (`recipes/tools/lint_recipe.py`) mirrors Tessera, so it runs ok/ plus every bad/ vector NOT
+# listed here. One file name per line; `#` starts a comment.
+
+# String safety: no `/`, `\`, NUL, or leading `.`/`~` in recipe strings.
+leading-dot.toml
+leading-tilde.toml
+slash-in-string.toml
+# `[config]` keys must be 1- or 2-segment safe identifiers.
+config-traversal-key.toml
+# Recipes are capped at 64 KiB.
+oversize-65kib.toml
+# Value types the cli checks before launch.
+serve-allow-weight-streaming-nonbool.toml
+serve-bounded-kv-invalid.toml
+serve-moe-invalid.toml

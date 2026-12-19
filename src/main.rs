@@ -1689,6 +1689,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         Some(bin) => {
             let probe = probe_machine(&bin, &paths).await?;
             let version = runtime_tesserax_version(&paths, &bin).await;
+            kindling::machine::use_engine(&bin, &paths).await;
             (bin, probe, version)
         }
         None => {
@@ -1997,6 +1998,7 @@ async fn cmd_run_model(
     paths.ensure_layout()?;
     let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+    kindling::machine::use_engine(&tesserax_bin, &paths).await;
     let resolved = resolve_recipe_target(
         &paths,
         &model,
@@ -2335,6 +2337,9 @@ async fn cmd_serve(
 
     let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
 
+    // The engine says which recipe keys are allowed, so it has to be there before validation.
+    let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+    kindling::machine::use_engine(&tesserax_bin, &paths).await;
     let resolved = resolve_recipe_target(
         &paths,
         &model,
@@ -2426,7 +2431,6 @@ async fn cmd_serve(
     }
 
     // Foreground serve (no auth required, works whether or not machine is linked).
-    let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
     // 0 means auto, same as the detached daemon.
     let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB)).filter(|b| *b > 0);
@@ -2885,6 +2889,7 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+            kindling::machine::use_engine(&tesserax_bin, &paths).await;
             let summary = run_recipe_size(
                 &paths,
                 &tesserax_bin,
@@ -2918,7 +2923,14 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
             }
             Ok(())
         }
-        RecipeCommands::Check { path } => cmd_check_recipe(path),
+        RecipeCommands::Check { path } => {
+            if let Ok(paths) = Paths::resolve_cli_state_dir(None)
+                && let Some(bin) = kindling::resolve_tesserax_bin(&paths)
+            {
+                kindling::machine::use_engine(&bin, &paths).await;
+            }
+            cmd_check_recipe(path)
+        }
         RecipeCommands::Bench(bench_args) => {
             let code = run_bench(*bench_args).await?;
             if code != 0 {
@@ -2972,6 +2984,7 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
             paths.ensure_layout()?;
             let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+            kindling::machine::use_engine(&tesserax_bin, &paths).await;
             pull_model(
                 &paths,
                 &tesserax_bin,

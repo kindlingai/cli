@@ -29,6 +29,7 @@ pub mod proxy;
 pub mod recipe;
 pub mod recipes_cli;
 pub mod supervisor;
+pub mod surface;
 pub mod sync;
 pub mod tune;
 pub mod uninstall;

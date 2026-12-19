@@ -8,14 +8,6 @@ use tokio::sync::watch;
 pub const BUCKET_SECS: u64 = 300;
 pub const MAX_UNSENT_BUCKETS_PER_INSTANCE: usize = 288;
 
-/// Returns true for text generation routes whose decode time and TTFT should be tracked.
-pub fn is_generation_route(route: &str) -> bool {
-    matches!(
-        route,
-        "/v1/chat/completions" | "/v1/completions" | "/v1/messages" | "/v1/responses"
-    )
-}
-
 /// 12 finite upper bounds in ms; index 12 is +inf.
 pub const HIST_BOUNDS_MS: [u64; 12] = [
     25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 300_000,
@@ -1051,22 +1043,6 @@ mod tests {
                 .unwrap()
                 .contains("voice")
         );
-    }
-
-    #[test]
-    fn generation_route_classification() {
-        assert!(is_generation_route("/v1/chat/completions"));
-        assert!(is_generation_route("/v1/completions"));
-        assert!(is_generation_route("/v1/messages"));
-        assert!(is_generation_route("/v1/responses"));
-
-        assert!(!is_generation_route("/v1/realtime"));
-        assert!(!is_generation_route("/tokenize"));
-        assert!(!is_generation_route("/v1/embeddings"));
-        assert!(!is_generation_route("/v1/audio/transcriptions"));
-        assert!(!is_generation_route("/v1/audio/speech"));
-        assert!(!is_generation_route("/v1/diarize"));
-        assert!(!is_generation_route("/v1/images/generations"));
     }
 
     #[tokio::test]

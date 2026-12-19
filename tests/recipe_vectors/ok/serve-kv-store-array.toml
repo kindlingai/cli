@@ -1,0 +1,7 @@
+name = "serve-kv-store-array"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+kv_store = ["ram:,size=4G,name=hot", "mem:,size=8G,name=warm"]

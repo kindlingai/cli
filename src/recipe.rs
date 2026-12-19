@@ -1,4 +1,5 @@
 use crate::proto::{DesiredInstance, InstanceKnobs};
+use crate::surface::RecipeKeys;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -39,17 +40,11 @@ const ALLOWED_WEIGHTS: &[&str] = &[
     "file",
 ];
 
-const ALLOWED_WEIGHTS_EXTRA: &[&str] = &[
-    "asr",
-    "tts",
-    "draft",
-    "vision_path",
-    "codec_path",
-    "vad",
-    "diarizer",
-    "clip",
-    "dense_overlay",
-];
+/// `[weights.extra]` / `[weights.extra_magnets]` keys: Tessera's `REMOTE_EXTRA`, sourced from the
+/// installed engine's `tesserax --cli-json` at runtime (pinned `cli.json` fallback).
+fn is_allowed_extra_key(key: &str, keys: &RecipeKeys) -> bool {
+    keys.extra.contains(key)
+}
 
 // Safe fields of `tessera_recipe::Profile`.
 // `names`, `module`, and `script` are strictly excluded because they accept local paths/WASM/scripts.
@@ -70,72 +65,22 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
     "integrated",
 ];
 
-// Confirmed against tessera/frontend/serve/src/start.rs, task/*.rs,
-// bundle/core/src/family.rs, and engine/ir/kv/src/spec.rs.
-// - `vad` is excluded because it accepts local paths.
-// - `draft` is restricted to literal "auto".
-// - `vision_path` is restricted to literals "auto", "off", or "none".
-// - `kv_store` is restricted to "off", "none", or in-memory tiers (see `is_safe_kv_store`).
-// - `reads` is restricted to "cached", "direct", or "mmap".
-// - `read_threads` is restricted to positive integers.
-// - `attic`, `no_host_embed` and `allow_weight_streaming` are restricted to boolean values.
-// - `bounded_kv` is restricted to Tessera bounded KV modes/budgets (see `is_valid_bounded_kv`).
-// - `bounded_kv_prefix` is restricted to non-negative multiples of 64 up to `u32::MAX`.
-// - `bounded_kv_bias_scale` is restricted to finite non-negative numbers.
-// - `classes` is restricted to a non-empty safe string or non-empty array of safe strings.
-const ALLOWED_SERVE: &[&str] = &[
-    "task",
-    "served_model_name",
-    "manifest",
-    "weight_dtype",
-    "dtype",
-    "head_dtype",
-    "kv_dtype",
-    "kv_cache_tokens",
-    "kv_keep",
-    "kv_system_after",
-    "kv_store",
-    "bounded_kv",
-    "bounded_kv_bias_scale",
-    "bounded_kv_prefix",
-    "max_model_len",
-    "slots",
-    "max_batch_rows",
-    "draft",
-    "vision_path",
-    "no_host_embed",
-    "allow_weight_streaming",
-    "attic",
-    "reads",
-    "read_threads",
-    "mtp",
-    "spec_len",
-    "spec_adaptive",
-    "reuse_prefix",
-    "prefix_marks",
-    "guided",
-    "image_size",
-    "classes",
-    "voc_strides",
-    "default_reasoning_effort",
-    "default_thinking_budget",
-    "sampling_defaults",
-    "shape",
-    "loop_guard",
-    "layers",
-    "require_fast_path",
-    "require_favored",
-    "moe",
-    "sums",
-    "sum_wire",
-    "asr_manifest",
-    "asr_batch",
-    "asr_priority",
-    "tts_manifest",
-    "tts_slots",
-    "tts_context",
-    "live_tts_ahead_ms",
-];
+/// Whether a shared recipe may set `[serve].key`: Tessera's `REMOTE_ALLOW` plus `REMOTE_CHECKED`,
+/// sourced from the installed engine's `tesserax --cli-json` at runtime (pinned `cli.json`
+/// fallback; see [`crate::surface`]).
+///
+/// Value rules, as in Tessera's `safe_serve_entry` (`frontend/recipe/src/lib.rs`):
+/// - `draft` is `false` or `"auto"`.
+/// - `vision_path` is `false`, `"auto"`, `"off"` or `"none"`.
+/// - `kv_store` is `false`, or a string or array of strings that each pass [`is_safe_kv_store`].
+/// - The live knobs (`asr_*`, `tts_*`, `live_tts_ahead_ms`) follow Tessera's `live::knob`.
+///
+/// The cli also type-checks values that Tessera only rejects when `serve` starts: `reads`,
+/// `read_threads`, the boolean flags, `bounded_kv*`, `moe`, `sums`, `sum_wire` and `classes`.
+/// Those bad vectors are listed in `tests/recipe_vectors/managed.txt`.
+fn is_allowed_serve_key(key: &str, keys: &RecipeKeys) -> bool {
+    keys.serve.contains(key)
+}
 
 /// `[serve]` keys that only mean something for a live server, which always has an ASR model.
 const LIVE_ASR_KNOBS: &[&str] = &["asr_manifest", "asr_batch", "asr_priority"];
@@ -468,56 +413,66 @@ fn is_kv_size(s: &str) -> bool {
         && num.bytes().any(|b| matches!(b, b'1'..=b'9'))
 }
 
-/// Accepts `off`, `none`, or `;`-separated host-memory tiers: `ram:` or `mem:` with
-/// `size` (required), `keep`, `name`, `cache`, `spare_ram_cache`, `spare_ram_floor`,
-/// and `cache:<name>,kind=spare_ram[,floor=<size>]` definitions. `ssd:`, `remote:`,
-/// `@file` and tier options that name hosts or groups are rejected.
+/// One `--kv-store` value that keeps KV in host memory, as Tessera's `safe_kv_store` decides
+/// with `KvConfig::parse` (`engine/ir/kv/src/spec.rs`): `off` or `none` alone, or
+/// `;`-separated entries that are `ram:`/`mem:` tiers with `size` (required), `keep`, `name`,
+/// `persist=off`, `spare_ram_cache=off` and `spare_ram_floor`, or
+/// `cache:<name>,kind=spare_ram[,floor=<size>]` definitions. A RAM tier cannot attach a
+/// spare-RAM cache (`cache=` or `spare_ram_cache=on`). `ssd:`, `remote:` and `@file` are
+/// rejected.
 fn is_safe_kv_store(spec: &str) -> bool {
-    if matches!(spec, "off" | "none") {
-        return true;
+    let entries: Vec<&str> = spec
+        .split(';')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .collect();
+    let disabled = entries.iter().any(|e| matches!(*e, "off" | "none"));
+    if disabled {
+        return entries.iter().all(|e| matches!(*e, "off" | "none"));
     }
-    let mut any = false;
-    for entry in spec.split(';').map(str::trim).filter(|e| !e.is_empty()) {
-        any = true;
-        let mut parts = entry.split(',').map(str::trim);
-        let head = parts.next().unwrap_or_default();
-        let cache = head.strip_prefix("cache:");
-        if cache.is_none() && !matches!(head, "ram:" | "mem:") {
+    if entries.is_empty() {
+        return false;
+    }
+    entries.into_iter().all(is_safe_kv_entry)
+}
+
+fn is_safe_kv_entry(entry: &str) -> bool {
+    let mut parts = entry.split(',').map(str::trim);
+    let head = parts.next().unwrap_or_default();
+    let cache = head.strip_prefix("cache:");
+    if cache.is_none() && !matches!(head, "ram:" | "mem:") {
+        return false;
+    }
+    if cache.is_some_and(|name| !is_hf_segment(name)) {
+        return false;
+    }
+    let off = |v: &str| matches!(v, "off" | "false");
+    let (mut sized, mut spare) = (false, false);
+    for opt in parts.filter(|o| !o.is_empty()) {
+        let Some((k, v)) = opt.split_once('=') else {
             return false;
-        }
-        if cache.is_some_and(|name| !is_hf_segment(name)) {
-            return false;
-        }
-        let (mut sized, mut spare) = (false, false);
-        for opt in parts.filter(|o| !o.is_empty()) {
-            let Some((k, v)) = opt.split_once('=') else {
-                return false;
-            };
-            let (k, v) = (k.trim(), v.trim());
-            let ok = match (cache.is_some(), k) {
-                (false, "size") => {
-                    sized = true;
-                    is_kv_size(v)
-                }
-                (false, "keep") => matches!(v, "system" | "sessions" | "all"),
-                (false, "name" | "cache") => is_hf_segment(v),
-                (false, "spare_ram_cache") => matches!(v, "on" | "off" | "true" | "false"),
-                (false, "spare_ram_floor") | (true, "floor") => is_kv_size(v),
-                (true, "kind") => {
-                    spare = v == "spare_ram";
-                    spare
-                }
-                _ => false,
-            };
-            if !ok {
-                return false;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        let ok = match (cache.is_some(), k) {
+            (false, "size") => {
+                sized = true;
+                is_kv_size(v)
             }
-        }
-        if !(if cache.is_some() { spare } else { sized }) {
+            (false, "keep") => matches!(v, "system" | "sessions" | "all"),
+            (false, "name") => is_hf_segment(v),
+            (false, "persist" | "spare_ram_cache") => off(v),
+            (false, "spare_ram_floor") | (true, "floor") => is_kv_size(v),
+            (true, "kind") => {
+                spare = v == "spare_ram";
+                spare
+            }
+            _ => false,
+        };
+        if !ok {
             return false;
         }
     }
-    any
+    if cache.is_some() { spare } else { sized }
 }
 
 /// Checks `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
@@ -630,6 +585,7 @@ fn validate_weights_table(
     require_source: bool,
     recipe_name: Option<&str>,
     base: Option<&BaseWeightsContext>,
+    keys: &RecipeKeys,
     repos: &mut BTreeSet<String>,
     pinned_repos: &mut BTreeSet<(String, String)>,
     pinned_magnets: &mut BTreeSet<PinnedMagnet>,
@@ -721,7 +677,7 @@ fn validate_weights_table(
             .as_table()
             .ok_or_else(|| RecipeError::new(format!("`{ctx}.extra` must be a table")))?;
         for (k, v) in extra {
-            if !ALLOWED_WEIGHTS_EXTRA.contains(&k.as_str()) {
+            if !is_allowed_extra_key(k, keys) {
                 return Err(RecipeError::new(format!(
                     "disallowed key `{ctx}.extra.{k}`"
                 )));
@@ -745,7 +701,7 @@ fn validate_weights_table(
             .as_table()
             .ok_or_else(|| RecipeError::new(format!("`{ctx}.extra_magnets` must be a table")))?;
         for (k, v) in extra_magnets {
-            if !ALLOWED_WEIGHTS_EXTRA.contains(&k.as_str()) {
+            if !is_allowed_extra_key(k, keys) {
                 return Err(RecipeError::new(format!(
                     "disallowed key `{ctx}.extra_magnets.{k}`"
                 )));
@@ -821,37 +777,50 @@ fn validate_weights_table(
     })
 }
 
-fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>, RecipeError> {
+fn validate_serve_table(
+    serve: &toml::Table,
+    ctx: &str,
+    keys: &RecipeKeys,
+) -> Result<Option<String>, RecipeError> {
     let mut served_model_name = None;
     for (k, v) in serve {
-        if !ALLOWED_SERVE.contains(&k.as_str()) {
+        if !is_allowed_serve_key(k, keys) {
             return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
         }
         match k.as_str() {
-            "draft" => match v.as_str() {
-                Some("auto") => {}
+            "draft" => match v {
+                toml::Value::Boolean(false) => {}
+                toml::Value::String(s) if s == "auto" => {}
                 _ => {
                     return Err(RecipeError::new(format!(
-                        "`{ctx}.draft` may only be the literal string \"auto\""
+                        "`{ctx}.draft` may only be `false` or the string \"auto\""
                     )));
                 }
             },
-            "vision_path" => match v.as_str() {
-                Some("auto" | "off" | "none") => {}
+            "vision_path" => match v {
+                toml::Value::Boolean(false) => {}
+                toml::Value::String(s) if matches!(s.as_str(), "auto" | "off" | "none") => {}
                 _ => {
                     return Err(RecipeError::new(format!(
-                        "`{ctx}.vision_path` may only be \"auto\", \"off\", or \"none\""
+                        "`{ctx}.vision_path` may only be `false`, \"auto\", \"off\", or \"none\""
                     )));
                 }
             },
-            "kv_store" => match v.as_str() {
-                Some(s) if is_safe_kv_store(s) => {}
-                _ => {
+            "kv_store" => {
+                let ok = match v {
+                    toml::Value::Boolean(false) => true,
+                    toml::Value::String(s) => is_safe_kv_store(s),
+                    toml::Value::Array(items) => items
+                        .iter()
+                        .all(|item| item.as_str().is_some_and(is_safe_kv_store)),
+                    _ => false,
+                };
+                if !ok {
                     return Err(RecipeError::new(format!(
-                        "`{ctx}.kv_store` may only be \"off\", \"none\", or `ram:`/`mem:` tiers with `size=<N>M|G|T`"
+                        "`{ctx}.kv_store` may only be `false`, \"off\", \"none\", or `ram:`/`mem:` tiers with `size=<N>M|G|T` (a string or an array of strings)"
                     )));
                 }
-            },
+            }
             "bounded_kv" => match v.as_str() {
                 Some(s) if is_valid_bounded_kv(s) => {}
                 _ => {
@@ -1284,6 +1253,7 @@ fn validate_profiles_table(
     default_profile: Option<&str>,
     recipe_name: Option<&str>,
     base_weights: &BaseWeightsContext,
+    keys: &RecipeKeys,
     repos: &mut BTreeSet<String>,
     pinned_repos: &mut BTreeSet<(String, String)>,
     pinned_magnets: &mut BTreeSet<PinnedMagnet>,
@@ -1321,6 +1291,7 @@ fn validate_profiles_table(
                         false,
                         recipe_name,
                         Some(base_weights),
+                        keys,
                         repos,
                         pinned_repos,
                         pinned_magnets,
@@ -1342,8 +1313,11 @@ fn validate_profiles_table(
                     let serve = pv.as_table().ok_or_else(|| {
                         RecipeError::new(format!("`{ctx}.serve` must be a table"))
                     })?;
-                    let name =
-                        validate_serve_table(serve, &format!("[profile.{profile_name}.serve]"))?;
+                    let name = validate_serve_table(
+                        serve,
+                        &format!("[profile.{profile_name}.serve]"),
+                        keys,
+                    )?;
                     if default_profile == Some(profile_name.as_str()) && name.is_some() {
                         default_served_model_name = name;
                     }
@@ -1362,7 +1336,7 @@ fn validate_profiles_table(
                             )));
                         }
                         let normalized = s.replace('-', "_");
-                        if !ALLOWED_SERVE.contains(&normalized.as_str()) {
+                        if !is_allowed_serve_key(&normalized, keys) {
                             return Err(RecipeError::new(format!(
                                 "disallowed serve key `{s}` in `{ctx}.unset[{idx}]`"
                             )));
@@ -1382,7 +1356,24 @@ fn validate_profiles_table(
     Ok(default_served_model_name)
 }
 
+/// Validates a recipe against the keys of the installed engine ([`RecipeKeys::current`]).
 pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> {
+    let keys = RecipeKeys::current();
+    validate_recipe_with_keys(toml_text, &keys).map_err(|mut err| {
+        if keys.serve.is_empty() && err.message.starts_with("disallowed") {
+            err.message.push_str(
+                " (no tesserax engine to ask which keys are allowed; run `kindling system components install tesserax`)",
+            );
+        }
+        err
+    })
+}
+
+/// Validates a recipe against `keys`.
+pub fn validate_recipe_with_keys(
+    toml_text: &str,
+    keys: &RecipeKeys,
+) -> Result<ValidatedRecipe, RecipeError> {
     if toml_text.len() > MAX_RECIPE_BYTES {
         return Err(RecipeError::new(format!(
             "recipe exceeds maximum size of {} bytes (got {} bytes)",
@@ -1446,6 +1437,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         true,
         name.as_deref(),
         None,
+        keys,
         &mut repos,
         &mut pinned_repos,
         &mut pinned_magnets,
@@ -1456,7 +1448,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         let serve = serve_val
             .as_table()
             .ok_or_else(|| RecipeError::new("`[serve]` must be a table"))?;
-        served_model_name = validate_serve_table(serve, "[serve]")?;
+        served_model_name = validate_serve_table(serve, "[serve]", keys)?;
     }
 
     if let Some(lower) = table.get("lower") {
@@ -1496,6 +1488,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
             default_profile,
             name.as_deref(),
             &base_weights,
+            keys,
             &mut repos,
             &mut pinned_repos,
             &mut pinned_magnets,

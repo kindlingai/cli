@@ -1,0 +1,13 @@
+name = "serve-vision-path-keywords"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+vision_path = "auto"
+
+[profile.off.serve]
+vision_path = "off"
+
+[profile.none.serve]
+vision_path = "none"

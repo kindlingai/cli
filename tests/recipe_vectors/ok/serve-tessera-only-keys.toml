@@ -1,0 +1,16 @@
+name = "serve-tessera-only-keys"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+diarizer_manifest = "sortformer"
+draft_head_dtype = "bf16"
+draft_shape = "4"
+explain_lowering = true
+max_connections = 64
+parts = 2
+priority = 1
+reject_unknown_fields = true
+stage_weights = true
+swap_quantum = 8
