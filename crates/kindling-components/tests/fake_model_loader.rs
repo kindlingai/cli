@@ -1,6 +1,6 @@
 #[cfg(unix)]
 mod unix {
-    use kindling::loader::LoaderCatalog;
+    use kindling_components::loader::LoaderCatalog;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::fs::{self, OpenOptions};

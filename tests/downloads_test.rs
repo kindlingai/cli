@@ -50,6 +50,8 @@ fn build_fake_tesserax() -> PathBuf {
     cmd.args([
         "test",
         "--offline",
+        "-p",
+        "kindling-components",
         "--no-run",
         "--test",
         "fake_tesserax",

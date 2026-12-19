@@ -1,7 +1,8 @@
 use crate::PROTOCOL_VERSION;
 use crate::campfire_loader::CampfireLoader;
+pub use crate::components::ComponentResolver;
 use crate::components::{
-    COMPONENT_EXLR8ENC, COMPONENT_MODEL_LOADER, ComponentError, ensure as ensure_component,
+    COMPONENT_EXLR8ENC, COMPONENT_MODEL_LOADER, ComponentError, DefaultComponentResolver,
 };
 use crate::gpu::{GpuProbe, SystemGpuProbe};
 use crate::guard::{
@@ -117,32 +118,6 @@ impl DonateSupervisorView for Supervisor {
                 total_memory_bytes: self.total_memory_bytes(),
             }
         })
-    }
-}
-
-pub trait ComponentResolver: Send + Sync {
-    fn ensure_component<'a>(
-        &'a self,
-        portal_url: &'a str,
-        paths: &'a Paths,
-        name: &'a str,
-        version: &'a str,
-        backend: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<PathBuf, ComponentError>> + Send + 'a>>;
-}
-
-pub(crate) struct DefaultComponentResolver;
-
-impl ComponentResolver for DefaultComponentResolver {
-    fn ensure_component<'a>(
-        &'a self,
-        portal_url: &'a str,
-        paths: &'a Paths,
-        name: &'a str,
-        version: &'a str,
-        backend: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<PathBuf, ComponentError>> + Send + 'a>> {
-        Box::pin(ensure_component(portal_url, paths, name, version, backend))
     }
 }
 

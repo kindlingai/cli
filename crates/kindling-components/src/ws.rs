@@ -18,14 +18,14 @@ static RUSTLS_CRYPTO_INIT: Once = Once::new();
 
 /// Installs rustls `ring` provider once, before any TLS connect.
 #[allow(deprecated)]
-pub(crate) fn ensure_rustls_provider() {
+pub fn ensure_rustls_provider() {
     RUSTLS_CRYPTO_INIT.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WsConfig {
+pub struct WsConfig {
     pub portal_url: String,
     pub token: String,
 }
@@ -43,7 +43,7 @@ fn portal_ws_url(portal_url: &str) -> Option<String> {
 }
 
 /// Holds a wake-up WebSocket while configured, notifying on `"sync"`.
-pub(crate) async fn run_ws_client(
+pub async fn run_ws_client(
     mut cfg_rx: watch::Receiver<Option<WsConfig>>,
     wake_notify: Arc<Notify>,
     mut shutdown: watch::Receiver<bool>,

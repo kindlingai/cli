@@ -22,7 +22,7 @@ fn release_keyring_valid() {
 
 #[test]
 fn rejects_tampered_manifest() {
-    let (root, paths) = setup_state_with_versions("tampered", &["0.1.0"], "0.1.0");
+    let (root, paths) = state_with_versions("tampered", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[7u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
@@ -55,7 +55,7 @@ fn rejects_tampered_manifest() {
 
 #[test]
 fn rejects_wrong_signature() {
-    let (root, paths) = setup_state_with_versions("wrong-sig", &["0.1.0"], "0.1.0");
+    let (root, paths) = state_with_versions("wrong-sig", &["0.1.0"], "0.1.0");
     let trusted_key = SigningKey::from_bytes(&[11u8; 32]);
     let trusted_pub = ReleaseKeyring::from_ed25519(trusted_key.verifying_key().to_bytes());
     let attacker_key = SigningKey::from_bytes(&[22u8; 32]);
@@ -102,7 +102,7 @@ fn rejects_wrong_signature() {
 
 #[test]
 fn rejects_old_version() {
-    let (root, paths) = setup_state_with_versions("lower-ver", &["0.2.0"], "0.2.0");
+    let (root, paths) = state_with_versions("lower-ver", &["0.2.0"], "0.2.0");
     let key = SigningKey::from_bytes(&[33u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let tarball = make_tarball(&[("kindling", b"k"), ("tesserax", b"t")]);
@@ -169,7 +169,7 @@ fn rejects_old_version() {
 
 #[test]
 fn rejects_sha256_mismatch() {
-    let (root, paths) = setup_state_with_versions("sha-bad", &["0.1.0"], "0.1.0");
+    let (root, paths) = state_with_versions("sha-bad", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[44u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
@@ -202,7 +202,7 @@ fn rejects_sha256_mismatch() {
 
 #[test]
 fn update_repoints_current() {
-    let (root, paths) = setup_state_with_versions("happy", &["0.0.8", "0.0.9", "0.1.0"], "0.1.0");
+    let (root, paths) = state_with_versions("happy", &["0.0.8", "0.0.9", "0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[55u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
@@ -261,7 +261,7 @@ fn update_repoints_current() {
 
 #[test]
 fn requires_kindling_binary() {
-    let (root, paths) = setup_state_with_versions("slim-unpack", &["0.1.0"], "0.1.0");
+    let (root, paths) = state_with_versions("slim-unpack", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[66u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
@@ -317,7 +317,7 @@ fn requires_kindling_binary() {
 
 #[tokio::test]
 async fn prints_without_mutating() {
-    let (root, paths) = setup_state_with_versions("origin-update", &["0.2.0"], "0.2.0");
+    let (root, paths) = state_with_versions("origin-update", &["0.2.0"], "0.2.0");
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_millis(200))
@@ -381,7 +381,7 @@ async fn prints_without_mutating() {
 
 #[tokio::test]
 async fn watcher_skips_replace() {
-    let (root, paths) = setup_state_with_versions("watcher-brew", &["0.2.0"], "0.2.0");
+    let (root, paths) = state_with_versions("watcher-brew", &["0.2.0"], "0.2.0");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let metrics = MetricsStore::new();
     let supervisor = Supervisor::new(
@@ -556,7 +556,7 @@ async fn updates_managed_tesserax() {
         ("tesserax-brew", InstallOrigin::Homebrew),
         ("tesserax-npm", InstallOrigin::Npm),
     ] {
-        let (root, paths) = setup_state_with_versions(label, &["0.2.0"], "0.2.0");
+        let (root, paths) = state_with_versions(label, &["0.2.0"], "0.2.0");
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let metrics = MetricsStore::new();
         let supervisor = Supervisor::new(
@@ -682,7 +682,7 @@ async fn tesserax_waits_idle() {
         }
     });
 
-    let (root, paths) = setup_state_with_versions("tesserax-self", &["0.2.0"], "0.2.0");
+    let (root, paths) = state_with_versions("tesserax-self", &["0.2.0"], "0.2.0");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let metrics = MetricsStore::new();
     let supervisor = Supervisor::new(
@@ -819,7 +819,7 @@ async fn channel_offline_fallback() {
 
 #[test]
 fn mldsa87_key_rotation() {
-    let (root, paths) = setup_state_with_versions("mldsa87", &["0.3.3"], "0.3.3");
+    let (root, paths) = state_with_versions("mldsa87", &["0.3.3"], "0.3.3");
     let ed_key = SigningKey::from_bytes(&[10u8; 32]);
     let seed1 = [0x11u8; 32];
     let seed2 = [0x22u8; 32];

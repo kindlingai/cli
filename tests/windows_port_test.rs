@@ -68,7 +68,7 @@ fn current_follows_staged() {
 }
 
 #[test]
-fn component_current_follows_repoints() {
+fn current_follows_repoints() {
     let (root, paths) = temp_paths("component");
     for version in ["0.1.0", "0.2.0"] {
         fs::create_dir_all(paths.component_version_dir("tesserax", version)).unwrap();

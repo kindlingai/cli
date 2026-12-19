@@ -1,11 +1,11 @@
 use crate::components::{COMPONENT_MENTAT, ComponentError, latest_installed_component_bin};
-use crate::donate::{ComponentResolver, DefaultComponentResolver};
+use crate::components::{ComponentResolver, DefaultComponentResolver};
 use crate::loader::IfaceProvider;
 use crate::net::{Interface, interfaces, is_local_ip};
 use crate::osproc::{kill_pid, pid_alive, terminate_pid};
+use crate::osproc::{open_truncated_log, terminate_child_with_grace};
 use crate::paths::{Paths, bin_name, is_executable, read_trimmed_secret, write_atomic};
 use crate::proto::{DesiredMentat, MentatStatus};
-use crate::supervisor::{open_truncated_log, terminate_child_with_grace};
 use anyhow::{Context, Result, bail};
 use rand::RngCore;
 use reqwest::Client;
