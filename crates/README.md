@@ -5,4 +5,5 @@
 <tr><th>Folder</th><th>Crate</th><th>Description</th></tr>
 <tr><td><a href="kindling-components">kindling-components/</a></td><td>kindling-components</td><td>Engine components, networking and service processes for Kindling</td></tr>
 <tr><td><a href="kindling-core">kindling-core/</a></td><td>kindling-core</td><td>Host capabilities, recipes, protocol types and local state for Kindling</td></tr>
+<tr><td><a href="kindling-runtime">kindling-runtime/</a></td><td>kindling-runtime</td><td>Workload scheduling, supervision and resource management for Kindling</td></tr>
 </table>

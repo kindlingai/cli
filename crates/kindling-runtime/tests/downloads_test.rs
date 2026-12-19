@@ -1,9 +1,9 @@
 // Fake `tesserax` needs a shell wrapper: Unix only.
 #![cfg(unix)]
 
-use kindling::downloads::{DownloadManager, DownloadPin, LocationState};
-use kindling::guard::{DiskReader, scan_weights_dir};
-use kindling::paths::{InstallMode, Paths};
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_runtime::downloads::{DownloadManager, DownloadPin, LocationState};
+use kindling_runtime::guard::{DiskReader, scan_weights_dir};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;

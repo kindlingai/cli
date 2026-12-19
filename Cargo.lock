@@ -973,6 +973,7 @@ dependencies = [
  "hyper-util",
  "kindling-components",
  "kindling-core",
+ "kindling-runtime",
  "libc",
  "multer",
  "nix",
@@ -1040,6 +1041,25 @@ dependencies = [
  "sysinfo",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "kindling-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "http",
+ "kindling-components",
+ "kindling-core",
+ "rand 0.9.5",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

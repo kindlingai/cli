@@ -12,7 +12,6 @@ use crate::guard::{
 use crate::machine::{MachineProbe, apply_gpu_env_passthrough};
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::proto::{DesiredDonate, DonateHours, DonateState, DonateStatus};
-use crate::proxy::IdleTracker;
 use crate::supervisor::{Supervisor, open_truncated_log, terminate_child_with_grace};
 use chrono::{Datelike, Local, Timelike};
 use reqwest::Client;
@@ -24,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -79,6 +78,83 @@ impl DonateClock for SystemDonateClock {
     fn local_hour_key(&self) -> i64 {
         let now = Local::now();
         (now.num_days_from_ce() as i64) * 24 + (now.hour() as i64)
+    }
+}
+
+/// Tracks active inference requests and when one last ran.
+pub struct IdleTracker {
+    in_flight: AtomicUsize,
+    last_active_at: std::sync::Mutex<Instant>,
+}
+
+impl IdleTracker {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            in_flight: AtomicUsize::new(0),
+            last_active_at: std::sync::Mutex::new(Instant::now()),
+        })
+    }
+
+    pub fn begin(self: &Arc<Self>) -> InFlightGuard {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.last_active_at.lock() {
+            *guard = Instant::now();
+        }
+        InFlightGuard {
+            tracker: Arc::clone(self),
+            upstream: None,
+        }
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::SeqCst)
+    }
+
+    pub fn idle_duration(&self) -> Duration {
+        if self.in_flight.load(Ordering::SeqCst) > 0 {
+            return Duration::ZERO;
+        }
+        let last = self
+            .last_active_at
+            .lock()
+            .map(|g| *g)
+            .unwrap_or_else(|e| *e.into_inner());
+        if self.in_flight.load(Ordering::SeqCst) > 0 {
+            return Duration::ZERO;
+        }
+        last.elapsed()
+    }
+
+    pub fn is_idle_for(&self, window: Duration) -> bool {
+        self.idle_duration() >= window
+    }
+}
+
+pub struct InFlightGuard {
+    tracker: Arc<IdleTracker>,
+    upstream: Option<Arc<AtomicUsize>>,
+}
+
+impl InFlightGuard {
+    /// Also counts this request against one upstream until drop.
+    pub fn count_upstream(mut self, counter: Option<Arc<AtomicUsize>>) -> Self {
+        if let Some(c) = &counter {
+            c.fetch_add(1, Ordering::SeqCst);
+        }
+        self.upstream = counter;
+        self
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tracker.last_active_at.lock() {
+            *guard = Instant::now();
+        }
+        self.tracker.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if let Some(c) = &self.upstream {
+            c.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 

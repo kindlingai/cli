@@ -15,7 +15,7 @@ use kindling::gpu::GpuProbe;
 use kindling::hw_runner::{
     CampfireHwClient, CycleOutcome, DockerJobConfig, ExecutorKind, HardwareDeviceProfile,
     HwRunnerArgs, HwTelemetry, JobOutcome, K8sJobConfig, assemble_result_json,
-    build_docker_run_args, build_k8s_job_manifest, decode_rocm_kfd_gfx, default_k8s_gpu_resource,
+    build_docker_run_args, build_k8s_job_manifest, decode_kfd_gfx, default_k8s_gpu_resource,
     extract_k8s_result_markers, parse_apple_metal_arch, run_native_metal_bundle,
     run_single_volunteer_cycle,
 };

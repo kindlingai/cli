@@ -159,7 +159,7 @@ fn knobs_forward_effort() {
 }
 
 #[test]
-fn classifies_no_space_errors() {
+fn classifies_no_space() {
     let io_enospc = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::StorageFull));
     assert!(is_no_space_error(&io_enospc));
 

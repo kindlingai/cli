@@ -465,8 +465,8 @@ fn builds_k8s_manifest() {
     assert_eq!(clean, "line1\nline2");
 
     // Verify hardware arch helpers
-    assert_eq!(decode_rocm_kfd_gfx(110501), "gfx1151");
-    assert_eq!(decode_rocm_kfd_gfx(90402), "gfx942");
+    assert_eq!(decode_kfd_gfx(110501), "gfx1151");
+    assert_eq!(decode_kfd_gfx(90402), "gfx942");
     assert_eq!(
         parse_apple_metal_arch("\"MetalPluginName\" = \"AGXMetalG16G_B0\"", "Apple M4"),
         "applegpu_g16g"

@@ -196,7 +196,7 @@ fn apple_model_arch(model: &str) -> Option<String> {
     Some(format!("applegpu_g{gpu_gen}{var}"))
 }
 
-pub fn decode_rocm_kfd_gfx(gfx_num: u64) -> String {
+pub fn decode_kfd_gfx(gfx_num: u64) -> String {
     let maj = gfx_num / 10000;
     let min = (gfx_num / 100) % 100;
     let stp = gfx_num % 100;
@@ -379,7 +379,7 @@ fn detect_rocm_hw(gpu_spec: &str) -> (String, String, String, u64, String) {
             if let Some(num) = gfx_num
                 && num > 0
             {
-                let decoded = decode_rocm_kfd_gfx(num);
+                let decoded = decode_kfd_gfx(num);
                 if want_minor.is_some() && drm_min.as_deref() == want_minor {
                     arch = decoded;
                     break;

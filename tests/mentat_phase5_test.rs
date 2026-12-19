@@ -3,7 +3,7 @@
 use kindling::PROTOCOL_VERSION;
 use kindling::components::ComponentError;
 use kindling::donate::ComponentResolver;
-use kindling::guard::{append_cluster_flags, should_use_mentat_cluster, tesserax_supports_mentat};
+use kindling::guard::{append_cluster_flags, tesserax_supports_mentat, use_mentat_cluster};
 use kindling::loader::{LoaderManager, LoaderP2pOptions, build_loader_serve_args};
 use kindling::mentat::{MentatManager, MentatState, validate_mentat_network};
 use kindling::net::Interface;
@@ -704,7 +704,7 @@ fn gates_mentat_flags() {
     };
 
     // 0.6.12 with Mentat running uses native `--mentat` flags.
-    assert!(should_use_mentat_cluster(&cluster, Some("127.0.0.1:6379"), "0.6.12").is_some());
+    assert!(use_mentat_cluster(&cluster, Some("127.0.0.1:6379"), "0.6.12").is_some());
     let mut cmd_mentat = TokioCommand::new("tesserax");
     append_cluster_flags(&mut cmd_mentat, &cluster, Some("127.0.0.1:6379"), "0.6.12");
     let args_mentat = cmd_args(&cmd_mentat);
@@ -730,7 +730,7 @@ fn gates_mentat_flags() {
     assert!(!args_mentat.contains(&"--verbs".to_string()));
 
     // tesserax 0.6.11 -> falls back to static --rank --peers --verbs.
-    assert!(should_use_mentat_cluster(&cluster, Some("127.0.0.1:6379"), "0.6.11").is_none());
+    assert!(use_mentat_cluster(&cluster, Some("127.0.0.1:6379"), "0.6.11").is_none());
     let mut cmd_old = TokioCommand::new("tesserax");
     append_cluster_flags(&mut cmd_old, &cluster, Some("127.0.0.1:6379"), "0.6.11");
     let args_old = cmd_args(&cmd_old);

@@ -198,7 +198,7 @@ pub fn tesserax_supports_live(tesserax_version: &str) -> bool {
 }
 
 /// `(mentat_spec, control_addr)` if `serve --mentat` replaces static `--rank`/`--peers`.
-pub fn should_use_mentat_cluster<'a>(
+pub fn use_mentat_cluster<'a>(
     cluster: &'a ClusterSpec,
     mentat_control_addr: Option<&'a str>,
     tesserax_version: &str,
@@ -220,8 +220,7 @@ pub fn append_cluster_flags(
     mentat_control_addr: Option<&str>,
     tesserax_version: &str,
 ) {
-    if let Some((mentat, addr)) =
-        should_use_mentat_cluster(cluster, mentat_control_addr, tesserax_version)
+    if let Some((mentat, addr)) = use_mentat_cluster(cluster, mentat_control_addr, tesserax_version)
     {
         cmd.args(mentat_cluster_args(
             addr,
@@ -241,7 +240,7 @@ pub fn append_cluster_flags(
     }
 }
 
-pub(crate) fn parse_size_json(stdout: &str) -> Result<TesseraxSizeOutput> {
+pub fn parse_size_json(stdout: &str) -> Result<TesseraxSizeOutput> {
     let line = stdout
         .lines()
         .rev()
@@ -819,7 +818,7 @@ pub fn is_valid_weight_repo(repo: &str) -> bool {
     split_valid_weight_repo(repo).is_some()
 }
 
-pub(crate) fn split_valid_weight_repo(repo: &str) -> Option<(&str, &str)> {
+pub fn split_valid_weight_repo(repo: &str) -> Option<(&str, &str)> {
     if repo.contains('\\') || repo.contains('\0') {
         return None;
     }
@@ -847,7 +846,7 @@ fn is_valid_repo_segment(seg: &str) -> bool {
     bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
+pub fn dir_size_bytes(path: &Path) -> u64 {
     let mut total = 0u64;
     let Ok(entries) = fs::read_dir(path) else {
         return 0;

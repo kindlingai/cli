@@ -1,24 +1,16 @@
 pub mod auth_cli;
 pub mod bench_cli;
 pub mod campfire_cli;
-mod campfire_loader;
 pub mod control;
 pub mod doctor;
-pub mod donate;
-pub mod downloads;
-pub mod guard;
 pub mod hw_runner;
 pub mod ipc;
-pub mod lend;
-pub mod lend_tunnel;
 pub mod link;
 pub mod logs;
 pub mod models_cli;
 pub mod proxy;
 pub mod recipes_cli;
-pub mod supervisor;
 pub mod sync;
-pub mod tune;
 pub mod uninstall;
 pub mod update;
 
@@ -32,6 +24,10 @@ use kindling_core::surface;
 pub use kindling_core::{
     gpu, install_origin, local_state, machine, metrics, paths, pause, proto, recipe,
 };
+
+use kindling_runtime::campfire_loader;
+use kindling_runtime::tune;
+pub use kindling_runtime::{donate, guard, lend, supervisor};
 
 use std::path::{Path, PathBuf};
 
