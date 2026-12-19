@@ -660,7 +660,7 @@ async fn handle_control_request(
         if removed.is_empty() {
             return json_response(
                 StatusCode::NOT_FOUND,
-                &json!({"error": "not_found", "message": format!("no local instance matches `{target}`")}),
+                &json!({"error": "not_found", "message": format!("`{target}` does not match any local instance")}),
             );
         }
 

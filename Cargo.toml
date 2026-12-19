@@ -10,7 +10,7 @@ publish = false
 
 [[bin]]
 name = "kindling"
-path = "src/main.rs"
+path = "src/bin/kindling/main.rs"
 
 [[bin]]
 name = "release-sign"
