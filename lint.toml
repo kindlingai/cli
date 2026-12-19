@@ -58,5 +58,5 @@ line_limits = [
     { path = "./", max = 70000, reason = "One crate today. Measured 69,206 lines." },
 ]
 file_limits = [
-    { path = "./", max = 70, reason = "One crate today. Measured 68 files." },
+    { path = "./", max = 99, reason = "One crate today. Measured 99 files, tests in *_test.rs." },
 ]
