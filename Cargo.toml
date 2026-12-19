@@ -18,7 +18,7 @@ path = "src/bin/release_sign.rs"
 
 [[test]]
 name = "fake_tesserax"
-path = "tests/fake_tesserax.rs"
+path = "tests/fake_tesserax/main.rs"
 harness = false
 
 [[test]]
