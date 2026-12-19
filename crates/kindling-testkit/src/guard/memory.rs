@@ -72,7 +72,7 @@ pub async fn wait_eviction(sup: &Arc<Supervisor>) {
     });
 }
 
-pub fn large_fetch(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor> {
+pub fn large_fetch(state_dir: &std::path::Path, paths: &Paths) -> (Arc<Supervisor>, Instant) {
     // disk_bytes = 0 skips pre-fetch refusal. Live total exceeds free.
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(
@@ -87,7 +87,10 @@ pub fn large_fetch(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor
         ],
     );
 
-    test_supervisor(paths, wrapper, "0.6.7", 128 * GIB, 10 * GIB)
+    (
+        test_supervisor(paths, wrapper, "0.6.7", 128 * GIB, 10 * GIB),
+        Instant::now(),
+    )
 }
 
 pub async fn check_full(sup: &Arc<Supervisor>, paths: &Paths, started: Instant) {

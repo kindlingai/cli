@@ -1,16 +1,14 @@
 #![cfg(unix)]
 
 use kindling_core::proto::{InstanceKnobs, InstanceReason, InstanceState};
-use kindling_daemon::sync::probe_live_device_free;
 use kindling_runtime::guard::GIB;
 use kindling_testkit::guard::live::{
     check_live_need, check_unsupported, clustered_live, known_disk, reject_mismatch, unknown_disk,
 };
 use kindling_testkit::guard::memory::{
-    admit_discrete, admit_metal, apply_refusals, capture_budget, changing_memory, check_budget,
-    check_full, check_idle, check_logs, check_reprobe, cuda_supervisor, initial_supervisor,
-    large_fetch, long_context, mac_supervisor, metal_supervisor, small_fetch, wait_eviction,
-    wait_total,
+    admit_discrete, admit_metal, apply_refusals, capture_budget, check_budget, check_full,
+    check_idle, check_logs, cuda_supervisor, initial_supervisor, large_fetch, long_context,
+    mac_supervisor, metal_supervisor, small_fetch, wait_eviction, wait_total,
 };
 use kindling_testkit::guard::{
     MockMemoryReader, admit_pair, apply_live, cgroup_paths, check_budget_log, check_capacity,
@@ -23,9 +21,28 @@ use kindling_testkit::guard::{
     wait_for_port_file, wait_recovery, watchdog_thresholds,
 };
 use std::fs;
-use std::path::Path;
-use std::time::Instant;
 
 mod admission_test;
 mod live_test;
 mod memory_test;
+use kindling_core::machine::is_supported_backend;
+use kindling_core::paths::write_atomic;
+use kindling_testkit::donate::encoding::{
+    encoder_crashes, memory_pause, missing_asset, missing_probe, reject_key,
+};
+use kindling_testkit::donate::loader::{
+    attach_loader, check_child_env, check_magnets, check_p2p, disable_loader, reject_listen,
+    remove_model, serve_models, start_loader, start_p2p, test_gate,
+};
+use kindling_testkit::donate::{
+    FakeClock, FakeGpuProbe, FakeIdle, FakeSupervisorView, check_encoder, check_gpu,
+    check_no_store, check_rest, check_store, check_waiting, disable_donate, duty_manager,
+    enable_gate, gate_rest, gate_resume, mock_site, running_loader, spawn_mock_site,
+    start_encoding, temp_paths, test_loader,
+};
+use reqwest::Client;
+use std::sync::Arc;
+use tokio::sync::watch;
+
+mod donate_test;
+mod loader_test;

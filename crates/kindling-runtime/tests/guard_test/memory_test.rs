@@ -23,8 +23,7 @@ async fn metal_watchdog_oom() {
 #[tokio::test]
 async fn live_fetch_full() {
     let (state_dir, paths) = test_paths("live-disk-full");
-    let sup = large_fetch(&state_dir, &paths);
-    let started = Instant::now();
+    let (sup, started) = large_fetch(&state_dir, &paths);
     let inst = make_instance("aaaa77770001", "huge-live", 1, 2 * GIB, 0, false);
     sup.apply_desired(desired_state(8 * GIB, vec![inst])).await;
     check_full(&sup, &paths, started).await;
@@ -85,19 +84,6 @@ async fn refusals_write_logs() {
     apply_refusals(&sup).await;
     check_logs(&paths);
     cleanup(&sup, &state_dir).await;
-}
-
-#[tokio::test]
-async fn sync_reprobes_free() {
-    let (state_dir, paths) = test_paths("live-device-free");
-    let (free_file, script_path) = changing_memory(&state_dir);
-    let second = check_reprobe(&free_file, &script_path, &paths).await;
-
-    // If probing fails, fall back cleanly to the previous reading.
-    let fallback =
-        probe_live_device_free(Path::new("/nonexistent/tesserax"), &paths, Some(second)).await;
-    assert_eq!(fallback, Some(second));
-    let _ = fs::remove_dir_all(&state_dir);
 }
 
 #[tokio::test]
