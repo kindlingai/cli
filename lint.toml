@@ -1,0 +1,62 @@
+# Rules that stickler checks. Run tools/stickler.sh lint.
+
+# The stickler release that checks this repository.
+stickler.version = "0.4.34"
+stickler.releases = "https://github.com/kindlingai/tessera-stickler/releases/download"
+
+# Words in one comment block. Adjacent comment lines are one block.
+max_comment_words = 10
+# Words in a crate's `description`. The semicolon rule reads it too.
+max_description_words = 12
+
+# Snake-case segments in a function name, and when a shared prefix
+# or suffix lets a name go one longer.
+max_name_segments = 3
+max_family_segments = 4
+
+max_file_lines = 1000
+
+# Source files per crate: a base, plus more for each source
+# directory beyond the first.
+max_crate_files_base = 25
+max_crate_files_addl_module = 3
+max_crate_lines = 15000
+
+# Share of a file inline tests may fill, in percent.
+max_test_percent = 1
+# The percent of a module plus its tests that #[test] fns fill.
+max_module_test_percent = 25
+# The percent of a crate's source lines that are test code.
+max_crate_test_percent = 15
+
+# Near-copy check: window lines, spacing and the cosine that fails.
+similar_window = 20
+similar_spacing = 7
+max_similarity = 0.97
+max_lean = 0.03
+simcheck_seconds = { staged = 60, range = 300 }
+
+# File types the rules read.
+extensions = ["rs"]
+
+# Files with `#` comments, read by the semicolon rule alone.
+hash_comment_files = ["*.toml", "*.yml", "*.yaml", "*.sh"]
+
+# File types the repository may hold. The npm launchers and release
+# scripts are JavaScript, as npm needs.
+file_types = [
+    "*.rs", "*.toml", "*.lock", "*.md", "*.json", "*.yml", "*.sh", "*.txt",
+    "*.js", "*.mjs", "*.pub", ".gitignore", ".gitattributes",
+    "LICENSE-APACHE", "LICENSE-MIT", "TESSERAX_VERSION",
+]
+
+# Larger limits for one crate directory ending in `/`, or one file.
+# `./` is the crate at the repository root. Each needs a reason.
+# Splitting the crate is a design change outside this cleanup.
+# Lower each `max` whenever the crate shrinks.
+line_limits = [
+    { path = "./", max = 70000, reason = "One crate today. Measured 69,206 lines." },
+]
+file_limits = [
+    { path = "./", max = 70, reason = "One crate today. Measured 68 files." },
+]
