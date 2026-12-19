@@ -28,7 +28,7 @@ jobs:
     uses: kindlingai/tessera-stickler/.github/workflows/checks.yml@36c09e187d6d6608e4708be24169ccd48ffb0b15 # v0.4.37
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Check (${{ matrix.os }})
     if: >-
       github.event.pull_request.draft != true &&
       (github.event_name != 'push' ||
