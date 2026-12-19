@@ -178,3 +178,21 @@ pub async fn completed(requests: &[(&str, u16)]) -> UsageBucket {
 pub const REALTIME: &str = "/v1/realtime";
 
 pub const CHAT: &str = "/v1/chat/completions";
+
+pub async fn keyed_chat(store: &MetricsStore, start: u64, duration: u64, ttfb: u64) {
+    let id = "inst00000001";
+    let end = start + duration;
+    store.begin_busy(id, start).await;
+    store.end_busy(id, end).await;
+    store
+        .end_request(
+            id,
+            CHAT,
+            200,
+            duration,
+            Some(ttfb),
+            Some("key_11223344"),
+            end,
+        )
+        .await;
+}

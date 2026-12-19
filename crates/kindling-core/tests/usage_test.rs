@@ -16,15 +16,15 @@ async fn cached_tokens_diff() {
     let (store, body, server) = body_store().await;
     let mut client = Scraper::new(store, body);
 
-    assert_eq!(client.scrape(100, 10, Some(40)).await, (100, 10, 40));
-    // Partial scrape: no cached delta, others still diff.
-    assert_eq!(client.scrape(150, 20, None).await, (150, 20, 40));
-    // Counter returns: add only the increase since last reading.
-    assert_eq!(client.scrape(200, 30, Some(70)).await, (200, 30, 70));
-    // Engine restart: smaller values are wholly new.
-    assert_eq!(client.scrape(20, 5, Some(10)).await, (220, 35, 80));
-    // Cached jump is clamped to the bucket's prompt tokens.
-    assert_eq!(client.scrape(25, 5, Some(500)).await, (225, 35, 225));
+    for (prompt, generated, cached, totals) in [
+        (100, 10, Some(40), (100, 10, 40)),
+        (150, 20, None, (150, 20, 40)),
+        (200, 30, Some(70), (200, 30, 70)),
+        (20, 5, Some(10), (220, 35, 80)),
+        (25, 5, Some(500), (225, 35, 225)),
+    ] {
+        assert_eq!(client.scrape(prompt, generated, cached).await, totals);
+    }
 
     // Always serialized. A payload without it still parses (as 0).
     let mut v = serde_json::to_value(empty_bucket()).unwrap();
@@ -187,21 +187,7 @@ async fn captures_final_tokens() {
 pub async fn active_snapshot(store: &MetricsStore, bucket0_s: u64) {
     let t1_ms = (bucket0_s + 10) * 1000;
 
-    // Record 1st request in active bucket0.
-    store.begin_busy("inst00000001", t1_ms).await;
-    store.end_busy("inst00000001", t1_ms + 120).await;
-    store
-        .end_request(
-            "inst00000001",
-            "/v1/chat/completions",
-            200,
-            120,
-            Some(40),
-            Some("key_11223344"),
-            t1_ms + 120,
-        )
-        .await;
-
+    keyed_chat(store, t1_ms, 120, 40).await;
     // Live prepare_sync_buckets before rollover returns the in-progress snapshot.
     let p1 = store.prepare_sync_buckets(t1_ms + 5_000).await;
     assert_eq!(p1.buckets.len(), 1);
@@ -228,20 +214,7 @@ pub async fn active_snapshot(store: &MetricsStore, bucket0_s: u64) {
 pub async fn concurrent_request(store: &MetricsStore, bucket0_s: u64) {
     // A third request arrives while sync is in flight.
     let t2_ms = (bucket0_s + 40) * 1000;
-    store.begin_busy("inst00000001", t2_ms).await;
-    store.end_busy("inst00000001", t2_ms + 200).await;
-    store
-        .end_request(
-            "inst00000001",
-            "/v1/chat/completions",
-            200,
-            200,
-            Some(50),
-            Some("key_11223344"),
-            t2_ms + 200,
-        )
-        .await;
-
+    keyed_chat(store, t2_ms, 200, 50).await;
     let p2 = store.prepare_sync_buckets(t2_ms + 1_000).await;
     assert_eq!(p2.buckets.len(), 1);
     assert_eq!(p2.buckets[0].routes[0].r2xx, 2);
@@ -250,15 +223,7 @@ pub async fn concurrent_request(store: &MetricsStore, bucket0_s: u64) {
     // Request #3 (400) precedes the ack. No busy_ms/ttfb_hist.
     let t3_ms = (bucket0_s + 50) * 1000;
     store
-        .end_request(
-            "inst00000001",
-            "/v1/chat/completions",
-            400,
-            30,
-            None,
-            None,
-            t3_ms + 30,
-        )
+        .end_request("inst00000001", CHAT, 400, 30, None, None, t3_ms + 30)
         .await;
     store.ack_sync_buckets(&p2).await;
 

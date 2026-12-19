@@ -111,3 +111,8 @@ pub fn engine_keys(bin: &Path, json: &str) {
 pub const RECIPE_KEYS: &str = r#"{"schema":1,"recipe":{"remote_allow":["brand_new"],"remote_checked":[],"remote_extra":["novel"]}}"#;
 
 pub const SPEECH_PINS: [&str; 3] = [ASR, TTS, VAD];
+
+pub fn yolo_recipe(file: &str, settings: &str) -> String {
+    let hf = "Ultralytics/YOLO26@070ac3c51435984d992ba92eb3f234daf4e4500d";
+    format!("name = \"yolo26m\"\n\n[weights]\nhf = \"{hf}\"\nfile = \"{file}\"\n\n{settings}")
+}

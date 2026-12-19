@@ -43,8 +43,11 @@ fn rejects_unsafe_config_paths() {
 
 #[test]
 fn validates_weights_file() {
-    for &toml in VALID_WEIGHTS {
-        let validated = validate_recipe(toml).unwrap_or_else(|e| panic!("rejected {toml}: {e}"));
+    let serve = "[serve]\ntask = \"detect\"\nserved_model_name = \"yolo26m\"\nimage_size = 640\nweight_dtype = \"f32\"\n";
+    let pose = "[profile.pose.weights]\nfile = \"yolo26s-pose.pt\"\n";
+    for (file, settings) in [("yolo26m.pt", serve), ("weights/yolo26m.pt", pose)] {
+        let toml = yolo_recipe(file, settings);
+        let validated = validate_recipe(&toml).unwrap_or_else(|e| panic!("rejected {toml}: {e}"));
         assert_eq!(validated.repos, vec!["Ultralytics/YOLO26"]);
     }
 
@@ -58,7 +61,26 @@ fn validates_weights_file() {
 #[test]
 fn validates_serve_classes() {
     accepts(VALID_CLASSES);
-    rejects(INVALID_CLASSES);
+    for classes in [
+        r#""""#,
+        r#""   ""#,
+        r#"",,,""#,
+        r#"" , , ""#,
+        "[]",
+        r#"[""]"#,
+        r#"["person", "  "]"#,
+        "42",
+        "true",
+        r#"["person", 123]"#,
+        r#""/etc/passwd""#,
+        r#""../classes.txt""#,
+        r#"["person", "a/b"]"#,
+        r#""~classes""#,
+        r#"".hidden""#,
+    ] {
+        let input = format!("[serve]\nclasses = {classes}\n");
+        assert!(check(&input).is_err(), "accepted {input}");
+    }
 }
 
 #[test]
@@ -361,30 +383,6 @@ const UNSAFE_CONFIGS: &[&str] = &[
     "[weights.extra]\ndraft = \"a/b\"\n",
 ];
 
-const VALID_WEIGHTS: &[&str] = &[
-    r#"name = "yolo26m"
-
-[weights]
-hf = "Ultralytics/YOLO26@070ac3c51435984d992ba92eb3f234daf4e4500d"
-file = "yolo26m.pt"
-
-[serve]
-task = "detect"
-served_model_name = "yolo26m"
-image_size = 640
-weight_dtype = "f32"
-"#,
-    r#"name = "yolo26m"
-
-[weights]
-hf = "Ultralytics/YOLO26@070ac3c51435984d992ba92eb3f234daf4e4500d"
-file = "weights/yolo26m.pt"
-
-[profile.pose.weights]
-file = "yolo26s-pose.pt"
-"#,
-];
-
 const UNSAFE_FILES: &[&str] = &[
     "",
     "/etc/passwd",
@@ -403,24 +401,6 @@ const VALID_CLASSES: &[&str] = &[
     "[serve]\ntask = \"detect\"\nclasses = [\"person\", \"car\", \"paper bag\", \"wheelie bin\"]\n",
     "[weights.extra]\nclip = \"kindlingai/mobileclip2-b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\ntask = \"detect\"\nclasses = \"person,dog\"\n",
     "[profile.custom.serve]\nclasses = [\"person\", \"bicycle\"]\n[profile.default]\nunset = [\"classes\"]\n",
-];
-
-const INVALID_CLASSES: &[&str] = &[
-    "[serve]\nclasses = \"\"\n",
-    "[serve]\nclasses = \"   \"\n",
-    "[serve]\nclasses = \",,,\"\n",
-    "[serve]\nclasses = \" , , \"\n",
-    "[serve]\nclasses = []\n",
-    "[serve]\nclasses = [\"\"]\n",
-    "[serve]\nclasses = [\"person\", \"  \"]\n",
-    "[serve]\nclasses = 42\n",
-    "[serve]\nclasses = true\n",
-    "[serve]\nclasses = [\"person\", 123]\n",
-    "[serve]\nclasses = \"/etc/passwd\"\n",
-    "[serve]\nclasses = \"../classes.txt\"\n",
-    "[serve]\nclasses = [\"person\", \"a/b\"]\n",
-    "[serve]\nclasses = \"~classes\"\n",
-    "[serve]\nclasses = \".hidden\"\n",
 ];
 
 const UNSAFE_DRAFTS: &[&str] = &[
