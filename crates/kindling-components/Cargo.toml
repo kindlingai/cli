@@ -1,6 +1,6 @@
 [package]
 name = "kindling-components"
-version = "0.7.6"
+version = "0.7.7"
 edition = "2024"
 description = "Engine components, networking and service processes for Kindling"
 license = "MIT OR Apache-2.0"

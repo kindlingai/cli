@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "kindling"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -970,41 +970,12 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "kindling-app",
  "kindling-commands",
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
  "kindling-runtime",
  "nix",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tokio",
- "tokio-tungstenite",
- "toml",
-]
-
-[[package]]
-name = "kindling-app"
-version = "0.7.6"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bytes",
- "clap",
- "flate2",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "kindling-commands",
- "kindling-components",
- "kindling-core",
- "kindling-daemon",
- "kindling-runtime",
  "rand 0.9.5",
  "reqwest",
  "semver",
@@ -1014,12 +985,13 @@ dependencies = [
  "subtle",
  "tar",
  "tokio",
+ "tokio-tungstenite",
  "toml",
 ]
 
 [[package]]
 name = "kindling-commands"
-version = "0.1.0"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1053,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-components"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1087,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-core"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1104,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-daemon"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1131,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-runtime"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "chrono",
