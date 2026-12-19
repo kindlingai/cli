@@ -1,5 +1,5 @@
 use crate::link::ActiveLink;
-use crate::local_state::{LocalConfig, local_config_or_default};
+use crate::local_state::{LocalConfig, load_persisted_desired, local_config_or_default};
 use crate::machine::{MachineProbe, disk_free_bytes, host_available_bytes, probe_machine};
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::to_net_inventory;
@@ -107,11 +107,6 @@ pub async fn probe_live_device_free(
         Ok(Ok(fresh)) => fresh.device_free_bytes,
         _ => fallback,
     }
-}
-
-pub(crate) fn load_persisted_desired(paths: &Paths) -> Option<PersistedDesired> {
-    let raw = fs::read_to_string(paths.desired_file()).ok()?;
-    serde_json::from_str(&raw).ok()
 }
 
 fn save_persisted_desired(paths: &Paths, persisted: &PersistedDesired) -> anyhow::Result<()> {

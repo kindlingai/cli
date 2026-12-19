@@ -8,7 +8,9 @@ use crate::guard::{
     process_remove_weights, scan_weights_dir, should_use_mentat_cluster, tesserax_supports_live,
 };
 use crate::loader::LoaderManager;
-use crate::machine::{P2pEnv, instance_command};
+#[cfg(windows)]
+use crate::machine::require_loader_owner;
+use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
@@ -40,7 +42,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Child;
+use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
 mod fetch;
@@ -707,6 +709,39 @@ impl Supervisor {
         cache.last_scanned = Some(Instant::now());
         weights
     }
+}
+
+pub(crate) async fn instance_command(
+    bin: &Path,
+    paths: &Paths,
+    budget_bytes: u64,
+    loader_store: Option<&Path>,
+    p2p: P2pEnv,
+) -> Command {
+    #[cfg(windows)]
+    if let Some(store) = loader_store
+        && let Some((_stream, session)) = crate::loader::windows::connect(store)
+    {
+        match require_loader_owner(bin, paths.root()).await {
+            Ok(verified_bin) => {
+                let mut cmd = Command::new(verified_bin);
+                apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), Some(store), p2p);
+                cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
+                cmd.env("MODEL_LOADER_LOCAL_OWNER", session.owner_id());
+                cmd.env("MODEL_LOADER_LOCAL_TOKEN", session.token);
+                return cmd;
+            }
+            Err(err) => eprintln!(
+                "kindling: model-loader disabled for {}: {err:#}; upgrade tesserax to a build supporting MODEL_LOADER_LOCAL_OWNER",
+                bin.display()
+            ),
+        }
+    }
+    #[cfg(windows)]
+    let loader_store = None;
+    let mut cmd = Command::new(bin);
+    apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), loader_store, p2p);
+    cmd
 }
 
 #[cfg(test)]

@@ -87,7 +87,7 @@ instance.
 
 A shared recipe may set `[serve].key` only if the key is in Tessera's `REMOTE_ALLOW` or
 `REMOTE_CHECKED`. Both come from the installed engine's `tesserax --cli-json` at runtime (pinned
-`cli.json` fallback; see `src/surface.rs`).
+`cli.json` fallback; see `crates/kindling-core/src/surface.rs`).
 
 Value rules, as in Tessera's `safe_serve_entry` (`frontend/recipe/src/lib.rs`):
 
@@ -122,7 +122,7 @@ and `M` is non-zero for `merge`.
 
 ## surface: engine cli.json
 
-`tesserax --cli-json` is Tessera's machine-readable surface. Tessera owns what `src/surface.rs`
+`tesserax --cli-json` is Tessera's machine-readable surface. Tessera owns what `crates/kindling-core/src/surface.rs`
 exposes: the HTTP routes of each workload, the routes that generate text, and the `[serve]` and
 `[weights.extra]` keys a shared recipe may set. The cli asks the installed engine
 (`machine::read_engine_surface`) and ships no copy of the answer. A process with no engine to ask

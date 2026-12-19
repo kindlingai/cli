@@ -30,7 +30,7 @@ while IFS= read -r file; do
       status=1
     fi
   done
-done < <(git ls-files 'src/*.rs' 'build.rs' ':!*_test.rs')
+done < <(git ls-files 'src/*.rs' 'crates/*/src/*.rs' 'build.rs' ':!*_test.rs')
 
 if [[ "$status" -ne 0 ]]; then
   echo "Workloads come from tesserax --cli-json (crate::surface); do not hand-list them." >&2

@@ -1,0 +1,7 @@
+# crates
+
+<!-- crate table -->
+<table>
+<tr><th>Folder</th><th>Crate</th><th>Description</th></tr>
+<tr><td><a href="kindling-core">kindling-core/</a></td><td>kindling-core</td><td>Host capabilities, recipes, protocol types and local state for Kindling</td></tr>
+</table>

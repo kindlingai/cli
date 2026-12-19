@@ -7,36 +7,31 @@ pub mod control;
 pub mod doctor;
 pub mod donate;
 pub mod downloads;
-pub mod gpu;
 pub mod guard;
 pub mod hw_runner;
-pub mod install_origin;
 pub mod ipc;
 pub mod lend;
 mod lend_tunnel;
 pub mod link;
 pub mod loader;
-pub mod local_state;
 pub mod logs;
-pub mod machine;
 pub mod mentat;
-pub mod metrics;
 pub mod models_cli;
 pub mod net;
 pub mod osproc;
-pub mod paths;
-pub mod pause;
-pub mod proto;
 pub mod proxy;
-pub mod recipe;
 pub mod recipes_cli;
 pub mod supervisor;
-pub mod surface;
 pub mod sync;
 pub mod tune;
 pub mod uninstall;
 pub mod update;
 pub mod ws;
+
+use kindling_core::surface;
+pub use kindling_core::{
+    gpu, install_origin, local_state, machine, metrics, paths, pause, proto, recipe,
+};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

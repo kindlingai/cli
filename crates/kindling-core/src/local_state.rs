@@ -1,7 +1,7 @@
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::proto::{
     DesiredDonate, DesiredInstance, DesiredSettings, DesiredState, DonateHours, InstanceKnobs,
-    default_headroom_bytes,
+    PersistedDesired, default_headroom_bytes,
 };
 use crate::recipe::{
     LIVE_WORKLOAD, effective_task, is_valid_instance_id, is_valid_model_name, is_valid_workload,
@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::IpAddr;
 
 const LOCAL_STATE_VERSION: u32 = 1;
 
@@ -22,8 +23,20 @@ fn default_bind() -> String {
     "127.0.0.1".to_string()
 }
 
+pub fn load_persisted_desired(paths: &Paths) -> Option<PersistedDesired> {
+    let raw = fs::read_to_string(paths.desired_file()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// True when `bind` parses as a loopback IP address.
+pub fn is_loopback_bind(bind: &str) -> bool {
+    bind.trim()
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 pub fn validate_standalone_bind(bind: &str) -> Result<()> {
-    if !crate::proxy::is_loopback_bind(bind) {
+    if !is_loopback_bind(bind) {
         bail!(
             "Standalone `kindling serve -d` requires a loopback address: the proxy requires API keys \
              for non-loopback binds, but standalone mode has none. Use `--host 127.0.0.1` or \
@@ -440,7 +453,7 @@ impl LocalConfig {
 }
 
 /// Coerces into `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
-pub(crate) fn sanitize_model_name(raw: &str) -> String {
+pub fn sanitize_model_name(raw: &str) -> String {
     let base = raw
         .split('@')
         .next()
@@ -499,7 +512,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
 }
 
 /// Minimal `recipe.toml` from a pinned `owner/name@<sha>`.
-pub(crate) fn synthesize_pinned_hf_recipe(
+pub fn synthesize_pinned_hf_recipe(
     pinned_spec: &str,
     served_model_name: Option<&str>,
 ) -> Result<(String, String)> {

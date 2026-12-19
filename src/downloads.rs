@@ -7,9 +7,11 @@ use crate::guard::{
 use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, write_atomic};
 use crate::proto::DesiredInstance;
+pub use crate::proto::{
+    DownloadEntry, DownloadInventory, DownloadLocation, DownloadPin, LocationState,
+};
 use crate::recipe::validate_recipe;
 use crate::supervisor::terminate_child_with_grace;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,66 +31,6 @@ const IDLE_TICK: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const MAX_LINE_BYTES: usize = 8192;
 const BACKOFF_SECS: [u64; 5] = [30, 60, 120, 300, 600];
-
-/// Portal pin. Unknown/missing fields fail validation, never the sync.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DownloadPin {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub repo: String,
-    #[serde(default)]
-    pub revision: String,
-    #[serde(default)]
-    pub nodes: Vec<String>,
-    #[serde(default)]
-    pub include: Vec<String>,
-    #[serde(default)]
-    pub remove: bool,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum LocationState {
-    Pending,
-    Downloading,
-    Partial,
-    Ready,
-    Error,
-    Removed,
-    Blocked,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DownloadLocation {
-    pub node: String,
-    pub state: LocationState,
-    pub bytes_done: u64,
-    /// Zero when the total size is not known yet.
-    pub bytes_total: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removal_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DownloadEntry {
-    pub repo: String,
-    pub revision: String,
-    pub nodes: Vec<String>,
-    pub include: Vec<String>,
-    pub external: bool,
-    pub in_use: bool,
-    pub locations: Vec<DownloadLocation>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DownloadInventory {
-    pub seed: bool,
-    pub entries: Vec<DownloadEntry>,
-    pub applied_ids: Vec<String>,
-}
 
 type Key = (String, String);
 

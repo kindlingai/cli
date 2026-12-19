@@ -144,7 +144,7 @@ impl WorkloadRoutes {
 
 /// Keys shared recipes may set (`recipe` block of `cli.json`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecipeKeys {
+pub struct RecipeKeys {
     /// `[serve]` keys: Tessera's `REMOTE_ALLOW` plus `REMOTE_CHECKED`, whose values are checked.
     pub serve: BTreeSet<String>,
     /// `REMOTE_CHECKED` alone: the `[serve]` keys with value rules.
@@ -190,7 +190,7 @@ static CURRENT: std::sync::RwLock<Option<std::sync::Arc<EngineSurface>>> =
 
 /// Combined runtime engine surface parsed once from `tesserax --cli-json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EngineSurface {
+pub struct EngineSurface {
     pub routes: WorkloadRoutes,
     pub recipe: RecipeKeys,
 }

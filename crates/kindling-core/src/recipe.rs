@@ -193,7 +193,7 @@ impl ValidatedRecipe {
 
 /// Checks `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$`
 /// and returns `(owner/name, revision)` on success.
-pub(crate) fn parse_pinned_hf_parts(spec: &str) -> Option<(&str, &str)> {
+pub fn parse_pinned_hf_parts(spec: &str) -> Option<(&str, &str)> {
     let (repo, commit) = spec.split_once('@')?;
     if commit.len() != 40
         || !commit
@@ -521,7 +521,7 @@ fn is_valid_bounded_kv(spec: &str) -> bool {
 }
 
 /// Checks `^[a-z0-9]{12}$`.
-pub(crate) fn is_valid_instance_id(id: &str) -> bool {
+pub fn is_valid_instance_id(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'))
 }
 
@@ -835,10 +835,7 @@ pub fn parse_knobs(pairs: &[String], flags: InstanceKnobs) -> Result<InstanceKno
     Ok(out)
 }
 
-pub(crate) fn effective_model_name(
-    instance: &DesiredInstance,
-    validated: &ValidatedRecipe,
-) -> String {
+pub fn effective_model_name(instance: &DesiredInstance, validated: &ValidatedRecipe) -> String {
     if let Some(ref name) = instance.knobs.served_model_name {
         return name.clone();
     }

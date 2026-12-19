@@ -10,10 +10,8 @@ use crate::local_state::{
 use crate::machine::MachineProbe;
 use crate::models_cli::HfTokenStatus;
 use crate::paths::{InstallMode, Paths};
-use crate::proto::{
-    DesiredSettings, FetchProgress, InstanceKnobs, InstanceReason, InstanceState, LinkPrompt,
-    MachineInventory,
-};
+pub use crate::proto::ControlInstanceView;
+use crate::proto::{DesiredSettings, InstanceKnobs, LinkPrompt, MachineInventory};
 use crate::recipe::{effective_model_name, is_valid_model_name, validate_knobs, validate_recipe};
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
@@ -36,30 +34,6 @@ use tokio::sync::{Mutex, Notify, watch};
 const MAX_CONTROL_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 pub const PORTAL_MANAGED_MESSAGE: &str = "This machine is linked to Kindling Portal. Run `kindling auth login` to manage Portal instances from the CLI, manage them in the Portal web UI, or run `kindling serve <model>` in the foreground without `-d` for an unmanaged local session.";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ControlInstanceView {
-    pub instance_id: String,
-    #[serde(default)]
-    pub model_name: String,
-    #[serde(default)]
-    pub catalog_id: String,
-    #[serde(default)]
-    pub workload: String,
-    pub start_seq: u64,
-    pub state: InstanceState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<InstanceReason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<FetchProgress>,
-    pub resident_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub load_seconds: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub need_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlStatusResponse {
@@ -759,7 +733,7 @@ async fn handle_control_request(
         let status = crate::models_cli::hf_token_status(&ctx.paths);
         drop(_guard);
         if is_linked(&ctx.paths) {
-            if let Some(persisted) = crate::sync::load_persisted_desired(&ctx.paths) {
+            if let Some(persisted) = crate::local_state::load_persisted_desired(&ctx.paths) {
                 ctx.supervisor.apply_desired(persisted.desired).await;
             }
         } else if let Ok(cfg) = local_config_or_default(&ctx.paths) {
