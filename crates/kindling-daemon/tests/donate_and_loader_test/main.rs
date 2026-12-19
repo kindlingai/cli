@@ -7,7 +7,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use kindling_components::components::ComponentError;
+use kindling_components::components::{ComponentError, ManagerDeps};
 use kindling_components::loader::{LoaderCatalog, LoaderManager, loader_model_name};
 use kindling_components::net::Interface;
 use kindling_core::gpu::GpuProbe;
@@ -30,7 +30,6 @@ use kindling_runtime::guard::{
 use kindling_runtime::supervisor::Supervisor;
 use reqwest::Client;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::future::Future;
@@ -40,9 +39,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
@@ -68,62 +66,7 @@ fn temp_paths(prefix: &str) -> (PathBuf, Paths) {
     (root, paths)
 }
 
-fn find_test_binary(name: &str) -> PathBuf {
-    static CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(p) = cache.lock().unwrap().get(name).cloned() {
-        return p;
-    }
-
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let mut cmd = Command::new(&cargo);
-    cmd.args([
-        "test",
-        "--offline",
-        "--no-run",
-        "--test",
-        name,
-        "--message-format=json",
-    ])
-    .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if name == "fake_exlr8enc" {
-        cmd.args(["-p", "kindling-runtime"]);
-    } else {
-        cmd.args(["-p", "kindling-components"]);
-    }
-    if cfg!(not(debug_assertions)) {
-        cmd.arg("--release");
-    }
-
-    let output = cmd
-        .output()
-        .unwrap_or_else(|e| panic!("invoke cargo to locate {name}: {e}"));
-    assert!(
-        output.status.success(),
-        "building {name} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if val.get("reason").and_then(|v| v.as_str()) == Some("compiler-artifact")
-            && val
-                .get("target")
-                .and_then(|t| t.get("name"))
-                .and_then(|v| v.as_str())
-                == Some(name)
-            && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
-        {
-            let p = PathBuf::from(exe);
-            cache.lock().unwrap().insert(name.to_string(), p.clone());
-            return p;
-        }
-    }
-    panic!("could not locate test binary `{name}` in cargo JSON output");
-}
+use kindling_testkit::find_test_binary;
 
 fn make_probe(backend: &str, total_gb: u64) -> MachineProbe {
     MachineProbe {
@@ -519,14 +462,14 @@ fn test_loader(paths: &Paths, backend: &str) -> Arc<LoaderManager> {
         default_route: true,
         rdma: vec![],
     }];
-    LoaderManager::with_deps(
+    LoaderManager::with_deps(ManagerDeps::custom(
         paths.clone(),
         "http://127.0.0.1:1".to_string(),
         backend.to_string(),
         StaticComponentResolver::ok(fake_loader_bin),
         true,
         Arc::new(move || ifaces.clone()),
-    )
+    ))
 }
 
 async fn running_loader(loader: &LoaderManager, paths: &Paths) -> Value {

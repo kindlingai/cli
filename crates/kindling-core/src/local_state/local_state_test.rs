@@ -178,27 +178,37 @@ fn p2p_settings_roundtrip() {
     // Legacy local.toml without p2p fields: p2p on, seed off.
     let legacy: LocalConfig =
         toml::from_str("version = 1\n[settings]\nbind = \"127.0.0.1\"\nport = 8080\n").unwrap();
-    assert_eq!(legacy.settings.p2p, None);
-    assert_eq!(legacy.settings.p2p_seed, None);
-    assert!(legacy.settings.p2p_enabled());
-    assert!(!legacy.settings.p2p_seed_enabled());
+    let canonical =
+        "version = 1\ninstances = []\n\n[settings]\nbind = \"127.0.0.1\"\nport = 8080\n";
+    assert_eq!(toml::to_string_pretty(&legacy).unwrap(), canonical);
+    let decoded: LocalConfig = toml::from_str(canonical).unwrap();
+    assert_eq!(toml::to_string_pretty(&decoded).unwrap(), canonical);
+    assert_eq!(legacy.settings.p2p.p2p, None);
+    assert_eq!(legacy.settings.p2p.p2p_seed, None);
+    assert!(legacy.settings.p2p.p2p_enabled());
+    assert!(!legacy.settings.p2p.p2p_seed_enabled());
 
     let desired_legacy = legacy.to_desired_state(64 * GIB, true);
-    assert!(desired_legacy.settings.p2p_enabled());
-    assert!(!desired_legacy.settings.p2p_seed_enabled());
+    assert!(desired_legacy.settings.p2p.p2p_enabled());
+    assert!(!desired_legacy.settings.p2p.p2p_seed_enabled());
 
     // Explicit opt-out and opt-in seeding persist and flow to DesiredSettings.
     let mut cfg = LocalConfig::default();
-    cfg.settings.p2p = Some(false);
-    cfg.settings.p2p_seed = Some(true);
+    cfg.settings.p2p.p2p = Some(false);
+    cfg.settings.p2p.p2p_seed = Some(true);
     let serialized = toml::to_string_pretty(&cfg).unwrap();
     let reparsed: LocalConfig = toml::from_str(&serialized).unwrap();
-    assert_eq!(reparsed.settings.p2p, Some(false));
-    assert_eq!(reparsed.settings.p2p_seed, Some(true));
-    assert!(!reparsed.settings.p2p_enabled());
-    assert!(reparsed.settings.p2p_seed_enabled());
+    assert_eq!(
+        serialized,
+        format!("{canonical}p2p = false\np2p_seed = true\n")
+    );
+    assert_eq!(toml::to_string_pretty(&reparsed).unwrap(), serialized);
+    assert_eq!(reparsed.settings.p2p.p2p, Some(false));
+    assert_eq!(reparsed.settings.p2p.p2p_seed, Some(true));
+    assert!(!reparsed.settings.p2p.p2p_enabled());
+    assert!(reparsed.settings.p2p.p2p_seed_enabled());
 
     let desired = reparsed.to_desired_state(64 * GIB, true);
-    assert_eq!(desired.settings.p2p, Some(false));
-    assert_eq!(desired.settings.p2p_seed, Some(true));
+    assert_eq!(desired.settings.p2p.p2p, Some(false));
+    assert_eq!(desired.settings.p2p.p2p_seed, Some(true));
 }

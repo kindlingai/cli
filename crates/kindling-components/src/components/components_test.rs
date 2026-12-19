@@ -2,16 +2,8 @@ use super::*;
 use crate::paths::InstallMode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use bytes::Bytes;
 use ed25519_dalek::{Signer, SigningKey};
-use http::{Request, Response, StatusCode};
-use http_body_util::Full;
-use hyper::body::Incoming;
-use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
-use std::convert::Infallible;
-use std::sync::Arc;
+use kindling_testkit::serve_routes;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
@@ -66,40 +58,6 @@ async fn spawn_mock_server(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     (url, serve_routes(listener, routes))
-}
-
-fn serve_routes(
-    listener: TcpListener,
-    routes: BTreeMap<String, Vec<u8>>,
-) -> tokio::task::JoinHandle<()> {
-    let routes = Arc::new(routes);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let routes = Arc::clone(&routes);
-            tokio::spawn(async move {
-                let svc = service_fn(move |req: Request<Incoming>| {
-                    let routes = Arc::clone(&routes);
-                    async move {
-                        let path = req.uri().path().to_string();
-                        let resp = match routes.get(&path) {
-                            Some(body) => Response::builder()
-                                .status(StatusCode::OK)
-                                .body(Full::new(Bytes::from(body.clone())))
-                                .unwrap(),
-                            None => Response::builder()
-                                .status(StatusCode::NOT_FOUND)
-                                .body(Full::new(Bytes::from_static(b"not found")))
-                                .unwrap(),
-                        };
-                        Ok::<_, Infallible>(resp)
-                    }
-                });
-                let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(stream), svc)
-                    .await;
-            });
-        }
-    })
 }
 
 fn make_signed_routes(

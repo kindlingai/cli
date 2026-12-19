@@ -1,7 +1,7 @@
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
 use crate::proto::{
     DesiredDonate, DesiredInstance, DesiredSettings, DesiredState, DonateHours, InstanceKnobs,
-    PersistedDesired, default_headroom_bytes,
+    P2pSettings, PersistedDesired, default_headroom_bytes,
 };
 use crate::recipe::{
     LIVE_WORKLOAD, effective_task, is_valid_instance_id, is_valid_model_name, is_valid_workload,
@@ -128,24 +128,8 @@ pub struct LocalSettings {
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headroom_bytes: Option<u64>,
-    /// Peer-to-peer downloads toggle (`None` -> enabled by default).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub p2p: Option<bool>,
-    /// Opt in to seeding verified P2P files (default off).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub p2p_seed: Option<bool>,
-}
-
-impl LocalSettings {
-    /// Effective peer-to-peer downloads setting (enabled by default).
-    pub fn p2p_enabled(&self) -> bool {
-        self.p2p.unwrap_or(true)
-    }
-
-    /// Effective peer-to-peer seeding setting (disabled by default).
-    pub fn p2p_seed_enabled(&self) -> bool {
-        self.p2p_seed.unwrap_or(false)
-    }
+    #[serde(flatten)]
+    pub p2p: P2pSettings,
 }
 
 impl Default for LocalSettings {
@@ -154,8 +138,7 @@ impl Default for LocalSettings {
             bind: default_bind(),
             port: default_port(),
             headroom_bytes: None,
-            p2p: None,
-            p2p_seed: None,
+            p2p: P2pSettings::default(),
         }
     }
 }
@@ -257,7 +240,6 @@ impl LocalConfig {
             realtime: self.instances.iter().any(|i| i.workload == LIVE_WORKLOAD),
             playground: false,
             p2p: self.settings.p2p,
-            p2p_seed: self.settings.p2p_seed,
         };
 
         // Zero budgets get a fit beside explicitly budgeted instances.

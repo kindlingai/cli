@@ -135,51 +135,6 @@ pub(super) async fn cmd_campfire(action: CampfireCommands) -> Result<()> {
     }
 }
 
-pub(super) async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(found) = resolve_bin_with(paths, explicit) {
-        return Ok(found);
-    }
-    if std::env::var("KINDLING_OFFLINE")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
-    {
-        bail!(
-            "tesserax binary not found and KINDLING_OFFLINE is set. Install it with `kindling system components import <bundle>` or pass `--tesserax <path>`."
-        );
-    }
-
-    let portal_base = portal_url();
-    let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let platform = current_platform()?;
-    let backend = resolve_cli_backend(None);
-    let version = component_channel_fallback(
-        &client,
-        &portal_base,
-        COMPONENT_TESSERAX,
-        "stable",
-        tesserax_version(),
-        release_keyring(),
-    )
-    .await;
-    eprintln!("kindling: installing tesserax {version} ({platform})...");
-    ensure_with_config(
-        &client,
-        &portal_base,
-        paths,
-        COMPONENT_TESSERAX,
-        &version,
-        &backend,
-        platform,
-        release_keyring(),
-    )
-    .await
-    .map_err(|e| {
-        anyhow::anyhow!(
-            "tesserax is not installed and automatic download failed: {e}\nRun `kindling system components install tesserax` or pass `--tesserax <path>`."
-        )
-    })
-}
-
 pub(super) async fn cmd_daemon(action: DaemonCommands) -> Result<()> {
     match action {
         DaemonCommands::Run {

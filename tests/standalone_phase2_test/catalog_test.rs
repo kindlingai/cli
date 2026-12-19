@@ -46,7 +46,7 @@ fn models_cli_commands() {
 }
 
 fn seed_history(repo_dir: &std::path::Path) {
-    fs::write(repo_dir.join("index.json"), MOCK_INDEX_JSON).unwrap();
+    fs::write(repo_dir.join("index.json"), mock_index()).unwrap();
     fs::write(
         repo_dir.join("demo/rtx-5090/1x/exlr8/recipe.toml"),
         sample_recipe("demo-model"),

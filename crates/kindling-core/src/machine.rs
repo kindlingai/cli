@@ -311,25 +311,23 @@ impl P2pEnv {
     /// Reads peer-to-peer policy from `DesiredSettings`.
     pub fn from_desired_settings(settings: &crate::proto::DesiredSettings) -> Self {
         Self {
-            p2p: settings.p2p_enabled(),
-            p2p_seed: settings.p2p_seed_enabled(),
+            p2p: settings.p2p.p2p_enabled(),
+            p2p_seed: settings.p2p.p2p_seed_enabled(),
         }
     }
 
     /// Persisted P2P policy (`desired.json`/`local.toml`), overlaid by CLI flags.
     pub fn from_paths(paths: &Paths, no_p2p_flag: bool, p2p_seed_flag: bool) -> Self {
-        let (settings_p2p, settings_p2p_seed) = if crate::local_state::is_linked(paths) {
-            crate::local_state::load_persisted_desired(paths)
-                .map(|p| (p.desired.settings.p2p, p.desired.settings.p2p_seed))
-                .unwrap_or((None, None))
+        let settings = if crate::local_state::is_linked(paths) {
+            crate::local_state::load_persisted_desired(paths).map(|p| p.desired.settings.p2p)
         } else {
             crate::local_state::load_local_config(paths)
                 .ok()
                 .flatten()
-                .map(|c| (c.settings.p2p, c.settings.p2p_seed))
-                .unwrap_or((None, None))
-        };
-        Self::resolve(no_p2p_flag, p2p_seed_flag, settings_p2p, settings_p2p_seed)
+                .map(|c| c.settings.p2p)
+        }
+        .unwrap_or_default();
+        Self::resolve(no_p2p_flag, p2p_seed_flag, settings.p2p, settings.p2p_seed)
     }
 }
 

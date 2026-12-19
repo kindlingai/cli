@@ -364,7 +364,7 @@ fn round_duration_s(elapsed: Duration) -> f64 {
     (elapsed.as_secs_f64() * 1000.0).round() / 1000.0
 }
 
-async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Result<PathBuf> {
+pub async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(found) = resolve_bin_with(paths, explicit) {
         return Ok(found);
     }
@@ -593,7 +593,7 @@ fn pick_ephemeral_port(host: &str) -> Result<u16> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShutdownSignal {
+pub enum ShutdownSignal {
     Interrupt,
     #[cfg(unix)]
     Terminate,
@@ -617,7 +617,7 @@ impl ShutdownSignal {
     }
 }
 
-async fn wait_for_shutdown_signal() -> ShutdownSignal {
+pub async fn wait_for_shutdown_signal() -> ShutdownSignal {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

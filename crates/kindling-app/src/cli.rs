@@ -4,7 +4,7 @@ use crate::auth_cli::{
     login_with_token, portal_serve_instance, portal_stop_instances, resolve_auth_url,
     resolve_cli_portal_url, resolve_linked_machine_id, revoke_cli_token, save_credentials,
 };
-use crate::bench_cli::{BenchCliArgs, run_bench};
+use crate::bench_cli::{BenchCliArgs, ensure_tesserax_bin, run_bench, wait_for_shutdown_signal};
 use crate::campfire_cli::{
     EncodeArgs, collect_campfire_status, collect_donate_status, configure_local_donate_off,
     configure_local_donate_on, format_campfire_status, format_donate_status, run_campfire_encode,
@@ -272,18 +272,16 @@ pub async fn main() -> Result<()> {
             port,
             profile,
             variant,
-            knobs,
-            max_model_len,
-            slots,
-            kv_cache_tokens,
-            name,
-            default_reasoning_effort,
+            runtime,
             repo,
             git_ref,
-            no_p2p,
-            p2p_seed,
-            state_dir,
-            tesserax,
+            launch:
+                LaunchArgs {
+                    no_p2p,
+                    p2p_seed,
+                    state_dir,
+                    tesserax,
+                },
         } => {
             let stdin_is_tty = io::stdin().is_terminal();
             let invocation_id = std::env::var("INVOCATION_ID").ok();
@@ -297,16 +295,7 @@ pub async fn main() -> Result<()> {
             ) {
                 cmd_daemon_run(state_dir, tesserax).await
             } else if let Some(model_arg) = model {
-                let parsed_knobs = parse_knobs(
-                    &knobs,
-                    InstanceKnobs {
-                        max_model_len,
-                        slots,
-                        kv_cache_tokens,
-                        served_model_name: name,
-                        default_reasoning_effort,
-                    },
-                )?;
+                let parsed_knobs = runtime.into_knobs()?;
                 cmd_run_model(
                     model_arg,
                     prompt,
@@ -340,30 +329,19 @@ pub async fn main() -> Result<()> {
             host,
             port,
             profile,
-            knobs,
-            max_model_len,
-            slots,
-            kv_cache_tokens,
-            name,
-            default_reasoning_effort,
+            runtime,
             budget_gb,
             repo,
             git_ref,
-            no_p2p,
-            p2p_seed,
-            state_dir,
-            tesserax,
-        } => {
-            let parsed_knobs = parse_knobs(
-                &knobs,
-                InstanceKnobs {
-                    max_model_len,
-                    slots,
-                    kv_cache_tokens,
-                    served_model_name: name,
-                    default_reasoning_effort,
+            launch:
+                LaunchArgs {
+                    no_p2p,
+                    p2p_seed,
+                    state_dir,
+                    tesserax,
                 },
-            )?;
+        } => {
+            let parsed_knobs = runtime.into_knobs()?;
             cmd_serve(
                 model,
                 detach,

@@ -50,41 +50,30 @@ impl Supervisor {
         };
 
         let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
-        let mut stdout_task = child
-            .stdout
-            .take()
-            .map(|out| spawn_fetch_stream_reader(out, stdout_log, line_tx.clone()));
-        let mut stderr_task = child
-            .stderr
-            .take()
-            .map(|err| spawn_fetch_stream_reader(err, stderr_log, line_tx.clone()));
+        let mut stdout_task = child.stdout.take().map(|out| {
+            crate::downloads::spawn_reader(
+                out,
+                Some(stdout_log),
+                line_tx.clone(),
+                MAX_FETCH_LINE_BYTES,
+            )
+        });
+        let mut stderr_task = child.stderr.take().map(|err| {
+            crate::downloads::spawn_reader(
+                err,
+                Some(stderr_log),
+                line_tx.clone(),
+                MAX_FETCH_LINE_BYTES,
+            )
+        });
         drop(line_tx);
 
-        let mut live_totals: BTreeMap<String, u64> = BTreeMap::new();
-        let mut live_dones: BTreeMap<String, u64> = BTreeMap::new();
+        let mut totals = FetchTotals::default();
         let mut lines_closed = false;
-
-        let handle_line = |line: &str,
-                           live_totals: &mut BTreeMap<String, u64>,
-                           live_dones: &mut BTreeMap<String, u64>|
-         -> Option<(u64, u64)> {
-            let sample = parse_fetch_progress_line(line)?;
-            let key = sample.repo.unwrap_or_else(|| "__default__".to_string());
-            live_totals.insert(key.clone(), sample.total);
-            if let Some(d) = sample.done {
-                live_dones.insert(key, d);
-            }
-            let total = live_totals
-                .values()
-                .copied()
-                .fold(0u64, u64::saturating_add);
-            let done = live_dones.values().copied().fold(0u64, u64::saturating_add);
-            Some((done, total))
-        };
 
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
         loop {
-            tokio::select! {
+            let progress = tokio::select! {
                 status = child.wait() => {
                     if let Some(t) = stdout_task.take() {
                         let _ = t.await;
@@ -93,30 +82,10 @@ impl Supervisor {
                         let _ = t.await;
                     }
                     while let Ok(line) = line_rx.try_recv() {
-                        if let Some((reported_done, reported_total)) =
-                            handle_line(&line, &mut live_totals, &mut live_dones)
+                        if let Some(progress) = totals.record(&line)
+                            && self.report_fetch(id, &validated.repos, disk_bytes, initial_repo_bytes, progress).await.is_err()
                         {
-                            let disk_done = self.repo_bytes(&validated.repos);
-                            let done = disk_done.max(reported_done);
-                            let total = if disk_bytes > 0 { disk_bytes } else { reported_total };
-                            self.update_instance(id, |m| {
-                                m.progress = Some(FetchProgress { done, total, ..Default::default() });
-                            })
-                            .await;
-                            if disk_bytes == 0 {
-                                let written = disk_done
-                                    .saturating_sub(initial_repo_bytes)
-                                    .max(reported_done);
-                                let remaining = reported_total.saturating_sub(written);
-                                if let Err(detail) = check_live_disk_space(
-                                    &self.paths,
-                                    remaining,
-                                    self.disk_reader.as_ref(),
-                                ) {
-                                    eprintln!("kindling: live disk check failed for {id}: {detail}");
-                                    return FetchOutcome::DiskFull;
-                                }
-                            }
+                            return FetchOutcome::DiskFull;
                         }
                     }
                     return if status.is_ok_and(|s| s.success()) {
@@ -128,76 +97,16 @@ impl Supervisor {
                 maybe_line = line_rx.recv(), if !lines_closed => {
                     match maybe_line {
                         Some(line) => {
-                            if let Some((reported_done, reported_total)) =
-                                handle_line(&line, &mut live_totals, &mut live_dones)
-                            {
-                                let disk_done = self.repo_bytes(&validated.repos);
-                                let done = disk_done.max(reported_done);
-                                let total = if disk_bytes > 0 { disk_bytes } else { reported_total };
-                                self.update_instance(id, |m| {
-                                    m.progress = Some(FetchProgress { done, total, ..Default::default() });
-                                })
-                                .await;
-                                if disk_bytes == 0 {
-                                    let written = disk_done
-                                        .saturating_sub(initial_repo_bytes)
-                                        .max(reported_done);
-                                    let remaining = reported_total.saturating_sub(written);
-                                    if let Err(detail) = check_live_disk_space(
-                                        &self.paths,
-                                        remaining,
-                                        self.disk_reader.as_ref(),
-                                    ) {
-                                        eprintln!("kindling: live disk check failed for {id}: {detail}");
-                                        terminate_child_with_grace(&mut child, Duration::from_secs(5)).await;
-                                        if let Some(t) = stdout_task.take() {
-                                            t.abort();
-                                        }
-                                        if let Some(t) = stderr_task.take() {
-                                            t.abort();
-                                        }
-                                        return FetchOutcome::DiskFull;
-                                    }
-                                }
-                            }
+                            let Some(progress) = totals.record(&line) else { continue };
+                            progress
                         }
                         None => {
                             lines_closed = true;
+                            continue;
                         }
                     }
                 }
-                _ = ticker.tick() => {
-                    let disk_done = self.repo_bytes(&validated.repos);
-                    let reported_done = live_dones.values().copied().fold(0u64, u64::saturating_add);
-                    let reported_total = live_totals.values().copied().fold(0u64, u64::saturating_add);
-                    let done = disk_done.max(reported_done);
-                    let total = if disk_bytes > 0 { disk_bytes } else { reported_total };
-                    self.update_instance(id, |m| {
-                        m.progress = Some(FetchProgress { done, total, ..Default::default() });
-                    })
-                    .await;
-                    if disk_bytes == 0 {
-                        let written = disk_done
-                            .saturating_sub(initial_repo_bytes)
-                            .max(reported_done);
-                        let remaining = reported_total.saturating_sub(written);
-                        if let Err(detail) = check_live_disk_space(
-                            &self.paths,
-                            remaining,
-                            self.disk_reader.as_ref(),
-                        ) {
-                            eprintln!("kindling: live disk check failed for {id}: {detail}");
-                            terminate_child_with_grace(&mut child, Duration::from_secs(5)).await;
-                            if let Some(t) = stdout_task.take() {
-                                t.abort();
-                            }
-                            if let Some(t) = stderr_task.take() {
-                                t.abort();
-                            }
-                            return FetchOutcome::DiskFull;
-                        }
-                    }
-                }
+                _ = ticker.tick() => totals.progress(),
                 _ = stop_rx.changed() => {
                     if let Some(grace) = stop_grace(stop_rx) {
                         terminate_child_with_grace(&mut child, grace).await;
@@ -209,9 +118,67 @@ impl Supervisor {
                         }
                         return FetchOutcome::Stopped;
                     }
+                    continue;
                 }
+            };
+            if self
+                .report_fetch(
+                    id,
+                    &validated.repos,
+                    disk_bytes,
+                    initial_repo_bytes,
+                    progress,
+                )
+                .await
+                .is_err()
+            {
+                terminate_child_with_grace(&mut child, Duration::from_secs(5)).await;
+                if let Some(t) = stdout_task.take() {
+                    t.abort();
+                }
+                if let Some(t) = stderr_task.take() {
+                    t.abort();
+                }
+                return FetchOutcome::DiskFull;
             }
         }
+    }
+
+    async fn report_fetch(
+        &self,
+        id: &str,
+        repos: &[String],
+        disk_bytes: u64,
+        initial_repo_bytes: u64,
+        (reported_done, reported_total): (u64, u64),
+    ) -> Result<(), String> {
+        let disk_done = self.repo_bytes(repos);
+        let done = disk_done.max(reported_done);
+        let total = if disk_bytes > 0 {
+            disk_bytes
+        } else {
+            reported_total
+        };
+        self.update_instance(id, |m| {
+            m.progress = Some(FetchProgress {
+                done,
+                total,
+                ..Default::default()
+            });
+        })
+        .await;
+        if disk_bytes == 0 {
+            let written = disk_done
+                .saturating_sub(initial_repo_bytes)
+                .max(reported_done);
+            let remaining = reported_total.saturating_sub(written);
+            check_live_disk_space(&self.paths, remaining, self.disk_reader.as_ref()).inspect_err(
+                |detail| {
+                    eprintln!("kindling: live disk check failed for {id}: {detail}");
+                },
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) async fn handle_crash(
@@ -586,47 +553,6 @@ pub(super) enum FetchOutcome {
 }
 
 const MAX_FETCH_LINE_BYTES: usize = 8192;
-
-fn spawn_fetch_stream_reader<R>(
-    mut reader: R,
-    mut log_file: fs::File,
-    tx: mpsc::Sender<String>,
-) -> JoinHandle<()>
-where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
-        let mut chunk = [0u8; 4096];
-        let mut pending: Vec<u8> = Vec::new();
-        loop {
-            match reader.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    let slice = &chunk[..n];
-                    let _ = log_file.write_all(slice);
-                    for &b in slice {
-                        if b == b'\n' || b == b'\r' {
-                            if !pending.is_empty() {
-                                let line = String::from_utf8_lossy(&pending).into_owned();
-                                pending.clear();
-                                if tx.send(line).await.is_err() {
-                                    return;
-                                }
-                            }
-                        } else if pending.len() < MAX_FETCH_LINE_BYTES {
-                            pending.push(b);
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        if !pending.is_empty() {
-            let line = String::from_utf8_lossy(&pending).into_owned();
-            let _ = tx.send(line).await;
-        }
-    })
-}
 
 pub(super) fn differs_in_launch(old: &DesiredInstance, new: &DesiredInstance) -> bool {
     if old.start_seq != new.start_seq {

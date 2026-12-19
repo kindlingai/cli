@@ -294,24 +294,7 @@ impl TuneManager {
                 }
                 PreflightOutcome::Failed(err_msg) => {
                     eprintln!("kindling: tune {run_id}: weight fetch failed: {err_msg}");
-                    let payload = FinishPayload {
-                        status: "failed".to_string(),
-                        verdict: None,
-                        primary_gain_pct: None,
-                        scorecard: None,
-                        wins: None,
-                        pending_gates: None,
-                        guard_stats: None,
-                        evaluated_trials: 0,
-                        skipped_trials: 0,
-                        base_hash: None,
-                        schema_hash: None,
-                        chip: None,
-                        overlay_toml: None,
-                        overlay_json: None,
-                        duration_s: started_at.elapsed().as_secs(),
-                        error_message: Some(err_msg),
-                    };
+                    let payload = failed_payload(started_at, err_msg);
                     self.complete_job(
                         &run_id,
                         finish_url.as_deref(),
@@ -369,24 +352,7 @@ impl TuneManager {
             Err(err) => {
                 let msg = format!("failed to spawn tesserax tune: {err}");
                 eprintln!("kindling: tune {run_id}: {msg}");
-                let payload = FinishPayload {
-                    status: "failed".to_string(),
-                    verdict: None,
-                    primary_gain_pct: None,
-                    scorecard: None,
-                    wins: None,
-                    pending_gates: None,
-                    guard_stats: None,
-                    evaluated_trials: 0,
-                    skipped_trials: 0,
-                    base_hash: None,
-                    schema_hash: None,
-                    chip: None,
-                    overlay_toml: None,
-                    overlay_json: None,
-                    duration_s: started_at.elapsed().as_secs(),
-                    error_message: Some(msg),
-                };
+                let payload = failed_payload(started_at, msg);
                 self.complete_job(
                     &run_id,
                     finish_url.as_deref(),
@@ -605,24 +571,7 @@ impl TuneManager {
         started_at: Instant,
         error_message: String,
     ) {
-        let payload = FinishPayload {
-            status: "failed".to_string(),
-            verdict: None,
-            primary_gain_pct: None,
-            scorecard: None,
-            wins: None,
-            pending_gates: None,
-            guard_stats: None,
-            evaluated_trials: 0,
-            skipped_trials: 0,
-            base_hash: None,
-            schema_hash: None,
-            chip: None,
-            overlay_toml: None,
-            overlay_json: None,
-            duration_s: started_at.elapsed().as_secs(),
-            error_message: Some(error_message),
-        };
+        let payload = failed_payload(started_at, error_message);
         if let Some(url) = finish_url {
             let _ = post_finish_retrying(&self.client, url, token, &payload).await;
         }
@@ -700,34 +649,19 @@ impl TuneManager {
         };
 
         let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
-        let mut stdout_task = child
-            .stdout
-            .take()
-            .map(|out| spawn_fetch_line_reader(out, stdout_log, line_tx.clone()));
-        let mut stderr_task = child
-            .stderr
-            .take()
-            .map(|err| spawn_fetch_line_reader(err, stderr_log, line_tx.clone()));
+        let mut stdout_task = child.stdout.take().map(|out| {
+            crate::downloads::spawn_reader(out, stdout_log, line_tx.clone(), MAX_FETCH_LINE_BYTES)
+        });
+        let mut stderr_task = child.stderr.take().map(|err| {
+            crate::downloads::spawn_reader(err, stderr_log, line_tx.clone(), MAX_FETCH_LINE_BYTES)
+        });
         drop(line_tx);
 
-        let mut live_totals: BTreeMap<String, u64> = BTreeMap::new();
-        let mut live_dones: BTreeMap<String, u64> = BTreeMap::new();
+        let mut totals = FetchTotals::default();
         let mut lines_closed = false;
 
-        let handle_line = |line: &str,
-                           live_totals: &mut BTreeMap<String, u64>,
-                           live_dones: &mut BTreeMap<String, u64>| {
-            if let Some(sample) = parse_fetch_progress_line(line) {
-                let key = sample.repo.unwrap_or_else(|| "__default__".to_string());
-                live_totals.insert(key.clone(), sample.total);
-                if let Some(d) = sample.done {
-                    live_dones.insert(key, d);
-                }
-                let total: u64 = live_totals
-                    .values()
-                    .copied()
-                    .fold(0u64, u64::saturating_add);
-                let done: u64 = live_dones.values().copied().fold(0u64, u64::saturating_add);
+        let mut handle_line = |line: &str| {
+            if let Some((done, total)) = totals.record(line) {
                 let frame = json!({
                     "type": "fetch_progress",
                     "done": done,
@@ -748,7 +682,7 @@ impl TuneManager {
                         let _ = t.await;
                     }
                     while let Ok(line) = line_rx.try_recv() {
-                        handle_line(&line, &mut live_totals, &mut live_dones);
+                        handle_line(&line);
                     }
                     return match status {
                         Ok(s) if s.success() => PreflightOutcome::Ok,
@@ -758,7 +692,7 @@ impl TuneManager {
                 }
                 maybe_line = line_rx.recv(), if !lines_closed => {
                     match maybe_line {
-                        Some(line) => handle_line(&line, &mut live_totals, &mut live_dones),
+                        Some(line) => handle_line(&line),
                         None => lines_closed = true,
                     }
                 }
@@ -784,5 +718,26 @@ impl TuneManager {
                 }
             }
         }
+    }
+}
+
+fn failed_payload(started_at: Instant, error_message: String) -> FinishPayload {
+    FinishPayload {
+        status: "failed".to_string(),
+        verdict: None,
+        primary_gain_pct: None,
+        scorecard: None,
+        wins: None,
+        pending_gates: None,
+        guard_stats: None,
+        evaluated_trials: 0,
+        skipped_trials: 0,
+        base_hash: None,
+        schema_hash: None,
+        chip: None,
+        overlay_toml: None,
+        overlay_json: None,
+        duration_s: started_at.elapsed().as_secs(),
+        error_message: Some(error_message),
     }
 }

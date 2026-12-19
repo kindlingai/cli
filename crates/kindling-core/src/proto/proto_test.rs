@@ -19,10 +19,18 @@ fn p2p_fields_compatible() {
         r#"{"bind":"127.0.0.1","port":8080,"headroom_bytes":0,"auto_update":true}"#,
     )
     .unwrap();
-    assert_eq!(legacy_settings.p2p, None);
-    assert_eq!(legacy_settings.p2p_seed, None);
-    assert!(legacy_settings.p2p_enabled());
-    assert!(!legacy_settings.p2p_seed_enabled());
+    assert_eq!(legacy_settings.p2p.p2p, None);
+    assert_eq!(legacy_settings.p2p.p2p_seed, None);
+    assert!(legacy_settings.p2p.p2p_enabled());
+    assert!(!legacy_settings.p2p.p2p_seed_enabled());
+
+    let canonical = r#"{"bind":"127.0.0.1","port":8080,"headroom_bytes":0,"auto_update":true,"realtime":false,"playground":false}"#;
+    assert_eq!(serde_json::to_string(&legacy_settings).unwrap(), canonical);
+    let explicit = r#"{"bind":"127.0.0.1","port":8080,"headroom_bytes":0,"auto_update":true,"realtime":false,"playground":false,"p2p":false,"p2p_seed":true}"#;
+    for raw in [canonical, explicit] {
+        let settings: DesiredSettings = serde_json::from_str(raw).unwrap();
+        assert_eq!(serde_json::to_string(&settings).unwrap(), raw);
+    }
 
     let legacy_loader: DesiredModelLoader =
         serde_json::from_str(r#"{"version":"0.2.2","listen":"192.168.1.10:7762","peers":[]}"#)

@@ -6,84 +6,84 @@ use kindling_commands::recipes_cli::{
 };
 use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::recipe::{validate_profile_choice, validate_recipe};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const INDEX: &str = r#"{
-  "version": 1,
-  "repo": "kindlingai/recipes",
-  "hardware": {
-    "dgx-spark": { "name": "DGX Spark (GB10)", "unit": "Spark", "aliases": ["ASUS GX10", "GB10"] },
-    "rtx-5090": { "name": "RTX 5090", "unit": "GPU", "aliases": [] },
-    "rtx-3090": { "name": "RTX 3090", "unit": "GPU", "aliases": ["RTX 4090"] }
-  },
-  "recipes": [
-    {
-      "id": "kimi-k3.1-pro-exlr8-tessera-6x-spark",
-      "path": "kimi-k3.1-pro/dgx-spark/6x/exlr8-tessera",
-      "model": "kimi-k3.1-pro", "hardware": "dgx-spark", "hardware_name": "DGX Spark (GB10)",
-      "count": 6, "variant": "exlr8-tessera", "status": "stable",
-      "kindling": {
-        "version": 1, "id": "kimi-k3.1-pro-exlr8-tessera-6x-spark", "status": "stable",
-        "title": "Kimi-K3.1-Pro",
-        "tessera": { "backend": "cuda", "arch": "sm_121*", "bytes": 109491691728, "tesserax": ">=0.6.3" }
-      }
-    },
-    {
-      "id": "kimi-k3.1-pro-exlr8-tessera-3x-spark",
-      "path": "kimi-k3.1-pro/dgx-spark/3x/exlr8-tessera",
-      "model": "kimi-k3.1-pro", "hardware": "dgx-spark", "hardware_name": "DGX Spark (GB10)",
-      "count": 3, "variant": "exlr8-tessera", "status": "experimental",
-      "kindling": {
-        "version": 1, "id": "kimi-k3.1-pro-exlr8-tessera-3x-spark", "status": "experimental",
-        "title": "Kimi-K3.1-Pro",
-        "tessera": { "backend": "cuda", "arch": "sm_121*", "bytes": 109491691728, "tesserax": ">=0.6.3" }
-      }
-    },
-    {
-      "id": "qwen4-35b-a3b-exlr8-tessera-1x-rtx5090",
-      "path": "qwen4-35b-a3b/rtx-5090/1x/exlr8-tessera",
-      "model": "qwen4-35b-a3b", "hardware": "rtx-5090", "hardware_name": "RTX 5090",
-      "count": 1, "variant": "exlr8-tessera", "status": "stable",
-      "kindling": {
-        "version": 1, "id": "qwen4-35b-a3b-exlr8-tessera-1x-rtx5090", "status": "stable",
-        "title": "Qwen4-35B-A3B",
-        "tessera": { "backend": "cuda", "arch": "sm_120", "bytes": 23481594048, "tesserax": ">=0.7.4" }
-      }
-    },
-    {
-      "id": "qwen4-35b-a3b-exlr8-small-tessera-1x-rtx5090",
-      "path": "qwen4-35b-a3b/rtx-5090/1x/exlr8-small-tessera",
-      "model": "qwen4-35b-a3b", "hardware": "rtx-5090", "hardware_name": "RTX 5090",
-      "count": 1, "variant": "exlr8-small-tessera", "status": "stable",
-      "kindling": {
-        "version": 1, "id": "qwen4-35b-a3b-exlr8-small-tessera-1x-rtx5090", "status": "stable",
-        "title": "Qwen4-35B-A3B",
-        "tessera": { "backend": "cuda", "arch": "sm_120", "bytes": 23481594048, "tesserax": ">=0.7.4", "auto_select": false }
-      }
-    },
-    {
-      "id": "qwen4-35b-a3b-exlr8-tessera-1x-rtx3090",
-      "path": "qwen4-35b-a3b/rtx-3090/1x/exlr8-tessera",
-      "model": "qwen4-35b-a3b", "hardware": "rtx-3090", "hardware_name": "RTX 3090",
-      "count": 1, "variant": "exlr8-tessera", "status": "experimental",
-      "kindling": {
-        "version": 1, "id": "qwen4-35b-a3b-exlr8-tessera-1x-rtx3090", "status": "experimental",
-        "title": "Qwen4-35B-A3B",
-        "tessera": { "backend": "cuda", "bytes": 22775047168, "tesserax": ">=0.6.6" }
-      }
-    },
-    {
-      "id": "glm-5.3-exlr8-gr8-4x-spark",
-      "path": "glm-5.3/dgx-spark/4x/exlr8-gr8",
-      "model": "glm-5.3", "hardware": "dgx-spark", "hardware_name": "DGX Spark (GB10)",
-      "count": 4, "variant": "exlr8-gr8", "status": "retired",
-      "kindling": { "version": 1, "id": "glm-5.3-exlr8-gr8-4x-spark", "status": "retired", "title": "GLM-5.3" }
+fn index_entry(
+    (model, title): (&str, &str),
+    (hardware, hardware_name, suffix): (&str, &str, &str),
+    count: u32,
+    variant: &str,
+    status: &str,
+    tessera: Option<Value>,
+) -> Value {
+    let id = format!("{model}-{variant}-{count}x-{suffix}");
+    let mut kindling = json!({"version": 1,"id": id,"status": status,"title": title});
+    if let Some(tessera) = tessera {
+        kindling["tessera"] = tessera;
     }
-  ]
-}"#;
+    json!({
+        "id": id,"path": format!("{model}/{hardware}/{count}x/{variant}"),
+        "model": model,"hardware": hardware,"hardware_name": hardware_name,
+        "count": count,"variant": variant,"status": status,"kindling": kindling
+    })
+}
+
+fn recipe_index() -> String {
+    let kimi = ("kimi-k3.1-pro", "Kimi-K3.1-Pro");
+    let qwen = ("qwen4-35b-a3b", "Qwen4-35B-A3B");
+    let spark = ("dgx-spark", "DGX Spark (GB10)", "spark");
+    let rtx = ("rtx-5090", "RTX 5090", "rtx5090");
+    let gb10 =
+        json!({"backend": "cuda","arch": "sm_121*","bytes": 109491691728u64,"tesserax": ">=0.6.3"});
+    let full =
+        json!({"backend": "cuda","arch": "sm_120","bytes": 23481594048u64,"tesserax": ">=0.7.4"});
+    let mut small = full.clone();
+    small["auto_select"] = json!(false);
+    let rtx3090 = json!({"backend": "cuda","bytes": 22775047168u64,"tesserax": ">=0.6.6"});
+    let recipes = [
+        index_entry(
+            kimi,
+            spark,
+            6,
+            "exlr8-tessera",
+            "stable",
+            Some(gb10.clone()),
+        ),
+        index_entry(kimi, spark, 3, "exlr8-tessera", "experimental", Some(gb10)),
+        index_entry(qwen, rtx, 1, "exlr8-tessera", "stable", Some(full)),
+        index_entry(qwen, rtx, 1, "exlr8-small-tessera", "stable", Some(small)),
+        index_entry(
+            qwen,
+            ("rtx-3090", "RTX 3090", "rtx3090"),
+            1,
+            "exlr8-tessera",
+            "experimental",
+            Some(rtx3090),
+        ),
+        index_entry(
+            ("glm-5.3", "GLM-5.3"),
+            spark,
+            4,
+            "exlr8-gr8",
+            "retired",
+            None,
+        ),
+    ];
+    json!({
+        "version": 1,
+        "repo": "kindlingai/recipes",
+        "hardware": {
+            "dgx-spark": { "name": "DGX Spark (GB10)", "unit": "Spark", "aliases": ["ASUS GX10", "GB10"] },
+            "rtx-5090": { "name": "RTX 5090", "unit": "GPU", "aliases": [] },
+            "rtx-3090": { "name": "RTX 3090", "unit": "GPU", "aliases": ["RTX 4090"] }
+        },
+        "recipes": recipes
+    }).to_string()
+}
 
 const WEIGHTS_FULL: &str =
     "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@161790ba2d977a2e954fbef3b63a50f693418761";
@@ -179,7 +179,7 @@ fn fixture() -> (PathBuf, Paths) {
     ));
     let _ = fs::remove_dir_all(&dir);
     let files = [
-        ("index.json", INDEX.to_string()),
+        ("index.json", recipe_index()),
         (
             "kimi-k3.1-pro/dgx-spark/6x/exlr8-tessera/recipe.toml",
             kimi(6, 114688, 458752, 4),

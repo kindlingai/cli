@@ -1,15 +1,6 @@
 use super::*;
 use crate::paths::InstallMode;
-use bytes::Bytes;
-use http::{Request, Response, StatusCode};
-use http_body_util::Full;
-use hyper::body::Incoming;
-use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
-use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::net::TcpListener;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -25,75 +16,14 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 async fn start_mock_recipes_server() -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let svc = service_fn(|req: Request<Incoming>| async move {
-                    let path = req.uri().path();
-                    let resp = match path {
-                        "/main/index.json" => Response::builder()
-                            .status(StatusCode::OK)
-                            .body(Full::new(Bytes::from(MOCK_INDEX_JSON)))
-                            .unwrap(),
-                        "/main/demo/rtx-5090/1x/exlr8/recipe.toml" => Response::builder()
-                            .status(StatusCode::OK)
-                            .body(Full::new(Bytes::from(MOCK_RECIPE_TOML)))
-                            .unwrap(),
-                        "/main/demo/rtx-5090/1x/exlr8/.env.example" => Response::builder()
-                            .status(StatusCode::OK)
-                            .body(Full::new(Bytes::from("PORT=8080\n")))
-                            .unwrap(),
-                        "/main/demo/rtx-5090/1x/exlr8/README.md" => Response::builder()
-                            .status(StatusCode::OK)
-                            .body(Full::new(Bytes::from("# Demo Recipe\n")))
-                            .unwrap(),
-                        _ => Response::builder()
-                            .status(StatusCode::NOT_FOUND)
-                            .body(Full::new(Bytes::from("not found")))
-                            .unwrap(),
-                    };
-                    Ok::<_, Infallible>(resp)
-                });
-                let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(io, svc)
-                    .await;
-            });
-        }
-    });
-    (format!("http://127.0.0.1:{port}"), handle)
+    kindling_testkit::serve_recipes(mock_index(), None, MOCK_RECIPE_TOML, "PORT=8080\n").await
 }
 
-const MOCK_INDEX_JSON: &str = r#"{
-  "version": 1,
-  "repo": "kindlingai/recipes",
-  "hardware": {
-    "rtx-5090": { "name": "RTX 5090", "unit": "GPU", "aliases": ["GeForce RTX 5090"] },
-    "mac-mini-m4": { "name": "Mac mini (M4)", "unit": "Mac", "aliases": ["Apple M4"] }
-  },
-  "recipes": [
-    {
-      "id": "demo-rtx-5090",
-      "path": "demo/rtx-5090/1x/exlr8",
-      "url": "https://github.com/kindlingai/recipes/tree/main/demo/rtx-5090/1x/exlr8",
-      "model": "demo",
-      "hardware": "rtx-5090",
-      "hardware_name": "RTX 5090",
-      "count": 1,
-      "variant": "exlr8",
-      "status": "stable",
-      "kindling": {
-        "title": "Demo Model",
-        "variant": "EXLR8",
-        "tessera": { "backend": "cuda", "arch": "sm_120" }
-      }
-    },
-    {
+fn mock_index() -> String {
+    kindling_testkit::recipe_index(
+        Some("sm_120"),
+        &[
+            r#"{
       "id": "demo-rtx-5090-lowram",
       "path": "demo/rtx-5090/1x/lowram",
       "model": "demo",
@@ -105,8 +35,8 @@ const MOCK_INDEX_JSON: &str = r#"{
         "title": "Demo Model (low RAM)",
         "tessera": { "backend": "cuda", "arch": "sm_120", "auto_select": false }
       }
-    },
-    {
+    }"#,
+            r#"{
       "id": "old-retired-recipe",
       "path": "old/mac-mini-m4/1x/base",
       "model": "old",
@@ -118,9 +48,10 @@ const MOCK_INDEX_JSON: &str = r#"{
         "title": "Old Model",
         "tessera": { "backend": "metal" }
       }
-    }
-  ]
-}"#;
+    }"#,
+        ],
+    )
+}
 
 const MOCK_RECIPE_TOML: &str = r#"name = "demo-rtx-5090"
 about = "Demo recipe"

@@ -520,12 +520,12 @@ async fn handle_control_request(
             cfg.settings.port = port;
         }
         if let Some(p2p) = add_req.p2p {
-            cfg.settings.p2p = Some(p2p);
+            cfg.settings.p2p.p2p = Some(p2p);
         }
         if let Some(p2p_seed) = add_req.p2p_seed {
-            cfg.settings.p2p_seed = Some(p2p_seed);
+            cfg.settings.p2p.p2p_seed = Some(p2p_seed);
         }
-        if !cfg.settings.p2p_enabled() && validated.has_p2p_only_weights() {
+        if !cfg.settings.p2p.p2p_enabled() && validated.has_p2p_only_weights() {
             return json_response(
                 StatusCode::BAD_REQUEST,
                 &json!({
@@ -611,7 +611,7 @@ async fn handle_control_request(
             );
         }
 
-        let target = percent_decode(raw_target);
+        let target = crate::recipe::percent_decode(raw_target);
         let _guard = ctx.state_lock.lock().await;
         let mut cfg = match local_config_or_default(&ctx.paths) {
             Ok(c) => c,
@@ -841,34 +841,6 @@ fn percent_encode_segment(input: &str) -> String {
         }
     }
     out
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (from_hex(bytes[i + 1]), from_hex(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn from_hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 mod client;

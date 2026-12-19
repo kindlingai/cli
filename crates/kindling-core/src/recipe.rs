@@ -228,7 +228,7 @@ fn is_valid_weights_revision(rev: &str) -> bool {
     !rev.is_empty() && rev.len() <= 128 && is_hf_segment(rev)
 }
 
-fn percent_decode_magnet_value(input: &str) -> String {
+pub fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -313,7 +313,7 @@ fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
         if k != "xt" && !k.starts_with("xt.") {
             continue;
         }
-        let val = percent_decode_magnet_value(v);
+        let val = percent_decode(v);
         if let Some(rest) = val.strip_prefix("urn:btmh:1220") {
             if rest.len() == 64 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
                 out.v2 = Some(rest.to_ascii_lowercase());

@@ -1,11 +1,11 @@
 use crate::donate::DonateManager;
 use crate::downloads::{DownloadInventory, DownloadManager, in_use_revisions, revisions_cached};
 use crate::guard::{
-    DiskReader, INSTANCE_OOM_SCORE_ADJ, MIN_TESSERAX_LIVE_VERSION, StatvfsDiskReader,
+    DiskReader, FetchTotals, INSTANCE_OOM_SCORE_ADJ, MIN_TESSERAX_LIVE_VERSION, StatvfsDiskReader,
     WEIGHTS_SCAN_INTERVAL, append_cluster_flags, append_knob_flags, append_recipe_args,
     apply_linux_isolation, check_admission, check_disk_space, check_live_disk_space,
-    cleanup_linux_cgroup, dir_size_bytes, is_no_space_error, parse_fetch_progress_line,
-    process_remove_weights, scan_weights_dir, tesserax_supports_live, use_mentat_cluster,
+    cleanup_linux_cgroup, dir_size_bytes, is_no_space_error, process_remove_weights,
+    scan_weights_dir, tesserax_supports_live, use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
 #[cfg(windows)]
@@ -40,7 +40,6 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard, RwLock, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -280,7 +279,7 @@ impl Supervisor {
         shares_host_memory: bool,
         metrics: Arc<MetricsStore>,
     ) -> Arc<Self> {
-        Self::new_inner(
+        Self::with_disk_reader(
             paths,
             tesserax_bin,
             tesserax_version,
@@ -292,29 +291,8 @@ impl Supervisor {
         )
     }
 
-    pub fn with_disk_reader(
-        paths: Paths,
-        tesserax_bin: PathBuf,
-        tesserax_version: String,
-        hardware_supported: bool,
-        total_memory_bytes: u64,
-        disk_reader: Arc<dyn DiskReader>,
-        metrics: Arc<MetricsStore>,
-    ) -> Arc<Self> {
-        Self::new_inner(
-            paths,
-            tesserax_bin,
-            tesserax_version,
-            hardware_supported,
-            total_memory_bytes,
-            true,
-            disk_reader,
-            metrics,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn new_inner(
+    pub fn with_disk_reader(
         paths: Paths,
         tesserax_bin: PathBuf,
         tesserax_version: String,

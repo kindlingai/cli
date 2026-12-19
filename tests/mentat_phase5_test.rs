@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use kindling::PROTOCOL_VERSION;
-use kindling::components::ComponentError;
+use kindling::components::{ComponentError, ManagerDeps};
 use kindling::donate::ComponentResolver;
 use kindling::guard::{append_cluster_flags, tesserax_supports_mentat, use_mentat_cluster};
 use kindling::loader::{LoaderManager, LoaderP2pOptions, build_loader_serve_args};
@@ -14,7 +14,6 @@ use kindling::proto::{
 };
 use kindling::supervisor::validate_cluster_spec;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
@@ -22,8 +21,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Command as StdCommand;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::process::Command as TokioCommand;
 
@@ -64,59 +63,7 @@ fn kindling_bin() -> &'static str {
     env!("CARGO_BIN_EXE_kindling")
 }
 
-fn find_test_binary(name: &str) -> PathBuf {
-    static CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(p) = cache.lock().unwrap().get(name).cloned() {
-        return p;
-    }
-
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let mut cmd = StdCommand::new(&cargo);
-    cmd.args([
-        "test",
-        "--offline",
-        "-p",
-        "kindling-components",
-        "--no-run",
-        "--test",
-        name,
-        "--message-format=json",
-    ])
-    .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if cfg!(not(debug_assertions)) {
-        cmd.arg("--release");
-    }
-
-    let output = cmd
-        .output()
-        .unwrap_or_else(|e| panic!("invoke cargo to locate {name}: {e}"));
-    assert!(
-        output.status.success(),
-        "building {name} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if val.get("reason").and_then(|v| v.as_str()) == Some("compiler-artifact")
-            && val
-                .get("target")
-                .and_then(|t| t.get("name"))
-                .and_then(|v| v.as_str())
-                == Some(name)
-            && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
-        {
-            let p = PathBuf::from(exe);
-            cache.lock().unwrap().insert(name.to_string(), p.clone());
-            return p;
-        }
-    }
-    panic!("could not locate test binary `{name}` in cargo JSON output");
-}
+use kindling_testkit::find_test_binary;
 
 struct StaticComponentResolver {
     bin: PathBuf,
@@ -238,14 +185,14 @@ fn test_manager(paths: &Paths) -> (Arc<MentatManager>, DesiredMentat) {
             "{bind}"
         );
     }
-    let mgr = MentatManager::with_deps(
+    let mgr = MentatManager::with_deps(ManagerDeps::custom(
         paths.clone(),
         "http://127.0.0.1:9".to_string(),
         "metal".to_string(),
         resolver,
         true,
         Arc::new(mock_lan_ifaces),
-    );
+    ));
     (mgr, base_spec)
 }
 
@@ -422,22 +369,22 @@ async fn attach_managers(paths: &Paths) -> (Arc<MentatManager>, Arc<LoaderManage
     let fake_mentatd = find_test_binary("fake_mentatd");
     let fake_loader = find_test_binary("fake_model_loader");
 
-    let mentat = MentatManager::with_deps(
+    let mentat = MentatManager::with_deps(ManagerDeps::custom(
         paths.clone(),
         "http://127.0.0.1:9".to_string(),
         "metal".to_string(),
         Arc::new(StaticComponentResolver { bin: fake_mentatd }),
         true,
         Arc::new(mock_lan_ifaces),
-    );
-    let loader = LoaderManager::with_deps(
+    ));
+    let loader = LoaderManager::with_deps(ManagerDeps::custom(
         paths.clone(),
         "http://127.0.0.1:9".to_string(),
         "metal".to_string(),
         Arc::new(StaticComponentResolver { bin: fake_loader }),
         true,
         Arc::new(mock_lan_ifaces),
-    );
+    ));
     loader.attach_mentat(Arc::clone(&mentat)).await;
     (mentat, loader)
 }

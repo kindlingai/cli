@@ -1,5 +1,64 @@
 use super::*;
 
+async fn assert_rejected(
+    client: &Client,
+    pubkey: &ReleaseKeyring,
+    paths: &Paths,
+    base_url: &str,
+    backend: &str,
+    unsupported: bool,
+) {
+    let err = ensure_with_config(
+        client,
+        base_url,
+        paths,
+        "exlr8enc",
+        "v1",
+        backend,
+        "linux-x64",
+        pubkey,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.is_unsupported(),
+        unsupported,
+        "unexpected component error: {err}"
+    );
+    assert!(!has_any_installed_file(&paths.components_dir()));
+}
+
+async fn reject_mismatch(
+    client: &Client,
+    key: &SigningKey,
+    pubkey: &ReleaseKeyring,
+    label: &str,
+    name: &str,
+    version: &str,
+) {
+    let (root, paths) = temp_paths(label);
+    let manifest = ComponentManifest {
+        name: name.to_string(),
+        version: version.to_string(),
+        assets: BTreeMap::new(),
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let sig_b64 = STANDARD.encode(key.sign(&manifest_bytes).to_bytes());
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        "/dl/components/exlr8enc/v1/manifest.json".to_string(),
+        manifest_bytes,
+    );
+    routes.insert(
+        "/dl/components/exlr8enc/v1/manifest.json.sig".to_string(),
+        sig_b64.into_bytes(),
+    );
+    let (base_url, srv) = spawn_mock_server(routes).await;
+    assert_rejected(client, pubkey, &paths, &base_url, "cuda", false).await;
+    srv.abort();
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn bad_assets_rejected() {
     let key = SigningKey::from_bytes(&[22u8; 32]);
@@ -10,115 +69,33 @@ async fn bad_assets_rejected() {
     // 1. Bad signature
     {
         let (root, paths) = temp_paths("bad-sig");
-        let mut assets = BTreeMap::new();
-        assets.insert(
-            "linux-x64-cuda".to_string(),
+        let manifest = single_asset(
+            "exlr8enc",
+            "v1",
+            "linux-x64-cuda",
             raw_asset(
                 "https://example.invalid/bin".to_string(),
                 sha256_hex(payload),
                 "exlr8enc",
             ),
         );
-        let manifest = ComponentManifest {
-            name: "exlr8enc".to_string(),
-            version: "v1".to_string(),
-            assets,
-        };
         let routes = make_signed_routes("", &key, &manifest, "/bin", payload, true);
         let (base_url, srv) = spawn_mock_server(routes).await;
-        let err = ensure_with_config(
-            &client,
-            &base_url,
-            &paths,
-            "exlr8enc",
-            "v1",
-            "cuda",
-            "linux-x64",
-            &pubkey,
-        )
-        .await
-        .unwrap_err();
-        assert!(!err.is_unsupported());
-        assert!(!has_any_installed_file(&paths.components_dir()));
+        assert_rejected(&client, &pubkey, &paths, &base_url, "cuda", false).await;
         srv.abort();
         let _ = fs::remove_dir_all(&root);
     }
 
-    // 2. Name mismatch
-    {
-        let (root, paths) = temp_paths("name-mismatch");
-        let manifest = ComponentManifest {
-            name: "model-loader".to_string(),
-            version: "v1".to_string(),
-            assets: BTreeMap::new(),
-        };
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-        let sig_b64 = STANDARD.encode(key.sign(&manifest_bytes).to_bytes());
-        let mut routes = BTreeMap::new();
-        routes.insert(
-            "/dl/components/exlr8enc/v1/manifest.json".to_string(),
-            manifest_bytes,
-        );
-        routes.insert(
-            "/dl/components/exlr8enc/v1/manifest.json.sig".to_string(),
-            sig_b64.into_bytes(),
-        );
-        let (base_url, srv) = spawn_mock_server(routes).await;
-        let err = ensure_with_config(
-            &client,
-            &base_url,
-            &paths,
-            "exlr8enc",
-            "v1",
-            "cuda",
-            "linux-x64",
-            &pubkey,
-        )
-        .await
-        .unwrap_err();
-        assert!(!err.is_unsupported());
-        assert!(!has_any_installed_file(&paths.components_dir()));
-        srv.abort();
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    // 3. Version mismatch
-    {
-        let (root, paths) = temp_paths("version-mismatch");
-        let manifest = ComponentManifest {
-            name: "exlr8enc".to_string(),
-            version: "v2".to_string(),
-            assets: BTreeMap::new(),
-        };
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-        let sig_b64 = STANDARD.encode(key.sign(&manifest_bytes).to_bytes());
-        let mut routes = BTreeMap::new();
-        routes.insert(
-            "/dl/components/exlr8enc/v1/manifest.json".to_string(),
-            manifest_bytes,
-        );
-        routes.insert(
-            "/dl/components/exlr8enc/v1/manifest.json.sig".to_string(),
-            sig_b64.into_bytes(),
-        );
-        let (base_url, srv) = spawn_mock_server(routes).await;
-        let err = ensure_with_config(
-            &client,
-            &base_url,
-            &paths,
-            "exlr8enc",
-            "v1",
-            "cuda",
-            "linux-x64",
-            &pubkey,
-        )
-        .await
-        .unwrap_err();
-        assert!(!err.is_unsupported());
-        assert!(!has_any_installed_file(&paths.components_dir()));
-        srv.abort();
-        let _ = fs::remove_dir_all(&root);
-    }
+    reject_mismatch(
+        &client,
+        &key,
+        &pubkey,
+        "name-mismatch",
+        "model-loader",
+        "v1",
+    )
+    .await;
+    reject_mismatch(&client, &key, &pubkey, "version-mismatch", "exlr8enc", "v2").await;
 
     // 4. SHA-256 mismatch
     {
@@ -139,56 +116,11 @@ async fn bad_assets_rejected() {
             version: "v1".to_string(),
             assets,
         };
-        let routes = Arc::new(make_signed_routes(
-            &base_url,
-            &key,
-            &manifest,
-            "/bin/exlr8enc",
-            payload,
-            false,
-        ));
-        let srv = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let routes = Arc::clone(&routes);
-                tokio::spawn(async move {
-                    let svc = service_fn(move |req: Request<Incoming>| {
-                        let routes = Arc::clone(&routes);
-                        async move {
-                            let path = req.uri().path().to_string();
-                            let resp = match routes.get(&path) {
-                                Some(body) => Response::builder()
-                                    .status(StatusCode::OK)
-                                    .body(Full::new(Bytes::from(body.clone())))
-                                    .unwrap(),
-                                None => Response::builder()
-                                    .status(StatusCode::NOT_FOUND)
-                                    .body(Full::new(Bytes::from_static(b"not found")))
-                                    .unwrap(),
-                            };
-                            Ok::<_, Infallible>(resp)
-                        }
-                    });
-                    let _ = auto::Builder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(stream), svc)
-                        .await;
-                });
-            }
-        });
+        let routes =
+            make_signed_routes(&base_url, &key, &manifest, "/bin/exlr8enc", payload, false);
+        let srv = serve_routes(listener, routes);
 
-        let err = ensure_with_config(
-            &client,
-            &base_url,
-            &paths,
-            "exlr8enc",
-            "v1",
-            "cuda",
-            "linux-x64",
-            &pubkey,
-        )
-        .await
-        .unwrap_err();
-        assert!(!err.is_unsupported());
-        assert!(!has_any_installed_file(&paths.components_dir()));
+        assert_rejected(&client, &pubkey, &paths, &base_url, "cuda", false).await;
         srv.abort();
         let _ = fs::remove_dir_all(&root);
     }
@@ -196,36 +128,19 @@ async fn bad_assets_rejected() {
     // 5. Missing platform-backend and platform asset => ComponentError::Unsupported
     {
         let (root, paths) = temp_paths("missing-asset");
-        let mut assets = BTreeMap::new();
-        assets.insert(
-            "linux-arm64-cuda".to_string(),
+        let manifest = single_asset(
+            "exlr8enc",
+            "v1",
+            "linux-arm64-cuda",
             raw_asset(
                 "https://app.kindlingai.dev/dl/components/exlr8enc/v1/bin".to_string(),
                 sha256_hex(payload),
                 "exlr8enc",
             ),
         );
-        let manifest = ComponentManifest {
-            name: "exlr8enc".to_string(),
-            version: "v1".to_string(),
-            assets,
-        };
         let routes = make_signed_routes("", &key, &manifest, "/bin", payload, false);
         let (base_url, srv) = spawn_mock_server(routes).await;
-        let err = ensure_with_config(
-            &client,
-            &base_url,
-            &paths,
-            "exlr8enc",
-            "v1",
-            "rocm",
-            "linux-x64",
-            &pubkey,
-        )
-        .await
-        .unwrap_err();
-        assert!(err.is_unsupported(), "expected Unsupported, got {err}");
-        assert!(!has_any_installed_file(&paths.components_dir()));
+        assert_rejected(&client, &pubkey, &paths, &base_url, "rocm", true).await;
         srv.abort();
         let _ = fs::remove_dir_all(&root);
     }
@@ -275,38 +190,7 @@ async fn latest_falls_back() {
         ptr_sig.into_bytes(),
     );
 
-    let routes = std::sync::Arc::new(routes);
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let routes_clone = std::sync::Arc::clone(&routes);
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let svc = service_fn(move |req: Request<Incoming>| {
-                    let routes_inner = std::sync::Arc::clone(&routes_clone);
-                    async move {
-                        let path = req.uri().path();
-                        let resp = match routes_inner.get(path) {
-                            Some(body) => Response::builder()
-                                .status(StatusCode::OK)
-                                .body(Full::new(Bytes::from(body.clone())))
-                                .unwrap(),
-                            None => Response::builder()
-                                .status(StatusCode::NOT_FOUND)
-                                .body(Full::new(Bytes::from_static(b"not found")))
-                                .unwrap(),
-                        };
-                        Ok::<_, Infallible>(resp)
-                    }
-                });
-                let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(io, svc)
-                    .await;
-            });
-        }
-    });
+    let server = serve_routes(listener, routes);
 
     let client = Client::builder().no_proxy().build().unwrap();
     let bin_path = ensure_with_config(
@@ -435,34 +319,7 @@ async fn accepts_mldsa87_signatures() {
     );
     routes.insert("/assets/tesserax-pq".to_string(), payload.to_vec());
 
-    let routes = std::sync::Arc::new(routes);
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let routes_clone = std::sync::Arc::clone(&routes);
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let svc = service_fn(move |req: Request<Incoming>| {
-                    let routes_inner = std::sync::Arc::clone(&routes_clone);
-                    async move {
-                        let resp = match routes_inner.get(req.uri().path()) {
-                            Some(body) => Response::builder()
-                                .status(StatusCode::OK)
-                                .body(Full::new(Bytes::from(body.clone())))
-                                .unwrap(),
-                            None => Response::builder()
-                                .status(StatusCode::NOT_FOUND)
-                                .body(Full::new(Bytes::from_static(b"not found")))
-                                .unwrap(),
-                        };
-                        Ok::<_, Infallible>(resp)
-                    }
-                });
-                let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(io, svc)
-                    .await;
-            });
-        }
-    });
+    let server = serve_routes(listener, routes);
 
     let client = Client::builder().no_proxy().build().unwrap();
     let bin_path = ensure_with_config(

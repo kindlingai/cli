@@ -45,6 +45,7 @@ tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 toml = "0.8"
 
 [dev-dependencies]
+kindling-testkit = { path = "../kindling-testkit" }
 bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }

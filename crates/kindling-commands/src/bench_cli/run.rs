@@ -31,7 +31,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
         }
         ValidatedTarget::Recipe { target, knobs } => {
             is_endpoint_mode = false;
-            let tesserax_bin = ensure_tesserax_for_bench(&paths, args.tesserax.as_deref()).await?;
+            let tesserax_bin = ensure_tesserax_bin(&paths, args.tesserax.as_deref()).await?;
             crate::machine::use_engine(&tesserax_bin, &paths).await;
             let resolved = resolve_recipe_target(
                 &paths,

@@ -1,4 +1,5 @@
 use self::ensure as ensure_component;
+use crate::loader::IfaceProvider;
 use crate::paths::{Paths, write_atomic};
 use crate::paths::{bin_name, create_mode, is_executable, swap_dir_link};
 use crate::update::{
@@ -12,15 +13,17 @@ use flate2::write::GzEncoder;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::future::Future;
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tar::{Archive, Builder, Header};
+use tokio::sync::{RwLock, watch};
 
 pub const COMPONENT_TESSERAX: &str = "tesserax";
 pub const COMPONENT_MODEL_LOADER: &str = "model-loader";
@@ -830,6 +833,93 @@ fn extract_tarball_binaries(
     }
 
     Ok(hashes)
+}
+
+pub(crate) async fn handle_crash<S>(
+    crash_times: &mut VecDeque<Instant>,
+    stop_rx: &mut watch::Receiver<bool>,
+    state: &RwLock<S>,
+    starting: S,
+    error: S,
+) -> bool {
+    const CRASH_WINDOW: Duration = Duration::from_secs(600);
+    const CRASH_BACKOFF_SECS: [u64; 5] = [2, 4, 8, 16, 32];
+    const MAX_CRASHES_IN_WINDOW: usize = 6;
+    let now = Instant::now();
+    crash_times.push_back(now);
+    while let Some(&front) = crash_times.front() {
+        if now.duration_since(front) > CRASH_WINDOW {
+            crash_times.pop_front();
+        } else {
+            break;
+        }
+    }
+
+    if crash_times.len() >= MAX_CRASHES_IN_WINDOW {
+        *state.write().await = error;
+        return false;
+    }
+
+    *state.write().await = starting;
+    let idx = crash_times
+        .len()
+        .saturating_sub(1)
+        .min(CRASH_BACKOFF_SECS.len() - 1);
+    let delay = Duration::from_secs(CRASH_BACKOFF_SECS[idx]);
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => !*stop_rx.borrow(),
+        _ = stop_rx.changed() => !*stop_rx.borrow(),
+    }
+}
+
+pub struct ManagerDeps {
+    pub(crate) paths: Paths,
+    portal_url: String,
+    backend: String,
+    components: Arc<dyn ComponentResolver>,
+    pub(crate) allow_loopback: bool,
+    pub(crate) iface_provider: IfaceProvider,
+}
+
+impl ManagerDeps {
+    pub(crate) fn new(paths: Paths, portal_url: String, backend: String) -> Self {
+        Self::custom(
+            paths,
+            portal_url,
+            backend,
+            Arc::new(DefaultComponentResolver),
+            cfg!(debug_assertions),
+            Arc::new(crate::net::interfaces),
+        )
+    }
+
+    pub fn custom(
+        paths: Paths,
+        portal_url: String,
+        backend: String,
+        components: Arc<dyn ComponentResolver>,
+        allow_loopback: bool,
+        iface_provider: IfaceProvider,
+    ) -> Self {
+        Self {
+            paths,
+            portal_url: portal_url.trim_end_matches('/').to_string(),
+            backend,
+            components,
+            allow_loopback,
+            iface_provider,
+        }
+    }
+
+    pub(crate) async fn ensure(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<PathBuf, ComponentError> {
+        self.components
+            .ensure_component(&self.portal_url, &self.paths, name, version, &self.backend)
+            .await
+    }
 }
 
 pub trait ComponentResolver: Send + Sync {

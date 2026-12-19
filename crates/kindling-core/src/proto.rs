@@ -564,16 +564,8 @@ pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool
     DEFAULT_HEADROOM_BYTES.min(device_memory_bytes / 2)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DesiredSettings {
-    pub bind: String,
-    pub port: u16,
-    pub headroom_bytes: u64,
-    pub auto_update: bool,
-    #[serde(default)]
-    pub realtime: bool,
-    #[serde(default)]
-    pub playground: bool,
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P2pSettings {
     /// Peer-to-peer downloads toggle (`None` -> enabled by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p: Option<bool>,
@@ -582,7 +574,7 @@ pub struct DesiredSettings {
     pub p2p_seed: Option<bool>,
 }
 
-impl DesiredSettings {
+impl P2pSettings {
     /// Effective peer-to-peer downloads setting (enabled by default).
     pub fn p2p_enabled(&self) -> bool {
         self.p2p.unwrap_or(true)
@@ -594,6 +586,20 @@ impl DesiredSettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredSettings {
+    pub bind: String,
+    pub port: u16,
+    pub headroom_bytes: u64,
+    pub auto_update: bool,
+    #[serde(default)]
+    pub realtime: bool,
+    #[serde(default)]
+    pub playground: bool,
+    #[serde(flatten)]
+    pub p2p: P2pSettings,
+}
+
 impl Default for DesiredSettings {
     fn default() -> Self {
         Self {
@@ -603,8 +609,7 @@ impl Default for DesiredSettings {
             auto_update: true,
             realtime: false,
             playground: false,
-            p2p: None,
-            p2p_seed: None,
+            p2p: P2pSettings::default(),
         }
     }
 }

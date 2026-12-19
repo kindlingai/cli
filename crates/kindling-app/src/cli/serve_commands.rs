@@ -561,10 +561,10 @@ pub(super) async fn cmd_serve(
         cfg.settings.bind = host.clone();
         cfg.settings.port = port;
         if no_p2p {
-            cfg.settings.p2p = Some(false);
+            cfg.settings.p2p.p2p = Some(false);
         }
         if p2p_seed {
-            cfg.settings.p2p_seed = Some(true);
+            cfg.settings.p2p.p2p_seed = Some(true);
         }
         let created = cfg.upsert_instance(LocalInstance {
             id: generate_instance_id(),

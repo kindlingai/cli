@@ -81,7 +81,7 @@ fn parses_subcommands() {
         Commands::Run {
             model,
             prompt,
-            max_model_len,
+            runtime: RuntimeArgs { max_model_len, .. },
             ..
         } => {
             assert_eq!(model.as_deref(), Some("demo-recipe"));
@@ -439,8 +439,11 @@ fn parses_subcommands() {
     assert!(matches!(
         cli.command,
         Commands::Run {
-            no_p2p: true,
-            p2p_seed: false,
+            launch: LaunchArgs {
+                no_p2p: true,
+                p2p_seed: false,
+                ..
+            },
             ..
         }
     ));
@@ -449,8 +452,11 @@ fn parses_subcommands() {
     assert!(matches!(
         cli.command,
         Commands::Serve {
-            no_p2p: false,
-            p2p_seed: true,
+            launch: LaunchArgs {
+                no_p2p: false,
+                p2p_seed: true,
+                ..
+            },
             ..
         }
     ));

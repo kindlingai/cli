@@ -47,11 +47,11 @@ fn sample_recipe(name: &str) -> String {
     )
 }
 
-#[tokio::test]
-async fn socket_serves_commands() {
-    let (dir, paths) = temp_paths("crud", InstallMode::User);
+async fn start_control(
+    dir: &Path,
+    paths: &Paths,
+) -> (PathBuf, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
     let probe = dummy_probe();
-    let metrics = MetricsStore::new();
     let supervisor = Supervisor::new(
         paths.clone(),
         dir.join("nonexistent-tesserax"),
@@ -59,23 +59,19 @@ async fn socket_serves_commands() {
         false,
         probe.inventory.device_memory_bytes,
         probe.inventory.shares_host_memory,
-        metrics,
+        MetricsStore::new(),
     );
-    let active_link: ActiveLink = Arc::new(RwLock::new(None));
-    let local_reload = Arc::new(Notify::new());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
     let ctx = ControlContext::new(
         paths.clone(),
         probe,
         "0.6.11".to_string(),
-        Arc::clone(&supervisor),
-        active_link,
-        local_reload,
+        supervisor,
+        Arc::new(RwLock::new(None)),
+        Arc::new(Notify::new()),
         shutdown_tx.clone(),
     );
     let server = tokio::spawn(run_control_server(ctx, shutdown_rx));
-
     let sock = paths.control_sock_file();
     for _ in 0..50 {
         if is_socket_reachable(&sock).await {
@@ -83,6 +79,13 @@ async fn socket_serves_commands() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    (sock, shutdown_tx, server)
+}
+
+#[tokio::test]
+async fn socket_serves_commands() {
+    let (dir, paths) = temp_paths("crud", InstallMode::User);
+    let (sock, shutdown_tx, server) = start_control(&dir, &paths).await;
     assert!(is_socket_reachable(&sock).await);
 
     // User mode socket must be 0600.
@@ -273,34 +276,7 @@ async fn socket_serves_commands() {
 #[tokio::test]
 async fn system_socket_auth() {
     let (dir, paths) = temp_paths("sysperm", InstallMode::System);
-    let probe = dummy_probe();
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        dir.join("nonexistent-tesserax"),
-        "0.6.11".to_string(),
-        false,
-        probe.inventory.device_memory_bytes,
-        probe.inventory.shares_host_memory,
-        MetricsStore::new(),
-    );
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let ctx = ControlContext::new(
-        paths.clone(),
-        probe,
-        "0.6.11".to_string(),
-        supervisor,
-        Arc::new(RwLock::new(None)),
-        Arc::new(Notify::new()),
-        shutdown_tx.clone(),
-    );
-    let server = tokio::spawn(run_control_server(ctx, shutdown_rx));
-    let sock = paths.control_sock_file();
-    for _ in 0..50 {
-        if is_socket_reachable(&sock).await {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let (sock, shutdown_tx, server) = start_control(&dir, &paths).await;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

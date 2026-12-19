@@ -1069,6 +1069,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "kindling-core",
+ "kindling-testkit",
  "ml-dsa",
  "nix",
  "rand 0.9.5",
@@ -1156,7 +1157,14 @@ dependencies = [
 name = "kindling-testkit"
 version = "0.7.8"
 dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kindling-core",
+ "nix",
+ "reqwest",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
