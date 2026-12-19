@@ -179,23 +179,8 @@ mod imp {
                 .is_some_and(|dir| path.parent() == Some(&dir))
     }
 
-    #[test]
-    fn rejects_unrelated_pipe_owner() {
-        use windows_sys::Win32::Security::{CreateWellKnownSid, SID, WinWorldSid};
-
-        let mut sid = SID::default();
-        let owner = (&raw mut sid).cast();
-        // SAFETY: the one-subauthority Everyone SID fits in SID.
-        unsafe {
-            let mut size = size_of::<SID>() as u32;
-            assert_ne!(
-                CreateWellKnownSid(WinWorldSid, null_mut(), owner, &mut size),
-                0
-            );
-            let err = check_owner(owner, Path::new("control.sock")).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        }
-    }
+    #[cfg(test)]
+    mod imp_test;
 }
 
 pub(crate) use imp::{Listener, ServerStream, connect};
@@ -218,32 +203,4 @@ fn pipe_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn relative_names_scoped() {
-        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        let relative = control_path(Path::new("control.sock")).unwrap();
-        assert_eq!(pipe_name(&relative), pipe_name(&cwd.join("control.sock")));
-        let other = control_path(Path::new("../control.sock")).unwrap();
-        assert_ne!(pipe_name(&relative), pipe_name(&other));
-    }
-
-    #[test]
-    fn name_ignores_case() {
-        let a = pipe_name(Path::new(
-            r"C:\Users\Me\AppData\Local\Kindling\control.sock",
-        ));
-        let b = pipe_name(Path::new(
-            r"c:\users\me\appdata\local\kindling\CONTROL.SOCK",
-        ));
-        assert_eq!(a, b);
-        assert!(a.starts_with(r"\\.\pipe\kindling-"));
-        assert_eq!(a.len(), r"\\.\pipe\kindling-".len() + 16);
-        assert_ne!(
-            a,
-            pipe_name(Path::new(r"C:\ProgramData\Kindling\control.sock"))
-        );
-    }
-}
+mod ipc_test;
