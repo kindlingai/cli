@@ -6,10 +6,12 @@ fn default_headroom_reserve() {
     for gib in [0, 2, 4, 8, 16, 24, 32, 96] {
         assert_eq!(default_headroom_bytes(gib * GIB, false), 0);
     }
-    for gib in [0, 4, 8, 16, 128] {
+    for gib in [0, 4, 8, 16, 25, 128] {
         assert_eq!(default_headroom_bytes(gib * GIB, true), 2 * GIB);
     }
     assert_eq!(default_headroom_bytes(2 * GIB, true), GIB);
+    let m5_device = (11.8 * GIB as f64).round() as u64;
+    assert_eq!(default_headroom_bytes(m5_device, true), 2 * GIB);
 }
 
 #[test]
@@ -52,4 +54,31 @@ fn lend_contract_examples() {
     let desired = serde_json::from_str::<serde_json::Value>(LEND_DESIRED).unwrap();
     let plan: DesiredLend = serde_json::from_value(desired["lend"].clone()).unwrap();
     assert_eq!(serde_json::to_value(plan).unwrap(), desired["lend"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_defaults() {
+    // Accept zero, omitted, or null disk_bytes.
+    let base_inst = serde_json::json!({
+        "instance_id": "aaaa66660001",
+        "start_seq": 1,
+        "catalog_id": "gated-auto",
+        "revision": 1,
+        "workload": "llm",
+        "recipe_toml": kindling_testkit::guard::make_recipe("gated-auto", "gated-auto"),
+        "budget_bytes": 2 * GIB
+    });
+    for disk in [
+        None,
+        Some(serde_json::Value::Null),
+        Some(serde_json::json!(0)),
+    ] {
+        let mut instance = base_inst.clone();
+        if let Some(value) = disk {
+            instance["disk_bytes"] = value;
+        }
+        let decoded: DesiredInstance = serde_json::from_value(instance).unwrap();
+        assert_eq!(decoded.disk_bytes, 0);
+    }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use kindling_core::proto::default_headroom_bytes;
 pub(crate) use kindling_testkit::guard::memory::*;
 pub async fn check_idle(
     sup: &Arc<Supervisor>,

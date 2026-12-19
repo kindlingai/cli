@@ -116,15 +116,3 @@ async fn gated_and_full() {
     retry_cached(&paths, &sup, gated_inst).await;
     cleanup(&sup, &state_dir).await;
 }
-
-#[test]
-fn unit_helpers() {
-    free_memory();
-    cgroup_paths();
-    valid_repos();
-    disk_defaults();
-    fetch_samples();
-    metal_reserve();
-    headroom_defaults();
-    watchdog_thresholds();
-}
