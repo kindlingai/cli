@@ -10,4 +10,5 @@
 <tr><td><a href="kindling-daemon">kindling-daemon/</a></td><td>kindling-daemon</td><td>Portal linking, state synchronization and request routing for Kindling</td></tr>
 <tr><td><a href="kindling-runtime">kindling-runtime/</a></td><td>kindling-runtime</td><td>Workload scheduling, supervision and resource management for Kindling</td></tr>
 <tr><td><a href="kindling-testkit">kindling-testkit/</a></td><td>kindling-testkit</td><td>Shared helpers for Kindling integration tests</td></tr>
+<tr><td><a href="kindling-testkit-processes">kindling-testkit-processes/</a></td><td>kindling-testkit-processes</td><td>Stand-in executables for Kindling process tests</td></tr>
 </table>

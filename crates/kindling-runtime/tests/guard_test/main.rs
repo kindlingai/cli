@@ -22,9 +22,6 @@ use kindling_testkit::guard::{
 };
 use std::fs;
 
-mod admission_test;
-mod live_test;
-mod memory_test;
 use kindling_core::machine::is_supported_backend;
 use kindling_core::paths::write_atomic;
 use kindling_testkit::donate::encoding::{
@@ -44,5 +41,8 @@ use reqwest::Client;
 use std::sync::Arc;
 use tokio::sync::watch;
 
+mod admission_test;
 mod donate_test;
+mod live_test;
 mod loader_test;
+mod memory_test;

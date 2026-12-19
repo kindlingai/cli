@@ -6,11 +6,6 @@ description = "Workload scheduling, supervision and resource management for Kind
 license = "MIT OR Apache-2.0"
 publish = false
 
-[[test]]
-name = "fake_exlr8enc"
-path = "tests/fake_exlr8enc.rs"
-harness = false
-
 [dependencies]
 kindling-components = { path = "../kindling-components" }
 kindling-core = { path = "../kindling-core" }

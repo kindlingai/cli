@@ -1167,6 +1167,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kindling-testkit-processes"
+version = "0.7.8"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

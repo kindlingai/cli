@@ -107,20 +107,13 @@ pub fn find_test_binary(name: &str) -> PathBuf {
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut cmd = Command::new(&cargo);
-    cmd.args([
-        "test",
-        "--offline",
-        "--no-run",
-        "--test",
-        name,
-        "--message-format=json",
-    ])
-    .current_dir(env!("CARGO_MANIFEST_DIR"));
     if name == "fake_exlr8enc" {
-        cmd.args(["-p", "kindling-runtime"]);
+        cmd.args(["build", "-p", "kindling-testkit-processes", "--bin"]);
     } else {
-        cmd.args(["-p", "kindling-components"]);
+        cmd.args(["test", "-p", "kindling-components", "--no-run", "--test"]);
     }
+    cmd.args([name, "--offline", "--message-format=json"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
     if cfg!(not(debug_assertions)) {
         cmd.arg("--release");
     }
