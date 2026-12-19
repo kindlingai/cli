@@ -222,7 +222,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relative_pipe_names_are_scoped_to_the_state_directory() {
+    fn relative_names_scoped() {
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let relative = control_path(Path::new("control.sock")).unwrap();
         assert_eq!(pipe_name(&relative), pipe_name(&cwd.join("control.sock")));
@@ -231,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn pipe_name_is_case_insensitive_and_stable() {
+    fn name_ignores_case() {
         let a = pipe_name(Path::new(
             r"C:\Users\Me\AppData\Local\Kindling\control.sock",
         ));

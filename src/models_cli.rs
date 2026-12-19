@@ -110,7 +110,7 @@ pub fn list_cached_models(paths: &Paths) -> Vec<CachedModel> {
     // 3. <state>/loader/models/*
     let loader_models_root = paths.loader_dir().join("models");
     if let Ok(dir_entries) = fs::read_dir(&loader_models_root) {
-        let catalog_map = crate::loader::read_catalog_name_to_repo(&paths.loader_dir());
+        let catalog_map = crate::loader::read_catalog_repos(&paths.loader_dir());
         for entry in dir_entries.flatten() {
             let model_path = entry.path();
             if !model_path.is_dir() {
@@ -499,7 +499,7 @@ pub fn set_hf_token(paths: &Paths, token: &str) -> Result<PathBuf> {
 }
 
 /// Reads HF token: masked on TTY, silent when piped.
-pub fn read_hf_token_from_stdin(replacing: bool) -> Result<String> {
+pub fn read_stdin_token(replacing: bool) -> Result<String> {
     if io::stdin().is_terminal() {
         let prompt = if replacing {
             "Enter Hugging Face token (replaces existing): "
@@ -519,8 +519,8 @@ pub fn read_hf_token_from_stdin(replacing: bool) -> Result<String> {
 }
 
 /// Reads an HF token into `<state>/hf_token` (mode `0600`).
-pub fn set_hf_token_from_stdin(paths: &Paths) -> Result<PathBuf> {
-    let raw = read_hf_token_from_stdin(false)?;
+pub fn set_stdin_token(paths: &Paths) -> Result<PathBuf> {
+    let raw = read_stdin_token(false)?;
     set_hf_token(paths, &raw)
 }
 
@@ -877,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn list_and_remove_cached_models_across_weights_hf_and_loader() {
+    fn lists_and_removes() {
         let (dir, paths) = temp_paths("ls-rm");
 
         // 1. <state>/weights/kindlingai/alpha
@@ -927,7 +927,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn hf_token_set_status_clear_enforces_0600() {
+    fn token_enforces_0600() {
         let (dir, paths) = temp_paths("hf-token");
 
         let st0 = hf_token_status(&paths);
@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn masked_token_reader_prompts_masks_and_handles_edits_and_bracketed_paste() {
+    fn masked_reader_edits() {
         // Basic paste with bracketed paste sequences and Enter.
         let mut out = Vec::new();
         let input = b"\x1b[200~hf_abc123\x1b[201~\r";
@@ -980,7 +980,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn hf_token_status_reports_configured_when_file_is_unreadable_non_empty() {
+    fn unreadable_is_configured() {
         let (dir, paths) = temp_paths("hf-token-unreadable");
         let token_path = set_hf_token(&paths, "hf_secret_unreadable_12345").unwrap();
         fs::set_permissions(&token_path, fs::Permissions::from_mode(0o000)).unwrap();
@@ -998,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn weights_dir_set_normalizes_hf_subdir_and_reuses_existing_models() {
+    fn normalizes_weights_dir() {
         let (dir, paths) = temp_paths("weights-dir");
         let external = dir.join("existing-tessera");
         let hf_repo = external.join("hf").join("kindlingai").join("qwen4-test");
@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn check_p2p_required_handles_p2p_only_and_dual_recipes() {
+    fn p2p_requirement_check() {
         let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let rev = "1111111111111111111111111111111111111111";
         let p2p_only = format!(
@@ -1055,7 +1055,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pull_model_errors_gracefully_for_p2p_only_with_no_p2p() {
+    async fn pull_needs_p2p() {
         let (dir, paths) = temp_paths("pull-no-p2p");
         let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let recipe_path = dir.join("p2p-only.toml");

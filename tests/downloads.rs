@@ -165,7 +165,7 @@ fn pin(id: &str, rev: &str, remove: bool) -> DownloadPin {
 }
 
 #[tokio::test]
-async fn pin_downloads_into_managed_cache_and_unpin_keeps_files() {
+async fn unpin_keeps_files() {
     let rig = Rig::start("ready", &[("FAKE_FETCH_WRITE", "8192")]);
     // An empty inventory is still an inventory, never "unsupported".
     let inv = rig.mgr.inventory().await;
@@ -197,7 +197,7 @@ async fn pin_downloads_into_managed_cache_and_unpin_keeps_files() {
 }
 
 #[tokio::test]
-async fn removal_waits_for_in_use_then_purges_only_that_revision() {
+async fn removal_waits_idle() {
     let rig = Rig::start("remove", &[]);
     for rev in [REV, OTHER] {
         fs::create_dir_all(rig.rev_dir(rev)).unwrap();
@@ -259,7 +259,7 @@ async fn removal_waits_for_in_use_then_purges_only_that_revision() {
 }
 
 #[tokio::test]
-async fn failed_download_reports_safe_error_and_never_ready() {
+async fn failed_never_ready() {
     let rig = Rig::start(
         "fail",
         &[(
@@ -287,7 +287,7 @@ async fn failed_download_reports_safe_error_and_never_ready() {
 }
 
 #[tokio::test]
-async fn unpinning_cancels_a_running_download() {
+async fn unpin_cancels_download() {
     let rig = Rig::start(
         "cancel",
         &[

@@ -543,11 +543,11 @@ pub struct SystemMemoryTelemetry;
 
 impl MemoryTelemetry for SystemMemoryTelemetry {
     fn vram_used_mib(&self, backend: &str) -> Option<u64> {
-        sample_vram_used_mib_sync(backend)
+        sample_vram_mib(backend)
     }
 
     fn gpu_free_bytes(&self, backend: &str) -> Option<u64> {
-        sample_gpu_free_bytes_sync(backend)
+        sample_gpu_free(backend)
     }
 }
 
@@ -1289,7 +1289,7 @@ fn eval_json_value(
     }
 }
 
-pub fn sample_vram_used_mib_sync(backend: &str) -> Option<u64> {
+pub fn sample_vram_mib(backend: &str) -> Option<u64> {
     match backend {
         "cuda" => {
             let out = std::process::Command::new("nvidia-smi")
@@ -1331,13 +1331,13 @@ pub fn sample_vram_used_mib_sync(backend: &str) -> Option<u64> {
                 return None;
             }
             let stdout = String::from_utf8(out.stdout).ok()?;
-            parse_ioreg_in_use_bytes(&stdout).map(|b| b / (1024 * 1024))
+            parse_ioreg_used(&stdout).map(|b| b / (1024 * 1024))
         }
         _ => None,
     }
 }
 
-pub fn parse_ioreg_in_use_bytes(stdout: &str) -> Option<u64> {
+pub fn parse_ioreg_used(stdout: &str) -> Option<u64> {
     const KEY: &str = "\"In use system memory\"";
     let mut rest = stdout;
     let mut max_b: Option<u64> = None;
@@ -1359,7 +1359,7 @@ pub fn parse_ioreg_in_use_bytes(stdout: &str) -> Option<u64> {
     max_b
 }
 
-pub fn sample_gpu_free_bytes_sync(backend: &str) -> Option<u64> {
+pub fn sample_gpu_free(backend: &str) -> Option<u64> {
     match backend {
         "cuda" => {
             let out = std::process::Command::new("nvidia-smi")

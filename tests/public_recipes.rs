@@ -218,7 +218,7 @@ fn ids(index: &RecipeIndex, filters: &ListFilters) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn multi_node_tiers_stay_separate_and_resolve_to_their_own_recipe() {
+async fn tiers_stay_separate() {
     let (dir, paths) = fixture();
     let repo = repo_arg(&dir);
     let index = fetch_index(&paths, Some(&repo), None).await.unwrap();
@@ -320,7 +320,7 @@ async fn multi_node_tiers_stay_separate_and_resolve_to_their_own_recipe() {
 }
 
 #[tokio::test]
-async fn manual_variants_are_listed_and_fetchable_but_never_auto_selected() {
+async fn manual_never_auto() {
     let (dir, paths) = fixture();
     let repo = repo_arg(&dir);
     let index = fetch_index(&paths, Some(&repo), None).await.unwrap();
@@ -392,7 +392,7 @@ async fn manual_variants_are_listed_and_fetchable_but_never_auto_selected() {
 }
 
 #[tokio::test]
-async fn named_profiles_and_host_ram_fallback_survive_flattening() {
+async fn profiles_survive_flattening() {
     let (dir, paths) = fixture();
     let repo = repo_arg(&dir);
     let resolved = resolve_recipe_target(

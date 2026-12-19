@@ -344,7 +344,7 @@ fn unpack_tarball_into(tarball_bytes: &[u8], stage_dir: &Path) -> Result<()> {
             bail!("unexpected non-file entry in release archive");
         }
         let rel_path = entry.path().context("invalid entry path in archive")?;
-        let name = extract_safe_top_level_name(&rel_path)?;
+        let name = safe_top_name(&rel_path)?;
         saw_kindling |= name == KINDLING_BIN;
 
         let out_path = stage_dir.join(name);
@@ -366,7 +366,7 @@ fn unpack_tarball_into(tarball_bytes: &[u8], stage_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extract_safe_top_level_name(path: &Path) -> Result<&'static str> {
+fn safe_top_name(path: &Path) -> Result<&'static str> {
     let mut comps = Vec::new();
     for comp in path.components() {
         match comp {
@@ -778,7 +778,7 @@ pub async fn run_update_watcher(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn run_update_watcher_with_config(
+pub async fn watch_with_config(
     client: Client,
     portal_url: String,
     paths: Paths,
@@ -793,7 +793,7 @@ pub async fn run_update_watcher_with_config(
     shutdown_rx: watch::Receiver<bool>,
 ) {
     let origin = detect_install_origin(&paths);
-    run_update_watcher_with_origin(
+    watch_with_origin(
         client,
         portal_url,
         paths,
@@ -812,7 +812,7 @@ pub async fn run_update_watcher_with_config(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn run_update_watcher_with_origin(
+pub async fn watch_with_origin(
     client: Client,
     portal_url: String,
     paths: Paths,

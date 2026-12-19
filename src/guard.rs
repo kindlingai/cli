@@ -348,7 +348,7 @@ pub fn live_free_fits(need: u64, headroom_bytes: u64, probe: &MachineProbe) -> b
 }
 
 /// Metal-aware (c), as tessera's `frontend/command/src/size.rs`.
-pub fn live_free_fits_for_admission(
+pub fn fits_live_free(
     need: u64,
     headroom_bytes: u64,
     active_budget_sum: u64,
@@ -435,7 +435,7 @@ pub fn evaluate_size_admission(
         }
     }
 
-    let (fits, eff_free, eff_headroom) = live_free_fits_for_admission(
+    let (fits, eff_free, eff_headroom) = fits_live_free(
         size_out.need,
         headroom_bytes,
         active_budget_sum,
@@ -836,7 +836,7 @@ pub fn scan_weights_dir(paths: &Paths) -> BTreeMap<String, u64> {
 
     let loader_models_root = paths.loader_dir().join("models");
     if let Ok(entries) = fs::read_dir(&loader_models_root) {
-        let catalog_map = crate::loader::read_catalog_name_to_repo(&paths.loader_dir());
+        let catalog_map = crate::loader::read_catalog_repos(&paths.loader_dir());
         for entry in entries.flatten() {
             let model_path = entry.path();
             if !model_path.is_dir() {
@@ -922,7 +922,7 @@ fn delete_loader_weights(paths: &Paths, model_name: &str) -> bool {
     if crate::loader::delete_loader_request_sync(&loader_dir, model_name) {
         removed = true;
     }
-    for req_name in crate::loader::find_loader_requests_for_model_sync(&loader_dir, model_name) {
+    for req_name in crate::loader::find_loader_requests(&loader_dir, model_name) {
         if req_name != model_name
             && crate::loader::delete_loader_request_sync(&loader_dir, &req_name)
         {
@@ -1022,9 +1022,7 @@ pub async fn run_watchdog_with_donate(
                     low_streak = 0;
                     continue;
                 }
-                let evicted = supervisor
-                    .stop_newest_for_low_memory(WATCHDOG_STOP_GRACE)
-                    .await;
+                let evicted = supervisor.stop_newest(WATCHDOG_STOP_GRACE).await;
                 if let Some(id) = evicted {
                     eprintln!(
                         "kindling: watchdog evicted {id} for low_memory (avail={avail}, threshold={threshold}, headroom={headroom})"
@@ -1207,7 +1205,7 @@ mod tests {
     }
 
     #[test]
-    fn admission_allows_knob_raised_need_when_machine_capacity_and_live_free_fit() {
+    fn raised_need_fits() {
         let probe = rtx_3090_probe(22);
         let size = size_output(18, 22);
         let knobs = InstanceKnobs {
@@ -1241,7 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn admission_rejects_knob_raised_need_with_no_fit_when_exceeding_capacity_or_free() {
+    fn raised_need_rejected() {
         let probe = rtx_3090_probe(23);
         let knobs = InstanceKnobs {
             max_model_len: Some(65536),
@@ -1281,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn admission_preserves_budget_exceeded_when_no_numeric_knob_overridden() {
+    fn keeps_budget_exceeded() {
         let probe = rtx_3090_probe(22);
         let size = size_output(18, 22);
 
@@ -1312,7 +1310,7 @@ mod tests {
     }
 
     #[test]
-    fn knob_args_forward_default_reasoning_effort() {
+    fn knobs_forward_effort() {
         let knobs = InstanceKnobs {
             slots: Some(2),
             default_reasoning_effort: Some("high".to_string()),

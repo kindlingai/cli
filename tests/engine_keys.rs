@@ -6,7 +6,7 @@ use kindling::paths::{Paths, set_mode};
 use kindling::recipe::validate_recipe;
 
 #[tokio::test]
-async fn installed_engine_keys_are_the_allowlist() {
+async fn engine_keys_allowlisted() {
     let recipe = |extra: &str| {
         format!(
             "name = \"t\"\n\n[weights]\nhf = \"kindlingai/test@0123456789abcdef0123456789abcdef01234567\"\n{extra}"

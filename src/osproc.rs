@@ -125,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restart_delay_resets_doubles_and_caps() {
+    fn restart_delay_backoff() {
         let s = Duration::from_secs;
         assert_eq!(next_restart_delay(s(32), s(60)), s(2));
         let mut d = s(2);

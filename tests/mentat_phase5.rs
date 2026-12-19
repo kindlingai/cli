@@ -151,7 +151,7 @@ fn cmd_args(cmd: &TokioCommand) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn mentat_manager_network_security_and_secret_lifecycle() {
+async fn manager_secret_lifecycle() {
     let (root, paths) = temp_paths("mgr-sec");
     let fake_mentatd = find_test_binary("fake_mentatd");
     let resolver = Arc::new(StaticComponentResolver { bin: fake_mentatd });
@@ -304,7 +304,7 @@ async fn mentat_manager_network_security_and_secret_lifecycle() {
 }
 
 #[tokio::test]
-async fn loader_argv_switches_between_mentat_and_static_discovery() {
+async fn loader_discovery_argv() {
     let store = Path::new("/tmp/loader-store");
     let catalog = Path::new("/tmp/loader-store/catalog.toml");
     let listen: SocketAddrV4 = "192.168.1.10:7762".parse().unwrap();
@@ -470,7 +470,7 @@ async fn loader_argv_switches_between_mentat_and_static_discovery() {
 }
 
 #[test]
-fn cli_mesh_init_up_status_down_and_loader_subcommands() {
+fn mesh_subcommands() {
     let (root, paths) = temp_paths("cli-mesh");
     let fake_mentatd = find_test_binary("fake_mentatd");
     let fake_loader = find_test_binary("fake_model_loader");
@@ -658,7 +658,7 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
 }
 
 #[test]
-fn append_cluster_flags_gates_mentat_on_tesserax_0612_and_falls_back_on_0611() {
+fn gates_mentat_flags() {
     assert!(!tesserax_supports_mentat("0.6.11"));
     assert!(tesserax_supports_mentat("0.6.12"));
     assert!(tesserax_supports_mentat("v0.6.12"));
@@ -762,7 +762,7 @@ fn append_cluster_flags_gates_mentat_on_tesserax_0612_and_falls_back_on_0611() {
 }
 
 #[test]
-fn proto_wire_compatibility_keeps_protocol_v1_and_redacts_secret_debug() {
+fn proto_stays_compatible() {
     assert_eq!(PROTOCOL_VERSION, "1");
 
     // Legacy DesiredState JSON without `mentat` field still deserializes cleanly.

@@ -852,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_parse_merges_tail_and_drops_broken_histograms() {
+    fn voice_parse_merges() {
         let cum = [1, 3, 3, 6, 6, 7, 7, 8, 8, 10, 12, 15];
         let v = parse_prometheus_voice(&voice_text(cum, 40, 2, 5));
         // Cells 3s..5s and 5s..+Inf merge: 15 - 10.
@@ -898,7 +898,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cached_prompt_tokens_diff_like_prompt_and_stay_within_prompt() {
+    async fn cached_tokens_diff() {
         let body = Arc::new(Mutex::new(String::new()));
         let (port, server) = spawn_body_server(Arc::clone(&body)).await;
         let store = MetricsStore::new();
@@ -960,7 +960,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn voice_deltas_survive_partial_scrapes_and_resets() {
+    async fn voice_survives_resets() {
         let body = Arc::new(Mutex::new(String::new()));
         let (port, server) = spawn_body_server(Arc::clone(&body)).await;
         let store = MetricsStore::new();
@@ -1010,7 +1010,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_count_only_completed_realtime_upgrades() {
+    async fn counts_completed_sessions() {
         let store = MetricsStore::new();
         let t_ms = (bucket_start_for(1_700_001_000) + 10) * 1000;
         for (route, status) in [
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ttfb_hist_records_only_some_2xx() {
+    async fn ttfb_only_2xx() {
         let store = MetricsStore::new();
         let bucket_s = bucket_start_for(1_700_001_000);
         let t_ms = (bucket_s + 10) * 1000;
@@ -1106,7 +1106,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn busy_intervals_merge_concurrent_streaming_and_non_streaming() {
+    async fn busy_intervals_merge() {
         let store = MetricsStore::new();
         let bucket_s = bucket_start_for(1_700_001_000);
         let base_ms = (bucket_s + 10) * 1000;
@@ -1133,7 +1133,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn token_attribution_prefers_active_current_bucket_over_older_bucket() {
+    async fn prefers_current_bucket() {
         let prompt = Arc::new(AtomicU64::new(100));
         let generation = Arc::new(AtomicU64::new(200));
         let (port, server) =
@@ -1198,7 +1198,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scrape_and_unregister_captures_final_tokens_before_removal() {
+    async fn captures_final_tokens() {
         let prompt = Arc::new(AtomicU64::new(50));
         let generation = Arc::new(AtomicU64::new(120));
         let (port, server) =

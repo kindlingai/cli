@@ -352,7 +352,7 @@ pub fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
 }
 
 /// `[config]` child key: `<seg>` or `<seg>/<seg>`, `[A-Za-z0-9._-]`, alnum first.
-pub fn is_valid_config_file_key(key: &str) -> bool {
+pub fn is_config_key(key: &str) -> bool {
     match key.split_once('/') {
         None => is_hf_segment(key),
         Some((dir, file)) => !file.contains('/') && is_hf_segment(dir) && is_hf_segment(file),
@@ -1006,7 +1006,7 @@ fn check_live(serve: &toml::Table, extra: &toml::Table, ctx: &str) -> Result<boo
 
 fn validate_config_table(config: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
     for (k, v) in config {
-        if !is_valid_config_file_key(k) {
+        if !is_config_key(k) {
             return Err(RecipeError::new(format!(
                 "config key `{k}` at `{ctx}` must be a 1- or 2-segment safe identifier"
             )));

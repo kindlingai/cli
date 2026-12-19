@@ -4,7 +4,7 @@ use crate::components::{COMPONENT_EXLR8ENC, COMPONENT_MODEL_LOADER, ensure as en
 use crate::control::{client_reload, is_socket_reachable};
 use crate::donate::campfire_url as default_campfire_url;
 use crate::local_state::{
-    LocalDonate, is_linked, load_local_config, load_or_default_local_config, save_local_config,
+    LocalDonate, is_linked, load_local_config, local_config_or_default, save_local_config,
 };
 use crate::machine::{apply_gpu_env_passthrough, detect_backend_native, is_supported_gpu_backend};
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
@@ -169,7 +169,7 @@ pub async fn resolve_campfire_key(
             .map(str::trim)
             .filter(|s| s.starts_with("kdu_"))
         {
-            let exchanged = exchange_cli_token_for_campfire_key(client, campfire_url, cli_token)
+            let exchanged = exchange_cli_token(client, campfire_url, cli_token)
                 .await
                 .with_context(|| {
                     format!(
@@ -205,7 +205,7 @@ pub async fn resolve_campfire_key(
     )
 }
 
-pub async fn exchange_cli_token_for_campfire_key(
+pub async fn exchange_cli_token(
     client: &Client,
     campfire_url: &str,
     cli_token: &str,
@@ -705,7 +705,7 @@ pub async fn configure_local_donate_on(
     };
 
     paths.ensure_layout()?;
-    let mut cfg = load_or_default_local_config(paths)?;
+    let mut cfg = local_config_or_default(paths)?;
     let existing_version = cfg
         .donate
         .as_ref()
@@ -760,7 +760,7 @@ pub async fn configure_local_donate_off(paths: &Paths) -> Result<DonateStatusVie
             "This machine is linked to Kindling Portal. Disable idle donation in Portal settings."
         );
     }
-    let mut cfg = load_or_default_local_config(paths)?;
+    let mut cfg = local_config_or_default(paths)?;
     if let Some(ref mut d) = cfg.donate {
         d.enabled = false;
     } else {

@@ -296,7 +296,7 @@ impl TuneManager {
                 error_message: Some(err.clone()),
             };
             if let Some(ref url) = finish_url {
-                let _ = post_finish_with_retry(&self.client, url, &token, &payload).await;
+                let _ = post_finish_retrying(&self.client, url, &token, &payload).await;
             }
             self.finish_run_tracking(&run_id).await;
             self.supervisor.sync_wake.notify_one();
@@ -763,7 +763,7 @@ impl TuneManager {
             error_message: Some(error_message),
         };
         if let Some(url) = finish_url {
-            let _ = post_finish_with_retry(&self.client, url, token, &payload).await;
+            let _ = post_finish_retrying(&self.client, url, token, &payload).await;
         }
         self.finish_run_tracking(run_id).await;
         self.supervisor.sync_wake.notify_one();
@@ -781,7 +781,7 @@ impl TuneManager {
         payload: FinishPayload,
     ) {
         let auto_applied = match finish_url {
-            Some(url) => post_finish_with_retry(&self.client, url, token, &payload).await,
+            Some(url) => post_finish_retrying(&self.client, url, token, &payload).await,
             None => false,
         };
 
@@ -996,7 +996,7 @@ pub fn is_valid_run_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn is_valid_relative_api_path(path: &str) -> bool {
+fn is_api_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with("//")
         && !path.contains("..")
@@ -1008,17 +1008,17 @@ fn validate_tune_job(job: &DesiredTuneJob) -> Result<(), String> {
     if !is_valid_run_id(&job.run_id) {
         return Err(format!("invalid run_id `{}`", job.run_id));
     }
-    if !is_valid_relative_api_path(&job.ws_path) {
+    if !is_api_path(&job.ws_path) {
         return Err(format!("invalid ws_path `{}`", job.ws_path));
     }
-    if !is_valid_relative_api_path(&job.finish_path) {
+    if !is_api_path(&job.finish_path) {
         return Err(format!("invalid finish_path `{}`", job.finish_path));
     }
     Ok(())
 }
 
 pub fn tune_ws_url(portal_url: &str, ws_path: &str) -> Option<String> {
-    if !is_valid_relative_api_path(ws_path) {
+    if !is_api_path(ws_path) {
         return None;
     }
     let trimmed = portal_url.trim().trim_end_matches('/');
@@ -1032,7 +1032,7 @@ pub fn tune_ws_url(portal_url: &str, ws_path: &str) -> Option<String> {
 }
 
 pub fn tune_http_url(portal_url: &str, path: &str) -> Option<String> {
-    if !is_valid_relative_api_path(path) {
+    if !is_api_path(path) {
         return None;
     }
     let trimmed = portal_url.trim().trim_end_matches('/');
@@ -1328,7 +1328,7 @@ fn read_non_empty_file(path: &Path) -> Option<String> {
     }
 }
 
-async fn post_finish_with_retry(
+async fn post_finish_retrying(
     client: &Client,
     url: &str,
     token: &str,
@@ -1687,7 +1687,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_run_id_and_builds_urls() {
+    fn validates_run_id() {
         assert!(is_valid_run_id("tr_abc123-XYZ"));
         assert!(!is_valid_run_id(""));
         assert!(!is_valid_run_id("../escape"));
@@ -1709,7 +1709,7 @@ mod tests {
     }
 
     #[test]
-    fn collector_extracts_done_and_fallback_stats() {
+    fn collector_extracts_stats() {
         let mut c = TuneCollector::default();
         c.observe(
             "init",

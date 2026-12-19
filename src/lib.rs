@@ -84,13 +84,10 @@ pub fn portal_url() -> String {
 
 /// Finds `tesserax`: explicit/env, components, legacy sibling, then `PATH`.
 pub fn resolve_tesserax_bin(paths: &paths::Paths) -> Option<PathBuf> {
-    resolve_tesserax_bin_with_override(paths, None)
+    resolve_bin_with(paths, None)
 }
 
-pub fn resolve_tesserax_bin_with_override(
-    paths: &paths::Paths,
-    explicit: Option<&Path>,
-) -> Option<PathBuf> {
+pub fn resolve_bin_with(paths: &paths::Paths, explicit: Option<&Path>) -> Option<PathBuf> {
     let env_override = std::env::var(TESSERAX_BIN_ENV)
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -209,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_tesserax_bin_follows_precedence_order() {
+    fn bin_precedence_order() {
         let base = temp_dir("tesserax-prec");
         let state = base.join("state");
         let paths = Paths::with_root(state, InstallMode::User);
@@ -291,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_installed_tesserax_version_prefers_component_current_over_compiled() {
+    fn prefers_current_version() {
         let base = temp_dir("tesserax-ver");
         let state = base.join("state");
         let paths = Paths::with_root(state, InstallMode::User);

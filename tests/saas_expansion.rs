@@ -267,7 +267,7 @@ fn make_test_ctx(prefix: &str, tesserax: PathBuf) -> (PathBuf, ProxyContext) {
 }
 
 #[test]
-fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
+fn validates_cluster_spec() {
     // Valid moe/sums/sum_wire values.
     for moe in ["ep", "tp", "ep+1", "ep+16", "tp2", "tp12"] {
         let toml = format!(
@@ -370,7 +370,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
 }
 
 #[tokio::test]
-async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_invalid_peer() {
+async fn two_daemon_cluster() {
     let (p0, p1) = pick_cluster_ports();
     let peers = vec![format!("127.0.0.1:{p0}"), format!("127.0.0.1:{p1}")];
 
@@ -804,7 +804,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn portal_desired_profile_must_exist_in_recipe() {
+async fn desired_profile_exists() {
     let dir = temp_state_dir("portal-profile");
     let paths = Paths::with_root(dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -835,7 +835,7 @@ async fn portal_desired_profile_must_exist_in_recipe() {
 }
 
 #[tokio::test]
-async fn ws_instant_control_wakes_sync_within_one_second_and_tears_down_on_revoke() {
+async fn ws_control_wakes() {
     let state_dir = temp_state_dir("ws-wake");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1079,7 +1079,7 @@ async fn ws_instant_control_wakes_sync_within_one_second_and_tears_down_on_revok
 }
 
 #[tokio::test]
-async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
+async fn realtime_ws_proxy() {
     let (ctx_dir, ctx) = make_test_ctx("realtime-ctx", fake_tesserax_bin());
     fs::write(ctx_dir.join("fake-realtime"), b"").unwrap();
     let proxy_port = pick_free_port();
@@ -1240,7 +1240,7 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
 }
 
 #[tokio::test]
-async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignores_off_lan() {
+async fn lan_router_forwards() {
     let tesserax = fake_tesserax_bin();
     let (dir_a, ctx_a) = make_test_ctx("router-a", tesserax.clone());
     let (dir_b, ctx_b) = make_test_ctx("router-b", tesserax);
@@ -1508,7 +1508,7 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
 }
 
 #[tokio::test]
-async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
+async fn playground_cors_preflight() {
     let (state_dir, ctx) = make_test_ctx("cors", PathBuf::from("/nonexistent/tesserax"));
     let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 51234);
     let allowed_origin = portal_origin();

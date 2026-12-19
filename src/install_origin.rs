@@ -98,7 +98,7 @@ pub fn detect_install_origin_with(
         if is_npm_path(&resolved) {
             return InstallOrigin::Npm;
         }
-        if is_under_self_managed_dirs(&resolved, paths) {
+        if in_managed_dirs(&resolved, paths) {
             return InstallOrigin::SelfManaged;
         }
     }
@@ -131,7 +131,7 @@ fn is_npm_path(path: &Path) -> bool {
     s.contains("node_modules/@kindlingai/cli")
 }
 
-fn is_under_self_managed_dirs(exe: &Path, paths: &Paths) -> bool {
+fn in_managed_dirs(exe: &Path, paths: &Paths) -> bool {
     let versions_raw = paths.versions_dir();
     let versions_canon = canonical_or_raw(&versions_raw);
     let current_raw = paths.current_dir();
@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_homebrew_paths_and_upgrade_command() {
+    fn detects_homebrew_paths() {
         let (root, paths) = temp_paths("brew");
         for path in [
             "/opt/homebrew/Cellar/kindling/0.3.0/bin/kindling",
@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_npm_paths_and_env() {
+    fn detects_npm() {
         let (root, paths) = temp_paths("npm");
         let npm_exe =
             Path::new("/usr/local/lib/node_modules/@kindlingai/cli-darwin-arm64/bin/kindling");
@@ -199,7 +199,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_service_cannot_opt_into_replacing_the_machine_cli() {
+    fn service_keeps_cli() {
         let (root, user) = temp_paths("service");
         let exe = user.versions_dir().join("1.0.0").join("kindling.exe");
         let service = Paths::with_root(root.clone(), InstallMode::System);
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_self_managed_under_versions_dir_and_metadata_fallback() {
+    fn detects_self_managed() {
         let (root, paths) = temp_paths("self");
         let ver_dir = paths.versions_dir().join("0.3.0");
         fs::create_dir_all(&ver_dir).unwrap();

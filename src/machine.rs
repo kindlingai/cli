@@ -97,7 +97,7 @@ pub fn detect_backend_from_fs(
         return "rocm";
     }
     // Intel: a `renderD*` node with PCI vendor `0x8086`.
-    if has_intel_drm_render_node(dev_dir, sys_drm_dir) {
+    if has_intel_node(dev_dir, sys_drm_dir) {
         return "intel";
     }
 
@@ -116,7 +116,7 @@ fn has_nvidia_device(dev_dir: &Path) -> bool {
     })
 }
 
-fn has_intel_drm_render_node(dev_dir: &Path, sys_drm_dir: &Path) -> bool {
+fn has_intel_node(dev_dir: &Path, sys_drm_dir: &Path) -> bool {
     let dri_dir = dev_dir.join("dri");
     let Ok(entries) = std::fs::read_dir(&dri_dir) else {
         return false;
@@ -601,7 +601,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn loader_probe_requires_successful_owner_advertisement() {
+    async fn probe_needs_advertisement() {
         let root = temp_root("loader-probe");
         let bin = root.join("tesserax");
         let current = root.join("current");
@@ -634,7 +634,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn workload_routes_come_from_engine_cli_json() {
+    async fn routes_from_cli() {
         use crate::surface::WorkloadRoutes;
 
         let root = temp_root("cli-json-routes");
@@ -669,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_backend_macos_arm64_returns_metal() {
+    fn macos_detects_metal() {
         let root = temp_root("macos");
         let got = detect_backend_from_fs(
             "macos",
@@ -683,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_backend_linux_probes_cuda_rocm_intel_and_host() {
+    fn linux_probes_backends() {
         let root = temp_root("linux");
         let dev = root.join("dev");
         let sys = root.join("sys");
@@ -741,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn longest_mount_prefers_deepest_prefix() {
+    fn longest_mount_wins() {
         let mounts = [
             (Path::new("/"), 1u64),
             (Path::new("/data"), 2),
@@ -758,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_backend_native_returns_known_value() {
+    fn native_backend_known() {
         let backend = detect_backend_native();
         assert!(matches!(
             backend,
@@ -767,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn base_env_sets_home_and_system_path_only() {
+    fn base_env_minimal() {
         let home = Path::new("kindling-home");
         let mut cmd = std::process::Command::new("x");
         apply_base_env(&mut cmd, home);
@@ -787,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_env_pass_through_includes_k8s_device_plugin_vars() {
+    fn passes_k8s_vars() {
         for var in [
             "CUDA_VISIBLE_DEVICES",
             "NVIDIA_VISIBLE_DEVICES",
@@ -804,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_tesserax_env_propagates_p2p_vars() {
+    fn env_propagates_p2p() {
         let root = temp_root("p2p-env");
         let paths = Paths::with_root(root.clone(), crate::paths::InstallMode::User);
         let envs_of = |p2p: P2pEnv| {

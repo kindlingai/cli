@@ -103,7 +103,7 @@ pub fn warn_if_root_link(paths: &Paths) {
 }
 
 /// Links directly with a `kdu_*` user CLI token.
-pub async fn link_machine_with_user_token(
+pub async fn link_with_token(
     client: &Client,
     portal_url: &str,
     paths: &Paths,
@@ -190,7 +190,7 @@ pub async fn link_machine_with_user_token(
 
 /// Archives `<state>/local.toml` to `<state>/local.toml.adopted` after Portal adopts
 /// running local instances.
-pub fn archive_local_config_adopted(paths: &Paths) -> Result<bool> {
+pub fn archive_adopted_config(paths: &Paths) -> Result<bool> {
     let src = paths.local_state_file();
     if !src.exists() {
         return Ok(false);

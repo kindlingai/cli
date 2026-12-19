@@ -28,7 +28,7 @@ fn kindling_bin() -> &'static str {
 }
 
 #[test]
-fn cli_components_status_and_verify_output() {
+fn components_status_output() {
     let (root, paths) = temp_state_dir("status-verify");
 
     // Empty state: lists 5 components, verify exits 0.
@@ -106,7 +106,7 @@ fn cli_components_status_and_verify_output() {
 }
 
 #[test]
-fn cli_update_prints_exact_package_manager_commands_for_homebrew_and_npm() {
+fn prints_manager_commands() {
     let (root, _paths) = temp_state_dir("update-origin");
 
     let brew_out = Command::new(kindling_bin())

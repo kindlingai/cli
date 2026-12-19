@@ -232,7 +232,7 @@ pub fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
 }
 
 /// True if `ip` is in a local non-loopback subnet (<32).
-pub fn is_ip_in_local_networks(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
+pub fn is_local_ip(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
     ifaces.iter().any(|iface| {
         iface.addrs.iter().any(|&(net_ip, prefix)| {
             prefix < 32 && !net_ip.is_loopback() && ipv4_in_cidr(ip, net_ip, prefix)
@@ -251,7 +251,7 @@ pub fn filter_router_spec(
             return false;
         };
         let ip = *addr.ip();
-        is_ip_in_local_networks(ip, ifaces) || (allow_loopback && ip.is_loopback())
+        is_local_ip(ip, ifaces) || (allow_loopback && ip.is_loopback())
     });
     spec
 }
@@ -574,7 +574,7 @@ mod tests {
     use crate::proto::RouterRoute;
 
     #[test]
-    fn inventory_skips_loopback_and_link_local() {
+    fn inventory_skips_local() {
         assert!(!is_inventory_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
         assert!(!is_inventory_ipv4(Ipv4Addr::new(169, 254, 3, 4)));
         assert!(is_inventory_ipv4(Ipv4Addr::new(192, 168, 1, 5)));
@@ -597,7 +597,7 @@ Max locked memory         65536                65536                bytes
     }
 
     #[test]
-    fn cidr_and_router_filtering() {
+    fn cidr_router_filtering() {
         let ifaces = vec![Interface {
             name: "eth0".to_string(),
             addrs: vec![(Ipv4Addr::new(192, 168, 1, 10), 24)],
@@ -614,14 +614,8 @@ Max locked memory         65536                65536                bytes
             Ipv4Addr::new(192, 168, 1, 10),
             24
         ));
-        assert!(is_ip_in_local_networks(
-            Ipv4Addr::new(192, 168, 1, 21),
-            &ifaces
-        ));
-        assert!(!is_ip_in_local_networks(
-            Ipv4Addr::new(203, 0, 113, 5),
-            &ifaces
-        ));
+        assert!(is_local_ip(Ipv4Addr::new(192, 168, 1, 21), &ifaces));
+        assert!(!is_local_ip(Ipv4Addr::new(203, 0, 113, 5), &ifaces));
 
         let spec = RouterSpec {
             key: "kdf_secret".to_string(),
@@ -658,7 +652,7 @@ Max locked memory         65536                65536                bytes
     }
 
     #[tokio::test]
-    async fn udp_probe_responders_verify_and_reject_invalid_replies() {
+    async fn udp_rejects_invalid() {
         let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let (stop_tx, stop_rx) = watch::channel(false);
 

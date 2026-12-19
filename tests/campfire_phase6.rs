@@ -9,8 +9,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use kindling::campfire_cli::{
     UserCredentials, collect_campfire_status, collect_donate_status, configure_local_donate_off,
-    configure_local_donate_on, exchange_cli_token_for_campfire_key, load_credentials_file,
-    save_credentials_file,
+    configure_local_donate_on, exchange_cli_token, load_credentials_file, save_credentials_file,
 };
 use kindling::gpu::GpuProbe;
 use kindling::hw_runner::{
@@ -160,7 +159,7 @@ where
 }
 
 #[tokio::test]
-async fn pause_gate_rules_hours_midnight_wrap_gpu_file_proc_and_idle_dwell() {
+async fn pause_gate_rules() {
     let dir = temp_dir("pause-rules");
     let busy_file = dir.join("busy.flag");
 
@@ -268,7 +267,7 @@ async fn pause_gate_rules_hours_midnight_wrap_gpu_file_proc_and_idle_dwell() {
 }
 
 #[tokio::test]
-async fn pause_gate_http_rule_detects_active_load_and_200_responses() {
+async fn pause_http_rule() {
     let mode = Arc::new(AtomicU8::new(0));
     let mode_srv = Arc::clone(&mode);
 
@@ -315,7 +314,7 @@ async fn pause_gate_http_rule_detects_active_load_and_200_responses() {
 }
 
 #[test]
-fn campfire_watch_and_one_shot_keep_claims_direct_and_mirror_token_free() {
+fn claims_stay_direct() {
     let dir = temp_dir("campfire-mirror");
     let encoder = dir.join("encoder");
     fs::write(
@@ -385,7 +384,7 @@ printf '%s\n' "$HF_ENDPOINT" "${HF_TOKEN-unset}" "$HF_HOME" "$@"
 
 #[cfg(debug_assertions)]
 #[tokio::test]
-async fn campfire_cached_encoder_cannot_bypass_invalid_stable_signature() {
+async fn rejects_cached_encoder() {
     let root = temp_dir("campfire-channel");
     let cached = root.join("components/exlr8enc/old");
     fs::create_dir_all(&cached).unwrap();
@@ -422,7 +421,7 @@ async fn campfire_cached_encoder_cannot_bypass_invalid_stable_signature() {
 }
 
 #[test]
-fn campfire_hw_probe_json_runs_offline_without_auth() {
+fn hw_probe_offline() {
     let dir = temp_dir("hw-probe");
     let busy_file = dir.join("pause.flag");
 
@@ -518,7 +517,7 @@ fn campfire_hw_probe_json_runs_offline_without_auth() {
 }
 
 #[test]
-fn docker_arg_builder_covers_cuda_rocm_intel_and_network_suites() {
+fn docker_args_cover() {
     let base_out = PathBuf::from("/tmp/hw-out");
     let base_cache = PathBuf::from("/tmp/hw-cache");
 
@@ -576,7 +575,7 @@ fn docker_arg_builder_covers_cuda_rocm_intel_and_network_suites() {
 }
 
 #[test]
-fn k8s_batch_v1_job_manifest_builder_covers_gpu_resources_node_and_secrets() {
+fn builds_k8s_manifest() {
     assert_eq!(default_k8s_gpu_resource("cuda"), Some("nvidia.com/gpu"));
     assert_eq!(default_k8s_gpu_resource("rocm"), Some("amd.com/gpu"));
     assert_eq!(default_k8s_gpu_resource("intel"), Some("gpu.intel.com/xe"));
@@ -643,7 +642,7 @@ fn write_mock_metal_bundle(bundle_dir: &Path, script_body: &str) {
 }
 
 #[tokio::test]
-async fn native_metal_runner_executes_mock_script_and_assembles_result() {
+async fn metal_runner_results() {
     let dir = temp_dir("metal-runner");
     let bundle_dir = dir.join("bundle");
     let out_dir = dir.join("out");
@@ -754,7 +753,7 @@ struct MockCampfireState {
 }
 
 #[tokio::test]
-async fn volunteer_loop_claim_heartbeat_execute_complete_and_preempt_release() {
+async fn volunteer_loop_lifecycle() {
     let dir = temp_dir("volunteer-loop");
     let fast_bundle = dir.join("fast-bundle");
     let slow_bundle = dir.join("slow-bundle");
@@ -980,7 +979,7 @@ exit 0
 }
 
 #[tokio::test]
-async fn campfire_cli_key_exchange_donate_config_and_status() {
+async fn cli_donate_config() {
     let dir = temp_dir("campfire-cli");
     let paths = Paths::with_root(dir.join("state"), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1022,7 +1021,7 @@ async fn campfire_cli_key_exchange_donate_config_and_status() {
     let client = Client::builder().no_proxy().build().unwrap();
 
     // 1. Direct kdu_* exchange helper
-    let exchanged = exchange_cli_token_for_campfire_key(&client, &base_url, "kdu_test_user_token")
+    let exchanged = exchange_cli_token(&client, &base_url, "kdu_test_user_token")
         .await
         .unwrap();
     assert_eq!(exchanged.key, "eq_minted_key_999");

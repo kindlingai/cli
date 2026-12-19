@@ -1,5 +1,5 @@
 use crate::link::ActiveLink;
-use crate::local_state::{LocalConfig, load_or_default_local_config};
+use crate::local_state::{LocalConfig, local_config_or_default};
 use crate::machine::{MachineProbe, disk_free_bytes, host_available_bytes, probe_machine};
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::to_net_inventory;
@@ -56,7 +56,7 @@ pub async fn run_control_loop(
     update_tx: watch::Sender<Option<UpdateSpec>>,
     shutdown: watch::Receiver<bool>,
 ) {
-    run_control_loop_with_local(
+    run_control_with(
         client,
         portal_url,
         paths,
@@ -73,7 +73,7 @@ pub async fn run_control_loop(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn run_control_loop_with_local(
+pub async fn run_control_with(
     client: Client,
     portal_url: String,
     paths: Paths,
@@ -141,7 +141,7 @@ pub async fn run_control_loop_with_local(
                     if read_trimmed_secret(&paths.token_file()).is_some() {
                         break;
                     }
-                    match load_or_default_local_config(&paths) {
+                    match local_config_or_default(&paths) {
                         Ok(cfg) => {
                             if last_applied.as_ref() != Some(&cfg) {
                                 let desired = cfg.to_desired_state(

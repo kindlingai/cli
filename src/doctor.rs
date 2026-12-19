@@ -1,5 +1,5 @@
 use crate::components::{ComponentStatus, components_status};
-use crate::control::{client_get_hf_token_status, client_get_status, is_socket_reachable};
+use crate::control::{client_get_status, get_token_status, is_socket_reachable};
 use crate::install_origin::detect_install_origin;
 use crate::local_state::is_linked;
 use crate::machine::{
@@ -10,7 +10,7 @@ use crate::models_cli::hf_token_status;
 use crate::net::{self, to_net_inventory};
 use crate::paths::{InstallMode, Paths, TokenProblem, system_user_name, token_problem};
 use crate::proto::{GIB, LocalStatus, MachineInventory, NetInterface};
-use crate::{DAEMON_VERSION, resolve_tesserax_bin_with_override, tesserax_version};
+use crate::{DAEMON_VERSION, resolve_bin_with, tesserax_version};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -79,7 +79,7 @@ pub async fn collect_doctor_report(
 ) -> DoctorReport {
     let origin = detect_install_origin(paths);
     let native_backend = detect_backend_native().to_string();
-    let tesserax_bin = resolve_tesserax_bin_with_override(paths, tesserax_override);
+    let tesserax_bin = resolve_bin_with(paths, tesserax_override);
 
     let probe = match tesserax_bin.as_deref() {
         Some(bin) => tokio::time::timeout(Duration::from_secs(5), probe_machine(bin, paths))
@@ -121,7 +121,7 @@ pub async fn collect_doctor_report(
 
     let components = components_status(paths);
     let python3_version = probe_python3_version().await;
-    let hf_configured = match client_get_hf_token_status(&paths.control_sock_file()).await {
+    let hf_configured = match get_token_status(&paths.control_sock_file()).await {
         Ok(st) => st.configured,
         Err(_) => hf_token_status(paths).configured,
     };
@@ -171,7 +171,7 @@ pub async fn collect_doctor_report(
     }
     #[cfg(target_os = "linux")]
     if paths.install_mode() == InstallMode::User
-        && linux_user_unit_installed()
+        && user_unit_installed()
         && let Some((user, false)) = probe_linux_user_linger().await
     {
         tips.push(DoctorTip {
@@ -341,7 +341,7 @@ fn user_unit_path() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_user_unit_installed() -> bool {
+fn user_unit_installed() -> bool {
     user_unit_path().is_some_and(|p| p.exists())
 }
 
@@ -686,7 +686,7 @@ mod tests {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
     #[tokio::test]
-    async fn doctor_collects_structured_report_without_tesserax() {
+    async fn reports_without_tesserax() {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("kindling-doctor-test-{}-{n}", std::process::id()));
@@ -714,7 +714,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn doctor_flags_token_its_owner_cannot_read() {
+    async fn flags_unreadable_token() {
         use std::os::unix::fs::PermissionsExt;
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -742,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn backoff_advice_only_for_unsupported_settings_on_old_systemd() {
+    fn old_systemd_advice() {
         let path = PathBuf::from("/etc/systemd/system/kindling.service");
         let files = [(path.clone(), "[Service]\nRestartSteps=10\n".to_string())];
         for version in [
@@ -767,7 +767,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn backoff_repair_preserves_other_settings_and_backs_up_affected_files() {
+    fn repair_backs_up() {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("user's unit-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -820,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn token_tip_names_the_service_user_for_system_installs() {
+    fn tip_names_user() {
         let paths = Paths::with_root(PathBuf::from("/var/lib/kindling"), InstallMode::System);
         let tip = token_tip(
             &paths,

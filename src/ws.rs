@@ -241,7 +241,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn converts_http_and_https_to_ws_urls() {
+    fn converts_ws_urls() {
         assert_eq!(
             portal_ws_url("https://app.kindlingai.dev/").as_deref(),
             Some("wss://app.kindlingai.dev/api/v1/agent/ws")
