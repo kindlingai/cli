@@ -14,8 +14,8 @@ use std::process::Command as StdCommand;
 use std::time::{Duration, SystemTime};
 use tokio::process::Command as TokioCommand;
 
-pub const DEFAULT_RECIPES_REPO: &str = "kindlingai/recipes";
-pub const DEFAULT_RECIPES_REF: &str = "main";
+const DEFAULT_RECIPES_REPO: &str = "kindlingai/recipes";
+const DEFAULT_RECIPES_REF: &str = "main";
 const INDEX_CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,7 +125,7 @@ impl RecipeEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RepoOrigin {
+enum RepoOrigin {
     LocalDir(PathBuf),
     GitHub { owner: String, name: String },
     HttpBase(String),
@@ -242,7 +242,7 @@ fn hex_prefix_16(bytes: &[u8]) -> String {
     out
 }
 
-pub fn resolve_ref(explicit: Option<&str>) -> String {
+fn resolve_ref(explicit: Option<&str>) -> String {
     explicit
         .map(str::trim)
         .filter(|s| !s.is_empty())

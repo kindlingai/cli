@@ -2487,7 +2487,7 @@ pub async fn terminate_child(child: &mut Child) {
     terminate_child_with_grace(child, STOP_GRACE_PERIOD).await;
 }
 
-pub async fn terminate_child_with_grace(child: &mut Child, grace: Duration) {
+pub(crate) async fn terminate_child_with_grace(child: &mut Child, grace: Duration) {
     if let Some(pid) = child.id() {
         terminate_pid(pid);
     }
@@ -2502,7 +2502,7 @@ pub async fn terminate_child_with_grace(child: &mut Child, grace: Duration) {
     }
 }
 
-pub fn version_satisfies(bundled: &str, min_required: &str) -> bool {
+fn version_satisfies(bundled: &str, min_required: &str) -> bool {
     let min_clean = min_required.trim().trim_start_matches(">=").trim();
     let Ok(cur) = semver::Version::parse(bundled.trim()) else {
         return false;
@@ -2690,7 +2690,7 @@ fn stop_grace(rx: &watch::Receiver<Option<Duration>>) -> Option<Duration> {
     *rx.borrow()
 }
 
-pub fn generate_internal_key() -> String {
+pub(crate) fn generate_internal_key() -> String {
     let mut buf = [0u8; 32];
     rand::rng().fill_bytes(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)

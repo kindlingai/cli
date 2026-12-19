@@ -18,15 +18,16 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 pub const GIB: u64 = 1u64 << 30;
-pub const DISK_HEADROOM_BYTES: u64 = 5 * GIB;
-pub const CGROUP_EXTRA_BYTES: u64 = 2 * GIB;
-pub const INSTANCE_OOM_SCORE_ADJ: i32 = 800;
-pub const DONATE_OOM_SCORE_ADJ: i32 = 900;
+const DISK_HEADROOM_BYTES: u64 = 5 * GIB;
+#[cfg(target_os = "linux")]
+const CGROUP_EXTRA_BYTES: u64 = 2 * GIB;
+pub(crate) const INSTANCE_OOM_SCORE_ADJ: i32 = 800;
+pub(crate) const DONATE_OOM_SCORE_ADJ: i32 = 900;
 pub const METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES: u64 = 512 * (1u64 << 20);
-pub const WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
-pub const WATCHDOG_SAMPLES: u32 = 3;
-pub const WATCHDOG_STOP_GRACE: Duration = Duration::from_secs(10);
-pub const WEIGHTS_SCAN_INTERVAL: Duration = Duration::from_secs(300);
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
+const WATCHDOG_SAMPLES: u32 = 3;
+const WATCHDOG_STOP_GRACE: Duration = Duration::from_secs(10);
+pub(crate) const WEIGHTS_SCAN_INTERVAL: Duration = Duration::from_secs(300);
 
 pub trait MemoryReader: Send + Sync {
     fn host_available_bytes(&self) -> u64;
@@ -44,7 +45,7 @@ pub trait DiskReader: Send + Sync {
     fn disk_free_bytes(&self, path: &Path) -> u64;
 }
 
-pub struct StatvfsDiskReader;
+pub(crate) struct StatvfsDiskReader;
 
 impl DiskReader for StatvfsDiskReader {
     fn disk_free_bytes(&self, path: &Path) -> u64 {
@@ -91,7 +92,7 @@ pub struct LiveFetchSample {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmissionFailure {
+pub(crate) struct AdmissionFailure {
     pub reason: InstanceReason,
     pub detail: String,
     pub need_bytes: Option<u64>,
@@ -111,14 +112,14 @@ pub fn append_knob_flags(cmd: &mut Command, knobs: &InstanceKnobs) {
 }
 
 /// Adds `--recipe <dir>` and any `--profile`, both before the verb.
-pub fn append_recipe_args(cmd: &mut Command, dir: &Path, profile: Option<&str>) {
+pub(crate) fn append_recipe_args(cmd: &mut Command, dir: &Path, profile: Option<&str>) {
     cmd.arg("--recipe").arg(dir);
     if let Some(p) = profile {
         cmd.arg("--profile").arg(p);
     }
 }
 
-pub fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
+fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(max_len) = knobs.max_model_len {
         args.extend(["--max-model-len".into(), max_len.to_string()]);
@@ -138,7 +139,7 @@ pub fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
     args
 }
 
-pub fn mentat_cluster_args(
+fn mentat_cluster_args(
     addr: &str,
     group: &str,
     ranks: u32,
@@ -166,7 +167,7 @@ pub fn mentat_cluster_args(
 }
 
 /// Minimum `tesserax` version that supports native `--mentat` cluster convergence.
-pub const MIN_TESSERAX_MENTAT_VERSION: &str = "0.6.12";
+const MIN_TESSERAX_MENTAT_VERSION: &str = "0.6.12";
 
 /// `>= 0.6.12`, the first release with native `--mentat`.
 pub fn tesserax_supports_mentat(tesserax_version: &str) -> bool {
@@ -239,7 +240,7 @@ pub fn append_cluster_flags(
     }
 }
 
-pub fn parse_size_json(stdout: &str) -> Result<TesseraxSizeOutput> {
+pub(crate) fn parse_size_json(stdout: &str) -> Result<TesseraxSizeOutput> {
     let line = stdout
         .lines()
         .rev()
@@ -298,7 +299,7 @@ pub async fn probe_size(
 }
 
 /// (a) active + new budget + headroom <= device memory.
-pub fn budget_fits(
+fn budget_fits(
     active_budget_sum: u64,
     budget_bytes: u64,
     headroom_bytes: u64,
@@ -373,13 +374,13 @@ pub fn fits_live_free(
 }
 
 /// True when the user overrides any numeric sizing knob.
-pub fn has_numeric_knob_override(knobs: &InstanceKnobs) -> bool {
+fn has_numeric_knob_override(knobs: &InstanceKnobs) -> bool {
     knobs.max_model_len.is_some() || knobs.slots.is_some() || knobs.kv_cache_tokens.is_some()
 }
 
 /// (b), (c). docs/internals.md#guard-admission-checks
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_size_admission(
+fn evaluate_size_admission(
     knobs: &InstanceKnobs,
     budget_bytes: u64,
     active_budget_sum: u64,
@@ -469,7 +470,7 @@ pub fn evaluate_size_admission(
 
 /// Runs checks (a)-(c) before `fetch`. Both results carry need_bytes.
 #[allow(clippy::too_many_arguments)]
-pub async fn check_admission(
+pub(crate) async fn check_admission(
     tesserax_bin: &Path,
     paths: &Paths,
     instance_dir: &Path,
@@ -549,7 +550,7 @@ pub async fn check_admission(
 }
 
 /// True if every repo is already cached and non-empty.
-pub fn all_repos_cached(paths: &Paths, repos: &[String]) -> bool {
+pub(crate) fn all_repos_cached(paths: &Paths, repos: &[String]) -> bool {
     if repos.is_empty() {
         return true;
     }
@@ -567,7 +568,7 @@ pub fn all_repos_cached(paths: &Paths, repos: &[String]) -> bool {
 }
 
 /// Needs `disk_bytes` + 5 GiB. `0` (gated): check live.
-pub fn check_disk_space(
+pub(crate) fn check_disk_space(
     paths: &Paths,
     repos: &[String],
     disk_bytes: u64,
@@ -590,7 +591,7 @@ pub fn check_disk_space(
 }
 
 /// During `fetch`: `disk_free >= remaining_bytes + 5 GiB`.
-pub fn check_live_disk_space(
+pub(crate) fn check_live_disk_space(
     paths: &Paths,
     remaining_bytes: u64,
     disk_reader: &dyn DiskReader,
@@ -756,7 +757,7 @@ pub fn is_valid_weight_repo(repo: &str) -> bool {
     split_valid_weight_repo(repo).is_some()
 }
 
-pub fn split_valid_weight_repo(repo: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_valid_weight_repo(repo: &str) -> Option<(&str, &str)> {
     if repo.contains('\\') || repo.contains('\0') {
         return None;
     }
@@ -784,7 +785,7 @@ fn is_valid_repo_segment(seg: &str) -> bool {
     bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-pub fn dir_size_bytes(path: &Path) -> u64 {
+pub(crate) fn dir_size_bytes(path: &Path) -> u64 {
     let mut total = 0u64;
     let Ok(entries) = fs::read_dir(path) else {
         return 0;
@@ -868,7 +869,7 @@ pub fn scan_weights_dir(paths: &Paths) -> BTreeMap<String, u64> {
 }
 
 /// All `owner/name` repos referenced by desired instances' recipes.
-pub fn collect_desired_repos(desired_instances: &[DesiredInstance]) -> BTreeSet<String> {
+fn collect_desired_repos(desired_instances: &[DesiredInstance]) -> BTreeSet<String> {
     let mut repos = BTreeSet::new();
     for inst in desired_instances {
         if let Ok(validated) = validate_recipe(&inst.recipe_toml) {
@@ -1049,7 +1050,7 @@ pub fn parse_cgroup_v2_path(proc_self_cgroup: &str) -> Option<String> {
 
 /// Post-spawn OOM score and cgroup cap. Returns cgroup to clean.
 #[cfg(target_os = "linux")]
-pub fn apply_linux_isolation(
+pub(crate) fn apply_linux_isolation(
     instance_id: &str,
     pid: u32,
     budget_bytes: u64,
@@ -1146,7 +1147,7 @@ pub fn apply_linux_isolation(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn apply_linux_isolation(
+pub(crate) fn apply_linux_isolation(
     _instance_id: &str,
     _pid: u32,
     _budget_bytes: u64,
@@ -1156,7 +1157,7 @@ pub fn apply_linux_isolation(
     None
 }
 
-pub fn cleanup_linux_cgroup(cgroup_dir: Option<&Path>) {
+pub(crate) fn cleanup_linux_cgroup(cgroup_dir: Option<&Path>) {
     if let Some(dir) = cgroup_dir {
         let _ = fs::remove_dir(dir);
     }

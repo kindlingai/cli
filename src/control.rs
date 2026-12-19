@@ -16,7 +16,7 @@ use crate::proto::{
 };
 use crate::recipe::{effective_model_name, is_valid_model_name, validate_knobs, validate_recipe};
 use crate::supervisor::Supervisor;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use bytes::Bytes;
 use http::header::CONTENT_TYPE;
 use http::{Method, Request, Response, StatusCode};
@@ -112,17 +112,17 @@ pub struct AddInstanceRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RemoveInstancesResponse {
+struct RemoveInstancesResponse {
     pub removed: Vec<LocalInstance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StopAllResponse {
+struct StopAllResponse {
     pub stopped: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetHfTokenRequest {
+struct SetHfTokenRequest {
     pub token: String,
 }
 
@@ -990,7 +990,8 @@ pub async fn client_get_status(sock_path: &Path) -> Result<ControlStatusResponse
     serde_json::from_slice(&body).context("failed to decode control socket /status JSON")
 }
 
-pub async fn client_get_instances(sock_path: &Path) -> Result<Vec<ControlInstanceView>> {
+#[cfg(test)]
+async fn client_get_instances(sock_path: &Path) -> Result<Vec<ControlInstanceView>> {
     let (status, body) = send_unix_json(sock_path, Method::GET, "/instances", None).await?;
     if !status.is_success() {
         return Err(format_control_error(status, &body));
@@ -1150,15 +1151,6 @@ pub async fn client_clear_hf_token(
     serde_json::from_slice(&body)
         .context("failed to decode control socket DELETE /hf-token JSON")
         .map_err(ControlHfTokenError::Failed)
-}
-
-/// Ensures `target` is rejected cleanly if empty.
-pub fn validate_non_empty_target(target: &str) -> Result<&str> {
-    let trimmed = target.trim();
-    if trimmed.is_empty() {
-        bail!("target must not be empty");
-    }
-    Ok(trimmed)
 }
 
 #[cfg(test)]

@@ -42,16 +42,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
-pub const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
+const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Max in-flight skew before a sticky session spills over.
 const STICKY_OVERLOAD_SKEW: usize = 4;
 /// Max prefix bytes hashed for an automatic affinity key.
 const AFFINITY_PREFIX_MAX_BYTES: usize = 4096;
-pub const DEFAULT_MAX_RETRIES: usize = 2;
-pub const DEFAULT_UNHEALTHY_THRESHOLD: u32 = 3;
-pub const DEFAULT_COOLDOWN_SECS: u64 = 30;
-pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 5;
+const DEFAULT_MAX_RETRIES: usize = 2;
+const DEFAULT_UNHEALTHY_THRESHOLD: u32 = 3;
+const DEFAULT_COOLDOWN_SECS: u64 = 30;
+const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 5;
 const HEADER_FORWARDED: &str = "x-kindling-forwarded";
 const WS_API_KEY_PREFIX: &str = "openai-insecure-api-key.";
 
@@ -179,7 +179,7 @@ pub fn is_loopback_bind(bind: &str) -> bool {
 }
 
 /// Client API key from bearer auth, `x-api-key` or WebSocket protocol.
-pub fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
+fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
     // `Authorization: Bearer`, scheme case-insensitive.
     if let Some(auth) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
         && let Some((scheme, rest)) = auth.trim().split_once(char::is_whitespace)
@@ -333,7 +333,7 @@ pub trait RouteTable: Send + Sync {
 }
 
 /// [`RouteTable`] over the daemon's local child processes.
-pub struct SupervisorRouteTable {
+struct SupervisorRouteTable {
     supervisor: Arc<Supervisor>,
     in_flight: Mutex<HashMap<String, Arc<AtomicUsize>>>,
 }
@@ -646,7 +646,7 @@ async fn record_bound_listener(ctx: &ProxyContext, listener: &TcpListener) {
 }
 
 /// Returns true when the HTTP response `Content-Type` is `text/event-stream` (case-insensitive).
-pub fn is_sse_content_type(headers: &HeaderMap) -> bool {
+fn is_sse_content_type(headers: &HeaderMap) -> bool {
     headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

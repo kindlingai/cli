@@ -8,10 +8,10 @@ mod imp {
     use super::*;
     use tokio::net::{UnixListener, UnixStream};
 
-    pub type ServerStream = UnixStream;
+    pub(crate) type ServerStream = UnixStream;
     pub type ClientStream = UnixStream;
 
-    pub struct Listener(UnixListener);
+    pub(crate) struct Listener(UnixListener);
 
     impl Listener {
         /// Binds `path`, replacing stale sockets, with `mode`.
@@ -58,14 +58,14 @@ mod imp {
     use windows_sys::Win32::System::SystemServices::SE_TOKEN_USER;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    pub type ServerStream = NamedPipeServer;
+    pub(crate) type ServerStream = NamedPipeServer;
     pub type ClientStream = NamedPipeClient;
 
     const ERROR_PIPE_BUSY: i32 = 231;
     const BUSY_RETRY: Duration = Duration::from_millis(50);
     const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
-    pub struct Listener {
+    pub(crate) struct Listener {
         name: String,
         server: NamedPipeServer,
     }
@@ -198,7 +198,7 @@ mod imp {
     }
 }
 
-pub use imp::{ClientStream, Listener, ServerStream, connect};
+pub(crate) use imp::{Listener, ServerStream, connect};
 
 // No socket file on Windows, so resolve its state dir.
 #[cfg(any(windows, test))]

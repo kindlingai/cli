@@ -12,10 +12,10 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 const TAIL_CHUNK_BYTES: usize = 16 * 1024;
-pub const DEFAULT_FOLLOW_POLL: Duration = Duration::from_millis(200);
+const DEFAULT_FOLLOW_POLL: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstanceCandidate {
+struct InstanceCandidate {
     pub instance_id: String,
     pub model_name: Option<String>,
     pub catalog_id: Option<String>,
@@ -42,7 +42,7 @@ pub struct ResolvedLogTarget {
 }
 
 /// Last `max_lines` lines (UTF-8 safe) and file length.
-pub fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u64)> {
+fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u64)> {
     let mut file =
         File::open(path).with_context(|| format!("failed to open log file {}", path.display()))?;
     let file_len = file
@@ -120,7 +120,7 @@ pub fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u6
 }
 
 /// Candidates from `desired.json`, live status and instance dirs.
-pub fn collect_instance_candidates(
+fn collect_instance_candidates(
     paths: &Paths,
     live_status: Option<&LocalStatus>,
 ) -> Vec<InstanceCandidate> {
@@ -295,7 +295,7 @@ pub fn resolve_target(
 }
 
 /// Streams appended bytes until shutdown, handling truncation/rotation.
-pub async fn follow_log_file<W: Write>(
+async fn follow_log_file<W: Write>(
     path: &Path,
     start_offset: u64,
     writer: &mut W,

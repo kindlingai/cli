@@ -9,7 +9,7 @@ pub const LINUX_SYSTEM_SERVICE_PATH: &str = "/etc/systemd/system/kindling.servic
 pub const LINUX_SYSTEM_STATE_DIR: &str = "/var/lib/kindling";
 pub const MACOS_SYSTEM_PLIST_PATH: &str = "/Library/LaunchDaemons/dev.kindlingai.kindling.plist";
 pub const MACOS_SYSTEM_STATE_DIR: &str = "/Library/Application Support/Kindling";
-pub const MACOS_PLIST_NAME: &str = "dev.kindlingai.kindling.plist";
+const MACOS_PLIST_NAME: &str = "dev.kindlingai.kindling.plist";
 pub const SYSTEM_BIN_LINK: &str = "/usr/local/bin/kindling";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

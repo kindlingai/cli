@@ -54,7 +54,7 @@ impl From<&LocalInstance> for AdoptLocalInstance {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct DirectMachineLinkRequest {
+struct DirectMachineLinkRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub daemon_version: String,
@@ -82,7 +82,7 @@ pub struct DirectMachineLinkResponse {
 }
 
 /// Files get chowned to service user. Root may leave leftovers.
-pub fn warn_if_root_link(paths: &Paths) {
+fn warn_if_root_link(paths: &Paths) {
     #[cfg(unix)]
     {
         use crate::paths::root_in_foreign_dir;

@@ -41,8 +41,8 @@ use std::path::{Path, PathBuf};
 
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL_VERSION: &str = "1";
-pub const DEFAULT_PORTAL_URL: &str = "https://app.kindlingai.dev";
-pub const TESSERAX_BIN_ENV: &str = "KINDLING_TESSERAX_BIN";
+pub(crate) const DEFAULT_PORTAL_URL: &str = "https://app.kindlingai.dev";
+const TESSERAX_BIN_ENV: &str = "KINDLING_TESSERAX_BIN";
 
 pub fn tesserax_version() -> &'static str {
     include_str!("../TESSERAX_VERSION").trim()
@@ -114,7 +114,7 @@ pub fn resolve_bin_with(paths: &paths::Paths, explicit: Option<&Path>) -> Option
     )
 }
 
-pub fn resolve_tesserax_bin_from(
+pub(crate) fn resolve_tesserax_bin_from(
     paths: &paths::Paths,
     explicit: Option<&Path>,
     env_override: Option<&str>,
@@ -169,10 +169,6 @@ pub fn resolve_tesserax_bin_from(
     }
 
     None
-}
-
-pub fn tesserax_binary(paths: &paths::Paths) -> PathBuf {
-    resolve_tesserax_bin(paths).unwrap_or_else(|| paths.tesserax_bin())
 }
 
 #[cfg(test)]

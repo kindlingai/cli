@@ -4,7 +4,6 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -17,7 +16,7 @@ pub trait GpuProbe: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Option<u8>> + Send + 'a>>;
 }
 
-pub struct SystemGpuProbe;
+pub(crate) struct SystemGpuProbe;
 
 impl GpuProbe for SystemGpuProbe {
     fn utilization<'a>(
@@ -28,35 +27,13 @@ impl GpuProbe for SystemGpuProbe {
     }
 }
 
-/// For callers with non-descendant GPU processes (node agent, host PIDs).
-pub struct OwnPidGpuProbe {
-    is_own: Arc<dyn Fn(u32) -> bool + Send + Sync>,
-}
-
-impl OwnPidGpuProbe {
-    pub fn new(is_own: impl Fn(u32) -> bool + Send + Sync + 'static) -> Self {
-        Self {
-            is_own: Arc::new(is_own),
-        }
-    }
-}
-
-impl GpuProbe for OwnPidGpuProbe {
-    fn utilization<'a>(
-        &'a self,
-        backend: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Option<u8>> + Send + 'a>> {
-        Box::pin(utilization_with(backend, &*self.is_own))
-    }
-}
-
 /// GPU utilization 0..=100. `None` if unsupported or probe fails.
 pub async fn utilization(backend: &str) -> Option<u8> {
     utilization_with(backend, &is_descendant_pid).await
 }
 
 /// `is_own(pid)` excludes our processes from CUDA's N/A fallback.
-pub async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
+async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Sync)) -> Option<u8> {
     match backend {
         "cuda" => probe_cuda(find_nvidia_smi(), Some(is_own)).await,
         "rocm" => probe_rocm(),
@@ -67,7 +44,7 @@ pub async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Syn
 }
 
 /// N/A stays `None`: fallback counts our idle model as 100%.
-pub async fn telemetry_utilization(backend: &str) -> Option<u8> {
+pub(crate) async fn telemetry_utilization(backend: &str) -> Option<u8> {
     match backend {
         "cuda" => probe_cuda(find_nvidia_smi(), None).await,
         _ => utilization(backend).await,
@@ -100,13 +77,13 @@ async fn run_probe_command(program: &str, args: &[&str]) -> Option<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NvidiaUtilParse {
+enum NvidiaUtilParse {
     Percent(u8),
     NotAvailable,
     Invalid,
 }
 
-pub fn parse_nvidia_smi_utilization(stdout: &str) -> NvidiaUtilParse {
+fn parse_nvidia_smi_utilization(stdout: &str) -> NvidiaUtilParse {
     let mut max_pct: Option<u8> = None;
     let mut saw_na = false;
 
@@ -141,7 +118,7 @@ pub fn parse_nvidia_smi_utilization(stdout: &str) -> NvidiaUtilParse {
     }
 }
 
-pub fn parse_compute_pids(stdout: &str) -> Option<Vec<u32>> {
+fn parse_compute_pids(stdout: &str) -> Option<Vec<u32>> {
     let mut pids = Vec::new();
     for raw in stdout.lines() {
         let line = raw.trim();
@@ -170,7 +147,7 @@ fn parent_pid_of(_pid: u32) -> Option<u32> {
     None
 }
 
-pub fn is_descendant_with<F>(pid: u32, self_pid: u32, mut parent_of: F) -> bool
+fn is_descendant_with<F>(pid: u32, self_pid: u32, mut parent_of: F) -> bool
 where
     F: FnMut(u32) -> Option<u32>,
 {
@@ -241,7 +218,7 @@ async fn probe_cuda(smi: &str, is_own: Option<&(dyn Fn(u32) -> bool + Sync)>) ->
     }
 }
 
-pub fn rocm_busy_in(drm_root: &Path) -> Option<u8> {
+fn rocm_busy_in(drm_root: &Path) -> Option<u8> {
     let entries = fs::read_dir(drm_root).ok()?;
     let mut max_pct: Option<u8> = None;
 
@@ -275,7 +252,7 @@ fn probe_rocm() -> Option<u8> {
     rocm_busy_in(Path::new("/sys/class/drm"))
 }
 
-pub fn parse_ioreg_utilization(stdout: &str) -> Option<u8> {
+fn parse_ioreg_utilization(stdout: &str) -> Option<u8> {
     const KEY: &str = "\"Device Utilization %\"";
     let mut rest = stdout;
     let mut max_pct: Option<u8> = None;
@@ -330,7 +307,7 @@ fn is_xpu_smi_noise(line: &str) -> bool {
     .any(|pat| line.contains(pat))
 }
 
-pub fn parse_xpu_smi_dump(stdout: &str) -> Option<u8> {
+fn parse_xpu_smi_dump(stdout: &str) -> Option<u8> {
     let mut max_pct: Option<u8> = None;
 
     for raw in stdout.lines() {
@@ -362,7 +339,7 @@ pub fn parse_xpu_smi_dump(stdout: &str) -> Option<u8> {
     max_pct
 }
 
-pub fn parse_xpu_stats(stdout: &str) -> Option<u8> {
+fn parse_xpu_stats(stdout: &str) -> Option<u8> {
     let json_start = stdout
         .lines()
         .position(|line| line.trim_start().starts_with('{'))?;

@@ -21,8 +21,8 @@ use tokio::process::Command;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-pub const LOCAL_NODE: &str = "@local";
-pub const MAX_ROWS: usize = 512;
+const LOCAL_NODE: &str = "@local";
+const MAX_ROWS: usize = 512;
 const MAX_PINS: usize = 512;
 const ACTIVE_TICK: Duration = Duration::from_secs(2);
 const IDLE_TICK: Duration = Duration::from_secs(15);
@@ -92,14 +92,14 @@ pub struct DownloadInventory {
 
 type Key = (String, String);
 
-pub fn is_pin_id(id: &str) -> bool {
+fn is_pin_id(id: &str) -> bool {
     id.len() == 12
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-pub fn is_revision(rev: &str) -> bool {
+fn is_revision(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -113,7 +113,7 @@ fn valid_pin(pin: &DownloadPin) -> bool {
 }
 
 /// Revisions referenced by the recipes of `instances`.
-pub fn in_use_revisions<'a>(
+pub(crate) fn in_use_revisions<'a>(
     instances: impl IntoIterator<Item = &'a DesiredInstance>,
 ) -> BTreeSet<Key> {
     let mut set = BTreeSet::new();
@@ -151,7 +151,7 @@ fn remove_cache_path(root: &Path, segments: &[&str]) -> Result<bool, &'static st
 }
 
 /// Removes exactly `repo@revision` from the weight and header caches.
-pub fn purge_revision(paths: &Paths, repo: &str, revision: &str) -> Result<bool, &'static str> {
+fn purge_revision(paths: &Paths, repo: &str, revision: &str) -> Result<bool, &'static str> {
     let (owner, name) = split_valid_weight_repo(repo).ok_or("invalid repository")?;
     if !is_revision(revision) {
         return Err("invalid revision");
@@ -164,7 +164,7 @@ pub fn purge_revision(paths: &Paths, repo: &str, revision: &str) -> Result<bool,
 }
 
 /// Removes every revision of `repo` (legacy `remove_weights`). Refuses symlinked entries.
-pub fn purge_repo(paths: &Paths, repo: &str) -> Result<bool, &'static str> {
+pub(crate) fn purge_repo(paths: &Paths, repo: &str) -> Result<bool, &'static str> {
     let (owner, name) = split_valid_weight_repo(repo).ok_or("invalid repository")?;
     let mut existed = false;
     for root in [paths.recipes_hf_dir(), paths.recipes_hf_headers_dir()] {
@@ -185,7 +185,7 @@ fn has_marker(rev_dir: &Path) -> bool {
 }
 
 /// True when every `(repo, revision)` is complete for launch.
-pub fn revisions_cached(paths: &Paths, revisions: &[Key]) -> bool {
+pub(crate) fn revisions_cached(paths: &Paths, revisions: &[Key]) -> bool {
     revisions.iter().all(|(repo, rev)| {
         let Some((owner, name)) = split_valid_weight_repo(repo) else {
             return false;

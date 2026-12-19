@@ -12,7 +12,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::fs;
 
-pub const LOCAL_STATE_VERSION: u32 = 1;
+const LOCAL_STATE_VERSION: u32 = 1;
 
 fn default_local_version() -> u32 {
     LOCAL_STATE_VERSION
@@ -439,7 +439,7 @@ impl LocalConfig {
 }
 
 /// Coerces into `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
-pub fn sanitize_model_name(raw: &str) -> String {
+pub(crate) fn sanitize_model_name(raw: &str) -> String {
     let base = raw
         .split('@')
         .next()
@@ -498,7 +498,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
 }
 
 /// Minimal `recipe.toml` from a pinned `owner/name@<sha>`.
-pub fn synthesize_pinned_hf_recipe(
+pub(crate) fn synthesize_pinned_hf_recipe(
     pinned_spec: &str,
     served_model_name: Option<&str>,
 ) -> Result<(String, String)> {
