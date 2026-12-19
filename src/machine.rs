@@ -404,30 +404,46 @@ async fn run_cli_json(bin: &Path, home: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// The installed engine's route table from `tesserax --cli-json`. Engines older than schema 1
-/// (no `routes`) and engines that fail to answer get the pinned table.
-pub async fn read_workload_routes(bin: &Path, paths: &Paths) -> crate::surface::WorkloadRoutes {
-    use crate::surface::WorkloadRoutes;
+/// Asks the installed engine for its routes and allowed recipe keys with one
+/// `tesserax --cli-json` call, and makes those keys the ones [`crate::recipe::validate_recipe`]
+/// accepts. Engines older than schema 1 and engines that fail to answer get the pinned surface.
+pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::EngineSurface {
+    use crate::surface::{EngineSurface, RecipeKeys};
 
-    match run_cli_json(bin, paths.root()).await {
-        Ok(stdout) => WorkloadRoutes::from_cli_json(&stdout).unwrap_or_else(|| {
+    let surface = match run_cli_json(bin, paths.root()).await {
+        Ok(stdout) => EngineSurface::from_cli_json(&stdout).unwrap_or_else(|| {
             eprintln!(
-                "kindling: {} --cli-json has no routes (schema < {}); using the routes of tessera {}",
+                "kindling: {} --cli-json has no routes or recipe keys (schema < {}); using those of tessera {}",
                 bin.display(),
                 crate::surface::MIN_SURFACE_SCHEMA,
                 crate::surface::pinned_tessera_version()
             );
-            WorkloadRoutes::pinned().clone()
+            EngineSurface::pinned().clone()
         }),
         Err(err) => {
             eprintln!(
-                "kindling: {} --cli-json failed ({err:#}); using the routes of tessera {}",
+                "kindling: {} --cli-json failed ({err:#}); using the routes and recipe keys of tessera {}",
                 bin.display(),
                 crate::surface::pinned_tessera_version()
             );
-            WorkloadRoutes::pinned().clone()
+            EngineSurface::pinned().clone()
         }
+    };
+    RecipeKeys::set_current(surface.recipe.clone());
+    surface
+}
+
+/// [`read_engine_surface`] for the installed engine, if there is one. One-shot commands call this
+/// before they validate a recipe.
+pub async fn use_installed_engine_keys(paths: &Paths) {
+    if let Some(bin) = crate::resolve_tesserax_bin(paths) {
+        read_engine_surface(&bin, paths).await;
     }
+}
+
+/// The installed engine's route table: see [`read_engine_surface`].
+pub async fn read_workload_routes(bin: &Path, paths: &Paths) -> crate::surface::WorkloadRoutes {
+    read_engine_surface(bin, paths).await.routes
 }
 
 #[cfg(any(windows, test))]

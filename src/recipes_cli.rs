@@ -966,6 +966,7 @@ pub async fn resolve_recipe_target(
     if trimmed.is_empty() {
         bail!("recipe or model target must not be empty");
     }
+    crate::machine::use_installed_engine_keys(paths).await;
 
     let as_path = Path::new(trimmed);
     if as_path.is_file() {

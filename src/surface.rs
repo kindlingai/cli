@@ -2,11 +2,11 @@
 //!
 //! Tessera owns the facts this module exposes: which HTTP routes belong to which workload, which
 //! routes generate text, and which `[serve]` and `[weights.extra]` keys a shared recipe may set.
-//! The daemon asks the installed engine at start ([`crate::machine::read_workload_routes`]).
-//! Everything else reads the copy pinned at `schema/tessera/cli.json`, which
-//! `scripts/tessera-cli-json.sh --check` keeps byte-identical to the release asset of the
-//! version in `schema/tessera/VERSION`. Engines older than schema 1 print no routes, so the
-//! pinned routes are their fallback table.
+//! Whenever a `tesserax` binary is available, the cli asks it at runtime via `tesserax --cli-json`
+//! ([`crate::machine::read_engine_surface`]). Engines older than schema 1 (missing `routes` or
+//! `recipe`) and no-binary contexts fall back to the copy pinned at `schema/tessera/cli.json`,
+//! which `scripts/tessera-cli-json.sh --check` keeps byte-identical to the release asset of the
+//! version in `schema/tessera/VERSION`.
 //!
 //! Do not copy these lists anywhere else in the cli: read them from here.
 
@@ -180,16 +180,20 @@ pub struct RecipeKeys {
 }
 
 impl RecipeKeys {
-    pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
-        let recipe = parse_surface(bytes)?.recipe?;
+    fn from_raw(recipe: RawRecipe) -> Self {
         let checked: BTreeSet<String> = recipe.remote_checked.into_iter().collect();
         let mut serve: BTreeSet<String> = recipe.remote_allow.into_iter().collect();
         serve.extend(checked.iter().cloned());
-        Some(Self {
+        Self {
             serve,
             checked,
             extra: recipe.remote_extra.into_iter().collect(),
-        })
+        }
+    }
+
+    pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
+        let recipe = parse_surface(bytes)?.recipe?;
+        Some(Self::from_raw(recipe))
     }
 
     /// Keys of the pinned Tessera release.
@@ -197,6 +201,59 @@ impl RecipeKeys {
         static PINNED: LazyLock<RecipeKeys> = LazyLock::new(|| {
             RecipeKeys::from_cli_json(PINNED_CLI_JSON.as_bytes())
                 .expect("schema/tessera/cli.json has schema >= 1 and a recipe block")
+        });
+        &PINNED
+    }
+}
+
+/// Keys of the engine last asked by [`crate::machine::read_engine_surface`].
+static CURRENT: std::sync::RwLock<Option<RecipeKeys>> = std::sync::RwLock::new(None);
+
+impl RecipeKeys {
+    /// Keys of the installed engine once it has been asked, the pinned keys before that and in
+    /// processes with no engine binary (the operator, offline tests).
+    pub fn current() -> Self {
+        let current = CURRENT.read().unwrap_or_else(|e| e.into_inner());
+        current.clone().unwrap_or_else(|| Self::pinned().clone())
+    }
+
+    pub fn set_current(keys: Self) {
+        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(keys);
+    }
+}
+
+/// Combined runtime engine surface parsed once from `tesserax --cli-json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineSurface {
+    pub routes: WorkloadRoutes,
+    pub recipe: RecipeKeys,
+}
+
+impl EngineSurface {
+    /// Parses `routes` and `recipe` from a single `tesserax --cli-json` output.
+    /// Returns `None` when the output is not valid JSON or predates schema 1 (or carries neither
+    /// `routes` nor `recipe`), so the caller falls back to [`EngineSurface::pinned`].
+    pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
+        let raw = parse_surface(bytes)?;
+        if raw.routes.is_none() && raw.recipe.is_none() {
+            return None;
+        }
+        let routes = raw
+            .routes
+            .map(WorkloadRoutes::from_raw)
+            .unwrap_or_else(|| WorkloadRoutes::pinned().clone());
+        let recipe = raw
+            .recipe
+            .map(RecipeKeys::from_raw)
+            .unwrap_or_else(|| RecipeKeys::pinned().clone());
+        Some(Self { routes, recipe })
+    }
+
+    /// Combined surface of the pinned Tessera release.
+    pub fn pinned() -> &'static Self {
+        static PINNED: LazyLock<EngineSurface> = LazyLock::new(|| EngineSurface {
+            routes: WorkloadRoutes::pinned().clone(),
+            recipe: RecipeKeys::pinned().clone(),
         });
         &PINNED
     }

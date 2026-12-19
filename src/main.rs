@@ -2921,7 +2921,12 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
             }
             Ok(())
         }
-        RecipeCommands::Check { path } => cmd_check_recipe(path),
+        RecipeCommands::Check { path } => {
+            if let Ok(paths) = Paths::resolve_cli_state_dir(None) {
+                kindling::machine::use_installed_engine_keys(&paths).await;
+            }
+            cmd_check_recipe(path)
+        }
         RecipeCommands::Bench(bench_args) => {
             let code = run_bench(*bench_args).await?;
             if code != 0 {

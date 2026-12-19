@@ -1,4 +1,5 @@
 use crate::proto::{DesiredInstance, InstanceKnobs};
+use crate::surface::RecipeKeys;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -39,9 +40,10 @@ const ALLOWED_WEIGHTS: &[&str] = &[
     "file",
 ];
 
-/// `[weights.extra]` / `[weights.extra_magnets]` keys: Tessera's `REMOTE_EXTRA`.
-fn is_allowed_extra_key(key: &str) -> bool {
-    crate::surface::RecipeKeys::pinned().extra.contains(key)
+/// `[weights.extra]` / `[weights.extra_magnets]` keys: Tessera's `REMOTE_EXTRA`, sourced from the
+/// installed engine's `tesserax --cli-json` at runtime (pinned `cli.json` fallback).
+fn is_allowed_extra_key(key: &str, keys: &RecipeKeys) -> bool {
+    keys.extra.contains(key)
 }
 
 // Safe fields of `tessera_recipe::Profile`.
@@ -63,8 +65,9 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
     "integrated",
 ];
 
-/// Whether a shared recipe may set `[serve].key`: Tessera's `REMOTE_ALLOW` plus `REMOTE_CHECKED`
-/// from the pinned `cli.json` (see [`crate::surface`]).
+/// Whether a shared recipe may set `[serve].key`: Tessera's `REMOTE_ALLOW` plus `REMOTE_CHECKED`,
+/// sourced from the installed engine's `tesserax --cli-json` at runtime (pinned `cli.json`
+/// fallback; see [`crate::surface`]).
 ///
 /// Value rules, as in Tessera's `safe_serve_entry` (`frontend/recipe/src/lib.rs`):
 /// - `draft` is `false` or `"auto"`.
@@ -75,8 +78,8 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
 /// The cli also type-checks values that Tessera only rejects when `serve` starts: `reads`,
 /// `read_threads`, the boolean flags, `bounded_kv*`, `moe`, `sums`, `sum_wire` and `classes`.
 /// Those bad vectors are listed in `tests/recipe_vectors/managed.txt`.
-fn is_allowed_serve_key(key: &str) -> bool {
-    crate::surface::RecipeKeys::pinned().serve.contains(key)
+fn is_allowed_serve_key(key: &str, keys: &RecipeKeys) -> bool {
+    keys.serve.contains(key)
 }
 
 /// `[serve]` keys that only mean something for a live server, which always has an ASR model.
@@ -582,6 +585,7 @@ fn validate_weights_table(
     require_source: bool,
     recipe_name: Option<&str>,
     base: Option<&BaseWeightsContext>,
+    keys: &RecipeKeys,
     repos: &mut BTreeSet<String>,
     pinned_repos: &mut BTreeSet<(String, String)>,
     pinned_magnets: &mut BTreeSet<PinnedMagnet>,
@@ -673,7 +677,7 @@ fn validate_weights_table(
             .as_table()
             .ok_or_else(|| RecipeError::new(format!("`{ctx}.extra` must be a table")))?;
         for (k, v) in extra {
-            if !is_allowed_extra_key(k) {
+            if !is_allowed_extra_key(k, keys) {
                 return Err(RecipeError::new(format!(
                     "disallowed key `{ctx}.extra.{k}`"
                 )));
@@ -697,7 +701,7 @@ fn validate_weights_table(
             .as_table()
             .ok_or_else(|| RecipeError::new(format!("`{ctx}.extra_magnets` must be a table")))?;
         for (k, v) in extra_magnets {
-            if !is_allowed_extra_key(k) {
+            if !is_allowed_extra_key(k, keys) {
                 return Err(RecipeError::new(format!(
                     "disallowed key `{ctx}.extra_magnets.{k}`"
                 )));
@@ -773,10 +777,14 @@ fn validate_weights_table(
     })
 }
 
-fn validate_serve_table(serve: &toml::Table, ctx: &str) -> Result<Option<String>, RecipeError> {
+fn validate_serve_table(
+    serve: &toml::Table,
+    ctx: &str,
+    keys: &RecipeKeys,
+) -> Result<Option<String>, RecipeError> {
     let mut served_model_name = None;
     for (k, v) in serve {
-        if !is_allowed_serve_key(k) {
+        if !is_allowed_serve_key(k, keys) {
             return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
         }
         match k.as_str() {
@@ -1245,6 +1253,7 @@ fn validate_profiles_table(
     default_profile: Option<&str>,
     recipe_name: Option<&str>,
     base_weights: &BaseWeightsContext,
+    keys: &RecipeKeys,
     repos: &mut BTreeSet<String>,
     pinned_repos: &mut BTreeSet<(String, String)>,
     pinned_magnets: &mut BTreeSet<PinnedMagnet>,
@@ -1282,6 +1291,7 @@ fn validate_profiles_table(
                         false,
                         recipe_name,
                         Some(base_weights),
+                        keys,
                         repos,
                         pinned_repos,
                         pinned_magnets,
@@ -1303,8 +1313,11 @@ fn validate_profiles_table(
                     let serve = pv.as_table().ok_or_else(|| {
                         RecipeError::new(format!("`{ctx}.serve` must be a table"))
                     })?;
-                    let name =
-                        validate_serve_table(serve, &format!("[profile.{profile_name}.serve]"))?;
+                    let name = validate_serve_table(
+                        serve,
+                        &format!("[profile.{profile_name}.serve]"),
+                        keys,
+                    )?;
                     if default_profile == Some(profile_name.as_str()) && name.is_some() {
                         default_served_model_name = name;
                     }
@@ -1323,7 +1336,7 @@ fn validate_profiles_table(
                             )));
                         }
                         let normalized = s.replace('-', "_");
-                        if !is_allowed_serve_key(&normalized) {
+                        if !is_allowed_serve_key(&normalized, keys) {
                             return Err(RecipeError::new(format!(
                                 "disallowed serve key `{s}` in `{ctx}.unset[{idx}]`"
                             )));
@@ -1343,7 +1356,16 @@ fn validate_profiles_table(
     Ok(default_served_model_name)
 }
 
+/// Validates a recipe against the keys of the installed engine ([`RecipeKeys::current`]).
 pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> {
+    validate_recipe_with_keys(toml_text, &RecipeKeys::current())
+}
+
+/// Validates a recipe against `keys`.
+pub fn validate_recipe_with_keys(
+    toml_text: &str,
+    keys: &RecipeKeys,
+) -> Result<ValidatedRecipe, RecipeError> {
     if toml_text.len() > MAX_RECIPE_BYTES {
         return Err(RecipeError::new(format!(
             "recipe exceeds maximum size of {} bytes (got {} bytes)",
@@ -1407,6 +1429,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         true,
         name.as_deref(),
         None,
+        keys,
         &mut repos,
         &mut pinned_repos,
         &mut pinned_magnets,
@@ -1417,7 +1440,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
         let serve = serve_val
             .as_table()
             .ok_or_else(|| RecipeError::new("`[serve]` must be a table"))?;
-        served_model_name = validate_serve_table(serve, "[serve]")?;
+        served_model_name = validate_serve_table(serve, "[serve]", keys)?;
     }
 
     if let Some(lower) = table.get("lower") {
@@ -1457,6 +1480,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
             default_profile,
             name.as_deref(),
             &base_weights,
+            keys,
             &mut repos,
             &mut pinned_repos,
             &mut pinned_magnets,
