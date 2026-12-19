@@ -167,7 +167,14 @@ fn cmd_fetch(recipe_dir: Option<&std::path::Path>) {
     }
 }
 
-fn cmd_size(_recipe_dir: Option<&std::path::Path>) {
+fn cmd_size(recipe_dir: Option<&std::path::Path>) {
+    // Tests slow `size` with a marker file.
+    if let Some(ms) = recipe_dir
+        .and_then(|d| fs::read_to_string(d.join("fake-size-delay-ms")).ok())
+        .and_then(|s| s.trim().parse().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     let need: u64 = std::env::var("FAKE_NEED")
         .ok()
         .and_then(|s| s.trim().parse().ok())

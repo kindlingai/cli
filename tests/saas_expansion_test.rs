@@ -1079,6 +1079,104 @@ async fn ws_control_wakes() {
 }
 
 #[tokio::test]
+async fn heartbeat_during_apply() {
+    let state_dir = temp_state_dir("slow-apply");
+    let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+    fs::write(paths.token_file(), "kdm_slow_apply_token\n").unwrap();
+
+    // The fake engine sleeps in `size`, inside admission.
+    let inst_dir = paths.instance_dir("slow00000001");
+    fs::create_dir_all(&inst_dir).unwrap();
+    fs::write(inst_dir.join("fake-size-delay-ms"), "4000").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let portal_port = listener.local_addr().unwrap().port();
+    let reported: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let reported_srv = Arc::clone(&reported);
+    let portal_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let reported = Arc::clone(&reported_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let reported = Arc::clone(&reported);
+                    async move {
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        let parsed: SyncRequest = serde_json::from_slice(&body).unwrap();
+                        reported.lock().await.push(parsed.applied_generation);
+                        // Like the portal: resend until reported applied.
+                        let desired = (parsed.applied_generation == 0).then(|| DesiredState {
+                            instances: vec![make_instance("slow00000001", "slow-model", 1, None)],
+                            ..Default::default()
+                        });
+                        let resp = SyncResponse {
+                            generation: 1,
+                            interval_s: 1,
+                            update: None,
+                            desired,
+                            server_time: Some(now_epoch_ms()),
+                            ws: false,
+                        };
+                        Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "application/json")
+                                .body(Full::new(Bytes::from(serde_json::to_vec(&resp).unwrap())))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let metrics = MetricsStore::new();
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        fake_tesserax_bin(),
+        "0.6.11".to_string(),
+        true,
+        128 * GIB,
+        Arc::new(PlentyDisk),
+        Arc::clone(&metrics),
+    );
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (upd_tx, _upd_rx) = watch::channel(None);
+    let sync_task = tokio::spawn(run_control_loop(
+        Client::builder().no_proxy().build().unwrap(),
+        format!("http://127.0.0.1:{portal_port}"),
+        paths.clone(),
+        fake_probe(),
+        "0.6.11".to_string(),
+        Arc::clone(&sup),
+        metrics,
+        Arc::new(RwLock::new(None)),
+        upd_tx,
+        stop_rx,
+    ));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while reported.lock().await.last() != Some(&1) {
+        assert!(Instant::now() < deadline, "apply was never reported");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before_applied = reported.lock().await.iter().filter(|g| **g == 0).count();
+    assert!(
+        before_applied >= 3,
+        "expected heartbeats during the 4 s apply, got {before_applied}"
+    );
+
+    let _ = stop_tx.send(true);
+    let _ = sync_task.await;
+    portal_task.abort();
+    sup.stop_all().await;
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
 async fn realtime_ws_proxy() {
     let (ctx_dir, ctx) = make_test_ctx("realtime-ctx", fake_tesserax_bin());
     fs::write(ctx_dir.join("fake-realtime"), b"").unwrap();
