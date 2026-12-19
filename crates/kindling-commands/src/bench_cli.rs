@@ -12,7 +12,7 @@ use crate::proto::{InstanceKnobs, MachineInventory};
 use crate::recipe::parse_knobs;
 use crate::recipes_cli::resolve_recipe_target;
 use crate::supervisor::terminate_child;
-use crate::update::{current_platform, release_keyring};
+use crate::update::release_keyring;
 use crate::{
     DAEMON_VERSION, portal_url, resolve_bin_with, resolve_installed_tesserax_version,
     tesserax_version,
@@ -20,6 +20,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
 use clap::{ArgAction, Args};
+use kindling_components::update::current_platform;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

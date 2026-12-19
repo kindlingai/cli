@@ -131,9 +131,9 @@ no routes and no recipe key is allowed. Do not copy these lists anywhere else in
 
 ## tests: public recipes
 
-`tests/public_recipes_test.rs` covers the CLI as a consumer of the public recipes repository: index
+`crates/kindling-commands/tests/public_recipes_test.rs` covers the CLI as a consumer of the public recipes repository: index
 entries, `recipe.toml` profiles, architecture and host-memory selection, opt-in variants and
 multi-node tiers. The fixture repository follows the published layout (`index.json` plus
 `<model>/<hardware>/<count>x/<variant>/recipe.toml`) and runs offline through a local-directory
 origin. Opt-in corpus check, for a checkout or a generated copy of the public tree:
-`RECIPES_DIR=<tree> cargo test --locked --test public_recipes_test -- --ignored`.
+`RECIPES_DIR=<tree> cargo test --locked -p kindling-commands --test public_recipes_test -- --ignored`.

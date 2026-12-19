@@ -1,11 +1,11 @@
 //! Public recipes consumption: docs/internals.md#tests-public-recipes
 
-use kindling::paths::{InstallMode, Paths};
-use kindling::recipe::{validate_profile_choice, validate_recipe};
-use kindling::recipes_cli::{
+use kindling_commands::recipes_cli::{
     ListFilters, RecipeEntry, RecipeIndex, fetch_index, filter_recipes, find_recipe, parse_index,
     resolve_recipe_target,
 };
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_core::recipe::{validate_profile_choice, validate_recipe};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
