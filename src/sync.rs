@@ -381,10 +381,8 @@ pub async fn run_control_with(
                                         eprintln!(
                                             "kindling: failed to persist desired.json: {err}; applying in memory"
                                         );
-                                        supervisor.apply_desired(desired).await;
-                                        if save_persisted_desired(&paths, &persisted).is_ok() {
-                                            applied_generation = sync_resp.generation;
-                                        }
+                                        // Unreported until saved: the next sync retries.
+                                        jobs_tx.send_replace(Some(persisted));
                                     }
                                 }
                             }
