@@ -1,10 +1,10 @@
 #![cfg(unix)]
 
-use kindling::paths::InstallMode;
-use kindling::uninstall::{
+use kindling_commands::uninstall::{
     HostEnv, LINUX_SYSTEM_SERVICE_PATH, LINUX_SYSTEM_STATE_DIR, SYSTEM_BIN_LINK, build_plan,
     execute_plan, resolve_mode,
 };
+use kindling_core::paths::InstallMode;
 use kindling_testkit::uninstall::{
     RecordingRunner, check_agent, check_daemon, check_order, check_preserved, check_service_users,
     check_systemd, check_user_paths, check_user_units, check_xdg, installed_service, mac_host,

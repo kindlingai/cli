@@ -77,7 +77,7 @@ async fn ws_control_wakes() {
     let poke_rx = Arc::new(Mutex::new(Some(poke_rx)));
     let ws_connected = Arc::new(tokio::sync::Notify::new());
     let ws_disconnected = Arc::new(tokio::sync::Notify::new());
-    let sync_times: Arc<Mutex<Vec<Instant>>> = Arc::new(Mutex::new(Vec::new()));
+    let sync_times = Arc::new(Mutex::new(Vec::new()));
     let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let probe_port = pick_free_port();
     let (portal_port, portal_stop_tx, portal_task) = serve_control(

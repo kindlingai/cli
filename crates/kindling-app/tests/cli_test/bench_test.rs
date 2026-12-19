@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
-use kindling::components::{COMPONENT_REALMARK, read_component_current_version, verify_components};
-use kindling::paths::{InstallMode, Paths};
+use kindling_components::components::{
+    COMPONENT_REALMARK, read_component_current_version, verify_components,
+};
+use kindling_core::paths::{InstallMode, Paths};
 use kindling_testkit::bench::{
     bench_endpoint, bench_partial, bench_recipe, check_artifacts, check_environment, check_probe,
     check_summary, check_target, check_termination, endpoint_report, install_realmark,

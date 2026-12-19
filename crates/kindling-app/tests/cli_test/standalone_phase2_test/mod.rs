@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use kindling::control::is_socket_reachable;
+use kindling_commands::control::is_socket_reachable;
 use kindling_testkit::standalone::catalog::{
     cache_models, check_doctor, fetch_history, fetch_recipe, list_models, manage_token, pipe_token,
     pull_model, remove_model, seed_history,

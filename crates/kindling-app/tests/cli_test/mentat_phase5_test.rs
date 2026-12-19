@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use kindling::PROTOCOL_VERSION;
-use kindling::guard::tesserax_supports_mentat;
+use kindling_runtime::guard::tesserax_supports_mentat;
 use kindling_testkit::find_test_binary;
 use kindling_testkit::mentat::{
     attach_managers, check_disable, check_discovery_args, check_fallback, check_legacy,

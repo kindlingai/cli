@@ -1,0 +1,11 @@
+mod auth_link_phase4_test;
+mod bench_test;
+mod campfire_phase6_test;
+mod components_cli_test;
+mod mentat_phase5_test;
+mod portal;
+mod saas_expansion_test;
+mod standalone_phase2_test;
+mod tune_test;
+mod uninstall_test;
+mod windows_port_test;

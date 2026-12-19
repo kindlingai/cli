@@ -1,8 +1,8 @@
 #![cfg(unix)]
 
-use kindling::campfire_cli::{collect_donate_status, configure_local_donate_off};
-use kindling::hw_runner::default_k8s_gpu_resource;
-use kindling::paths::{InstallMode, Paths};
+use kindling_app::campfire_cli::{collect_donate_status, configure_local_donate_off};
+use kindling_app::hw_runner::default_k8s_gpu_resource;
+use kindling_core::paths::{InstallMode, Paths};
 use kindling_testkit::campfire::volunteer::{
     check_completion, check_desired, check_release, check_status, enable_donate,
     exchange_credentials, register_device, run_cycle, serve_campfire, serve_jobs, trigger_owner,
@@ -17,6 +17,5 @@ use kindling_testkit::campfire::{
 use std::fs;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 mod campfire_test;

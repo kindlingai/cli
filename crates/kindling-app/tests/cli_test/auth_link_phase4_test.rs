@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use kindling::paths::{InstallMode, Paths};
+use kindling_core::paths::{InstallMode, Paths};
 use kindling_testkit::auth::{
     adopt_instance, check_callback, check_credentials, check_identity, check_logout, forward_serve,
     forward_stop, link_legacy, login_device, login_token, replace_instance, require_choice,

@@ -187,8 +187,9 @@ pub async fn run_cycle(
     gate: &mut PauseGate,
     work_root: &Path,
     cache_dir: &Path,
-) -> CycleOutcome {
-    run_single_volunteer_cycle(
+) -> (CycleOutcome, Duration) {
+    let start = std::time::Instant::now();
+    let outcome = run_single_volunteer_cycle(
         device_id,
         &["tests".to_string()],
         ExecutorKind::Metal,
@@ -200,7 +201,8 @@ pub async fn run_cycle(
         cache_dir,
     )
     .await
-    .unwrap()
+    .unwrap();
+    (outcome, start.elapsed())
 }
 
 pub async fn trigger_owner(busy_file: PathBuf) {

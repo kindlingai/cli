@@ -6,6 +6,14 @@ description = "CLI dispatch, authentication and Campfire hardware runs for Kindl
 license = "MIT OR Apache-2.0"
 publish = false
 
+[[bin]]
+name = "kindling"
+path = "src/bin/kindling/main.rs"
+
+[[bin]]
+name = "release-sign"
+path = "src/bin/release_sign.rs"
+
 [dependencies]
 kindling-commands = { path = "../kindling-commands" }
 kindling-components = { path = "../kindling-components" }
@@ -31,3 +39,7 @@ subtle = "2"
 tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }
 toml = "0.8"
+
+[dev-dependencies]
+kindling-testkit = { path = "../kindling-testkit" }
+kindling = { path = "../.." }

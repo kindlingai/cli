@@ -1,8 +1,8 @@
 //! Cross-platform checks for filesystem helpers Windows relies on.
 
-use kindling::components::{read_component_current_version, repoint_component_current};
-use kindling::paths::KINDLING_BIN;
-use kindling::update::{repoint_and_prune, unpack_and_stage_version};
+use kindling_commands::update::{repoint_and_prune, unpack_and_stage_version};
+use kindling_components::components::{read_component_current_version, repoint_component_current};
+use kindling_core::paths::KINDLING_BIN;
 use kindling_testkit::windows::{kindling_tarball, temp_paths};
 use std::fs;
 

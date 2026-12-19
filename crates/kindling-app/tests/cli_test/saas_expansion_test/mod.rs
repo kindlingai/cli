@@ -1,7 +1,7 @@
-use kindling::metrics::MetricsStore;
-use kindling::paths::{InstallMode, Paths};
-use kindling::proto::{ApiKeyEntry, DesiredState, InstanceReason, InstanceState};
-use kindling::proxy::{portal_origin, run_proxy};
+use kindling_core::metrics::MetricsStore;
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_core::proto::{ApiKeyEntry, DesiredState, InstanceReason, InstanceState};
+use kindling_daemon::proxy::{portal_origin, run_proxy};
 use kindling_testkit::cluster::control::{
     check_disconnect, check_poke, delay_size, serve_control, serve_heartbeat, wait_applied,
 };
@@ -23,7 +23,7 @@ use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, watch};
 
 mod cluster_test;

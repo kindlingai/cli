@@ -1,4 +1,4 @@
-use kindling::proto::DesiredTuneJob;
+use kindling_core::proto::DesiredTuneJob;
 use kindling_testkit::tune::{
     check_cancelled, check_frames, check_report, check_tune_args, check_uninterrupted,
     dispatch_tune, sample_instance, sample_tune_job, start_pickup, start_retry, start_serving,

@@ -109,7 +109,7 @@ Requirements: Rust stable toolchain (edition 2024).
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build --release
+cargo build --release --locked -p kindling-app --bin kindling
 ```
 
 ## License

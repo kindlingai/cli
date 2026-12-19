@@ -75,7 +75,7 @@ fn validate_serve_table(
                     )));
                 }
             }
-            // Cli-only type checks: `tests/recipe_vectors/managed.txt`.
+            // Cli-only type checks: `crates/kindling-app/tests/recipe_vectors/managed.txt`.
             "reads" => match v.as_str() {
                 Some("cached" | "direct" | "mmap") => {}
                 _ => {

@@ -112,18 +112,16 @@ async fn volunteer_loop_lifecycle() {
     let (hw_client, srv) = serve_jobs(&state, fast_bundle, slow_bundle).await;
     let (device, device_id) = register_device(&hw_client).await;
     let (args, mut gate, work_root, cache_dir) = volunteer_gate(&dir, &busy_file);
-    let c1 = run_cycle(
+    let (c1, _) = run_cycle(
         &device_id, &device, &args, &hw_client, &mut gate, &work_root, &cache_dir,
     )
     .await;
     check_completion(&state, c1);
     trigger_owner(busy_file).await;
-    let started = Instant::now();
-    let c2 = run_cycle(
+    let (c2, elapsed) = run_cycle(
         &device_id, &device, &args, &hw_client, &mut gate, &work_root, &cache_dir,
     )
     .await;
-    let elapsed = started.elapsed();
     check_release(&state, c2, elapsed);
     srv.abort();
     let _ = fs::remove_dir_all(&dir);

@@ -118,7 +118,7 @@ Value rules, as in Tessera's `safe_serve_entry` (`frontend/recipe/src/lib.rs`):
 
 The cli also type-checks values that Tessera only rejects when `serve` starts: `reads`,
 `read_threads`, the boolean flags, `bounded_kv*`, `moe`, `sums`, `sum_wire` and `classes`. Those bad
-vectors are listed in `tests/recipe_vectors/managed.txt`.
+vectors are listed in `crates/kindling-app/tests/recipe_vectors/managed.txt`.
 
 ## recipe: KV store values
 

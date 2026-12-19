@@ -1,5 +1,5 @@
-use kindling::machine::{gb_to_bytes, parse_machine_json};
-use kindling::metrics::{MAX_UNSENT_BUCKETS_PER_INSTANCE, MetricsStore};
+use kindling_core::machine::{gb_to_bytes, parse_machine_json};
+use kindling_core::metrics::{MAX_UNSENT_BUCKETS_PER_INSTANCE, MetricsStore};
 use kindling_testkit::portal::{
     FakePortal, check_card, check_cpu, check_endpoints, check_metrics, check_privacy,
     check_serve_types, check_sse, check_terminated, discover_machine, empty_models, fill_buckets,

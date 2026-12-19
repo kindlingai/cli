@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use kindling::update::{
+use kindling_commands::update::{
     ML_DSA_87_PUBKEY_LEN, ReleaseKeyring, derive_mldsa87_pubkey, sign_manifest_mldsa87,
     verify_manifest_signature,
 };
