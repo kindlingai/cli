@@ -223,14 +223,18 @@ async fn earliest_deadline() {
 #[tokio::test]
 async fn removal() {
     for disable in [false, true] {
-        let m = LendManager::fixture();
+        let mut m = LendManager::fixture();
         m.tick(1).await.unwrap();
+        m.docker.key = Some("ssh-ed25519 BBBB".into());
+        m.check(2, State::Running, None).await;
+        assert!(m.tunnels.lock().unwrap().contains_key(ID));
         if disable {
             set_lend_enabled(&m.paths, false).unwrap();
         } else {
             m.set_desired(None);
         }
-        m.tick(2).await.unwrap();
+        m.tick(3).await.unwrap();
+        assert!(m.tunnels.lock().unwrap().is_empty());
         assert!(m.status().is_empty());
         assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
         assert!(!m.dir().parent().unwrap().exists());

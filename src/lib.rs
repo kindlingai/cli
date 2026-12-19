@@ -13,6 +13,7 @@ pub mod hw_runner;
 pub mod install_origin;
 pub mod ipc;
 pub mod lend;
+mod lend_tunnel;
 pub mod link;
 pub mod loader;
 pub mod local_state;
