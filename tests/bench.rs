@@ -252,7 +252,7 @@ fn is_pid_alive(pid: i32) -> bool {
 }
 
 #[tokio::test]
-async fn signed_realmark_component_install_and_verify_with_any_asset_key() {
+async fn installs_signed_realmark() {
     let root = temp_dir("signed-realmark");
     let paths = Paths::with_root(root.join("state"), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -375,7 +375,7 @@ async fn signed_realmark_component_install_and_verify_with_any_asset_key() {
 }
 
 #[test]
-fn bench_recipe_mode_emits_strict_json_writes_artifacts_and_cleans_up_tesserax() {
+fn recipe_mode_artifacts() {
     let root = temp_dir("recipe-mode");
     let state_dir = root.join("state");
     let (recipe_path, recipe_toml) = write_recipe_file(&root, "bench-demo");
@@ -511,7 +511,7 @@ fn bench_recipe_mode_emits_strict_json_writes_artifacts_and_cleans_up_tesserax()
 }
 
 #[tokio::test]
-async fn bench_endpoint_mode_and_recipes_bench_alias_work_without_tesserax() {
+async fn endpoint_mode_works() {
     let root = temp_dir("endpoint-mode");
     let state_dir = root.join("state");
     let mock_realmark = write_mock_realmark(&root);
@@ -607,7 +607,7 @@ async fn bench_endpoint_mode_and_recipes_bench_alias_work_without_tesserax() {
 }
 
 #[test]
-fn bench_partial_summary_and_nonzero_exit_still_emit_json_and_teardown_tesserax() {
+fn partial_still_reports() {
     let root = temp_dir("partial-fail");
     let state_dir = root.join("state");
     let (recipe_path, _) = write_recipe_file(&root, "partial-demo");

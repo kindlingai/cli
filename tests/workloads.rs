@@ -207,7 +207,7 @@ fn build_multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -
 }
 
 #[tokio::test]
-async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
+async fn no_double_count() {
     let store = MetricsStore::new();
     let base_s: u64 = 1_700_001_000; // multiple of 300? Let's align cleanly.
     let bucket0_s = bucket_start_for(base_s);
@@ -314,7 +314,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
 }
 
 #[tokio::test]
-async fn workloads_all_six_routes_dispatched_and_recorded_in_live_usage() {
+async fn six_routes_recorded() {
     let state_dir = temp_state_dir("six-workloads");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -595,7 +595,7 @@ async fn workloads_all_six_routes_dispatched_and_recorded_in_live_usage() {
 }
 
 #[tokio::test]
-async fn workloads_dual_transcribe_multipart_model_routing() {
+async fn multipart_model_routing() {
     let state_dir = temp_state_dir("dual-transcribe");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -758,7 +758,7 @@ async fn workloads_dual_transcribe_multipart_model_routing() {
 }
 
 #[tokio::test]
-async fn workloads_live_usage_delivered_over_agent_sync_before_bucket_rollover() {
+async fn usage_before_rollover() {
     let state_dir = temp_state_dir("live-sync");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -945,7 +945,7 @@ async fn workloads_live_usage_delivered_over_agent_sync_before_bucket_rollover()
 }
 
 #[tokio::test]
-async fn workloads_detect_routing_multipart_json_query_raw_and_host_backend() {
+async fn detect_routing() {
     let state_dir = temp_state_dir("detect-routing");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();

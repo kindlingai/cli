@@ -17,7 +17,7 @@ fn check(extra: &str) -> Result<(), String> {
 }
 
 #[test]
-fn accepts_serve_fields_and_draft_tables() {
+fn accepts_draft_tables() {
     let ok = [
         "[serve]\nattic = true\nreads = \"direct\"\nread_threads = 2\n",
         "[serve]\nkv_store = \"ram:,size=64G,keep=all\"\n",
@@ -103,7 +103,7 @@ fn rejects_unsafe_config_paths() {
 }
 
 #[test]
-fn accepts_and_rejects_weights_file() {
+fn validates_weights_file() {
     let ok = [
         r#"name = "yolo26m"
 
@@ -157,7 +157,7 @@ file = "yolo26s-pose.pt"
 }
 
 #[test]
-fn accepts_and_rejects_serve_classes() {
+fn validates_serve_classes() {
     let ok = [
         "[serve]\ntask = \"detect\"\nclasses = \"person,car,paper bag,wheelie bin\"\n",
         "[serve]\ntask = \"detect\"\nclasses = [\"person\", \"car\", \"paper bag\", \"wheelie bin\"]\n",
@@ -213,7 +213,7 @@ const TTS: &str = "kindlingai/tts@2222222222222222222222222222222222222222";
 const VAD: &str = "kindlingai/vad@3333333333333333333333333333333333333333";
 
 #[test]
-fn accepts_live_recipes_per_effective_profile() {
+fn accepts_live_recipes() {
     let ok = [
         format!("[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\n"),
         format!(
@@ -249,7 +249,7 @@ fn accepts_live_recipes_per_effective_profile() {
 }
 
 #[test]
-fn rejects_unsafe_or_orphan_live_settings() {
+fn rejects_unsafe_live() {
     let live =
         format!("[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\n[serve]\ntask = \"live\"\n");
     let bad = [
@@ -315,7 +315,7 @@ fn rejects_unsafe_or_orphan_live_settings() {
 }
 
 #[test]
-fn live_for_answers_per_profile_and_refuses_mixed_recipes() {
+fn live_per_profile() {
     let live = |extra: &str| validate_recipe(&format!("{BASE}\n{extra}")).unwrap();
     let talk = format!(
         "default_profile = \"talk\"\n[profile.talk.weights.extra]\nasr = \"{ASR}\"\n[profile.talk.serve]\ntask = \"live\"\n[profile.chat]\n"
@@ -353,7 +353,7 @@ fn live_for_answers_per_profile_and_refuses_mixed_recipes() {
 }
 
 #[test]
-fn check_workload_ties_workload_to_live_and_one_node() {
+fn workload_ties_live() {
     let live = validate_recipe(&format!(
         "{BASE}\n[weights.extra]\nasr = \"{ASR}\"\n[serve]\ntask = \"live\"\n"
     ))
@@ -367,7 +367,7 @@ fn check_workload_ties_workload_to_live_and_one_node() {
 }
 
 #[test]
-fn live_speech_pins_are_accounted_once() {
+fn speech_pins_once() {
     let recipe = format!(
         "{BASE}\n[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\nvad = \"{VAD}\"\n\
          [serve]\ntask = \"live\"\n\
@@ -402,7 +402,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn profile_choice_must_name_a_defined_profile() {
+fn choice_must_exist() {
     let with = validate_recipe(&format!("{BASE}\n[profile.full.serve]\nslots = 2\n")).unwrap();
     assert_eq!(with.profiles, ["full"]);
     assert!(validate_profile_choice(None, &with).is_ok());
@@ -417,7 +417,7 @@ fn profile_choice_must_name_a_defined_profile() {
 }
 
 #[test]
-fn profile_filters_are_typed_like_tessera() {
+fn filters_are_typed() {
     let profile = |filter: &str| format!("[profile.alt]\nfilter = {filter}\n");
     for ok in [
         "{ min_host_gib = 56.0 }",
@@ -458,7 +458,7 @@ fn profile_filters_are_typed_like_tessera() {
 }
 
 #[test]
-fn equally_specific_overlapping_profile_filters_are_rejected() {
+fn rejects_ambiguous_filters() {
     let two = |a: &str, b: &str| format!("[profile.a]\nfilter = {a}\n[profile.b]\nfilter = {b}\n");
     // Tessera refuses to choose between these on matching hosts.
     for (a, b) in [
@@ -504,7 +504,7 @@ fn equally_specific_overlapping_profile_filters_are_rejected() {
 }
 
 #[test]
-fn glob_match_follows_tessera_rules() {
+fn glob_follows_tessera() {
     use kindling::recipe::glob_match;
     for (pattern, text) in [
         ("sm_120", "sm_120"),
@@ -540,7 +540,7 @@ fn glob_match_follows_tessera_rules() {
 }
 
 #[test]
-fn reasoning_effort_knob_is_parsed_validated_and_overridable() {
+fn reasoning_effort_knob() {
     let pairs = [
         "default-reasoning-effort=low".to_string(),
         "slots=2".to_string(),
@@ -578,7 +578,7 @@ fn reasoning_effort_knob_is_parsed_validated_and_overridable() {
 }
 
 #[test]
-fn accepts_and_rejects_bounded_kv_serve_fields() {
+fn validates_kv_fields() {
     let ok = [
         "[serve]\nbounded_kv = \"off\"\n",
         "[serve]\nbounded_kv = \"none\"\n",
@@ -634,7 +634,7 @@ fn accepts_and_rejects_bounded_kv_serve_fields() {
 }
 
 #[test]
-fn weights_magnet_revision_and_extra_magnets() {
+fn magnet_revision_fields() {
     let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let v1_hex = "fedcba9876543210fedcba9876543210fedcba98";
     let v1_b32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

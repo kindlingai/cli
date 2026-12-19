@@ -4,7 +4,7 @@ use crate::install_origin::detect_install_origin;
 use crate::ipc;
 use crate::link::ActiveLink;
 use crate::local_state::{
-    LocalInstance, generate_instance_id, is_linked, load_or_default_local_config, recipe_workload,
+    LocalInstance, generate_instance_id, is_linked, local_config_or_default, recipe_workload,
     save_local_config, validate_standalone_bind,
 };
 use crate::machine::MachineProbe;
@@ -520,7 +520,7 @@ async fn handle_control_request(
         }
 
         let _guard = ctx.state_lock.lock().await;
-        let mut cfg = match load_or_default_local_config(&ctx.paths) {
+        let mut cfg = match local_config_or_default(&ctx.paths) {
             Ok(c) => c,
             Err(err) => {
                 return json_response(
@@ -638,7 +638,7 @@ async fn handle_control_request(
 
         let target = percent_decode(raw_target);
         let _guard = ctx.state_lock.lock().await;
-        let mut cfg = match load_or_default_local_config(&ctx.paths) {
+        let mut cfg = match local_config_or_default(&ctx.paths) {
             Ok(c) => c,
             Err(err) => {
                 return json_response(
@@ -693,7 +693,7 @@ async fn handle_control_request(
         }
 
         let _guard = ctx.state_lock.lock().await;
-        let mut cfg = match load_or_default_local_config(&ctx.paths) {
+        let mut cfg = match local_config_or_default(&ctx.paths) {
             Ok(c) => c,
             Err(err) => {
                 return json_response(
@@ -762,7 +762,7 @@ async fn handle_control_request(
             if let Some(persisted) = crate::sync::load_persisted_desired(&ctx.paths) {
                 ctx.supervisor.apply_desired(persisted.desired).await;
             }
-        } else if let Ok(cfg) = load_or_default_local_config(&ctx.paths) {
+        } else if let Ok(cfg) = local_config_or_default(&ctx.paths) {
             let desired = cfg.to_desired_state(
                 ctx.probe.inventory.device_memory_bytes,
                 ctx.probe.inventory.shares_host_memory,
@@ -1118,7 +1118,7 @@ async fn send_hf_token_request(
     Ok((status, resp_bytes))
 }
 
-pub async fn client_get_hf_token_status(
+pub async fn get_token_status(
     sock_path: &Path,
 ) -> std::result::Result<HfTokenStatus, ControlHfTokenError> {
     let (_, body) = send_hf_token_request(sock_path, Method::GET, None).await?;
@@ -1211,7 +1211,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn control_socket_status_post_delete_stop_all_and_permissions() {
+    async fn socket_serves_commands() {
         let (dir, paths) = temp_paths("crud", InstallMode::User);
         let probe = dummy_probe();
         let metrics = MetricsStore::new();
@@ -1420,7 +1420,7 @@ mod tests {
         );
 
         // GET/PUT/DELETE /hf-token round-trip through the daemon (works even when linked).
-        let hf0 = client_get_hf_token_status(&sock).await.unwrap();
+        let hf0 = get_token_status(&sock).await.unwrap();
         assert!(!hf0.configured);
         let hf_set = client_set_hf_token(&sock, "hf_control_secret_9876543210")
             .await
@@ -1434,13 +1434,13 @@ mod tests {
                 .unwrap_or("")
                 .contains("9876543210")
         );
-        let hf1 = client_get_hf_token_status(&sock).await.unwrap();
+        let hf1 = get_token_status(&sock).await.unwrap();
         assert!(hf1.configured);
         let hf_cleared = client_clear_hf_token(&sock).await.unwrap();
         assert!(hf_cleared.removed);
         let hf_cleared_again = client_clear_hf_token(&sock).await.unwrap();
         assert!(!hf_cleared_again.removed);
-        assert!(!client_get_hf_token_status(&sock).await.unwrap().configured);
+        assert!(!get_token_status(&sock).await.unwrap().configured);
 
         let _ = shutdown_tx.send(true);
         let _ = server.await;
@@ -1453,7 +1453,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn system_mode_socket_uses_peer_cred_auth_and_0666_mode() {
+    async fn system_socket_auth() {
         let (dir, paths) = temp_paths("sysperm", InstallMode::System);
         let probe = dummy_probe();
         let supervisor = Supervisor::new(
@@ -1491,7 +1491,7 @@ mod tests {
         }
 
         // Current process matches daemon UID, so peer-cred authorization allows requests.
-        let hf = client_get_hf_token_status(&sock).await.unwrap();
+        let hf = get_token_status(&sock).await.unwrap();
         assert!(!hf.configured);
 
         let _ = shutdown_tx.send(true);
@@ -1501,7 +1501,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn peer_cred_system_authorization_rules() {
+    fn system_authorization_rules() {
         let allowed_gids = [350, 80]; // e.g., _kindling and admin
         let allowed_members = vec!["alice".to_string()];
 

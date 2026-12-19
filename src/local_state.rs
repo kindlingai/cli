@@ -205,7 +205,7 @@ pub fn load_local_config(paths: &Paths) -> Result<Option<LocalConfig>> {
 }
 
 /// Loads `<state>/local.toml`, or the default if missing.
-pub fn load_or_default_local_config(paths: &Paths) -> Result<LocalConfig> {
+pub fn local_config_or_default(paths: &Paths) -> Result<LocalConfig> {
     Ok(load_local_config(paths)?.unwrap_or_default())
 }
 
@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn local_toml_round_trip_and_desired_state_reconciliation() {
+    fn toml_round_trips() {
         let (dir, paths) = temp_paths("roundtrip");
         assert!(load_local_config(&paths).unwrap().is_none());
         assert!(!is_linked(&paths));
@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn synthesize_pinned_hf_recipe_passes_validation() {
+    fn synthesized_recipe_validates() {
         let spec = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
         let (name, toml_str) = synthesize_pinned_hf_recipe(spec, None).unwrap();
         assert_eq!(name, "demo-model");
@@ -661,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn recipe_workload_follows_serve_task_and_profile_override() {
+    fn workload_follows_task() {
         let toml = "[serve]\ntask = \"embed\"\n\n[profile.big.serve]\ntask = \"generate\"\n\n[profile.small]\nabout = \"x\"\n";
         assert_eq!(recipe_workload(toml, None).unwrap(), "embed");
         assert_eq!(recipe_workload(toml, Some("small")).unwrap(), "embed");
@@ -692,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn live_recipe_maps_to_live_workload_through_default_profile_and_unset() {
+    fn live_workload_mapping() {
         let live = "default_profile = \"talk\"\n[serve]\ntask = \"embed\"\n\n[profile.talk.serve]\ntask = \"live\"\n\n[profile.plain]\nunset = [\"task\"]\n";
         assert_eq!(recipe_workload(live, None).unwrap(), "live");
         assert_eq!(recipe_workload(live, Some("talk")).unwrap(), "live");
@@ -702,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn local_realtime_proxy_is_on_only_with_a_live_instance() {
+    fn realtime_needs_live() {
         let instance = |id: &str, name: &str, workload: &str| LocalInstance {
             id: id.to_string(),
             model_name: name.to_string(),
@@ -729,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn local_settings_p2p_defaults_and_round_trip() {
+    fn p2p_settings_roundtrip() {
         // Legacy local.toml without p2p fields: p2p on, seed off.
         let legacy: LocalConfig =
             toml::from_str("version = 1\n[settings]\nbind = \"127.0.0.1\"\nport = 8080\n").unwrap();

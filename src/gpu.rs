@@ -52,7 +52,7 @@ impl GpuProbe for OwnPidGpuProbe {
 
 /// GPU utilization 0..=100. `None` if unsupported or probe fails.
 pub async fn utilization(backend: &str) -> Option<u8> {
-    utilization_with(backend, &is_self_or_descendant_pid).await
+    utilization_with(backend, &is_descendant_pid).await
 }
 
 /// `is_own(pid)` excludes our processes from CUDA's N/A fallback.
@@ -141,7 +141,7 @@ pub fn parse_nvidia_smi_utilization(stdout: &str) -> NvidiaUtilParse {
     }
 }
 
-pub fn parse_nvidia_compute_app_pids(stdout: &str) -> Option<Vec<u32>> {
+pub fn parse_compute_pids(stdout: &str) -> Option<Vec<u32>> {
     let mut pids = Vec::new();
     for raw in stdout.lines() {
         let line = raw.trim();
@@ -170,7 +170,7 @@ fn parent_pid_of(_pid: u32) -> Option<u32> {
     None
 }
 
-pub fn is_self_or_descendant_with_lookup<F>(pid: u32, self_pid: u32, mut parent_of: F) -> bool
+pub fn is_descendant_with<F>(pid: u32, self_pid: u32, mut parent_of: F) -> bool
 where
     F: FnMut(u32) -> Option<u32>,
 {
@@ -193,8 +193,8 @@ where
     false
 }
 
-fn is_self_or_descendant_pid(pid: u32) -> bool {
-    is_self_or_descendant_with_lookup(pid, std::process::id(), parent_pid_of)
+fn is_descendant_pid(pid: u32) -> bool {
+    is_descendant_with(pid, std::process::id(), parent_pid_of)
 }
 
 const NVIDIA_SMI_CANDIDATES: &[&str] = &[
@@ -230,7 +230,7 @@ async fn probe_cuda(smi: &str, is_own: Option<&(dyn Fn(u32) -> bool + Sync)>) ->
             let apps_out =
                 run_probe_command(smi, &["--query-compute-apps=pid", "--format=csv,noheader"])
                     .await?;
-            let pids = parse_nvidia_compute_app_pids(&apps_out)?;
+            let pids = parse_compute_pids(&apps_out)?;
             if pids.into_iter().any(|pid| !is_own(pid)) {
                 Some(100)
             } else {
@@ -241,7 +241,7 @@ async fn probe_cuda(smi: &str, is_own: Option<&(dyn Fn(u32) -> bool + Sync)>) ->
     }
 }
 
-pub fn read_rocm_busy_percent_in(drm_root: &Path) -> Option<u8> {
+pub fn rocm_busy_in(drm_root: &Path) -> Option<u8> {
     let entries = fs::read_dir(drm_root).ok()?;
     let mut max_pct: Option<u8> = None;
 
@@ -272,7 +272,7 @@ pub fn read_rocm_busy_percent_in(drm_root: &Path) -> Option<u8> {
 }
 
 fn probe_rocm() -> Option<u8> {
-    read_rocm_busy_percent_in(Path::new("/sys/class/drm"))
+    rocm_busy_in(Path::new("/sys/class/drm"))
 }
 
 pub fn parse_ioreg_utilization(stdout: &str) -> Option<u8> {
@@ -362,7 +362,7 @@ pub fn parse_xpu_smi_dump(stdout: &str) -> Option<u8> {
     max_pct
 }
 
-pub fn parse_xpu_smi_stats_json(stdout: &str) -> Option<u8> {
+pub fn parse_xpu_stats(stdout: &str) -> Option<u8> {
     let json_start = stdout
         .lines()
         .position(|line| line.trim_start().starts_with('{'))?;
@@ -418,7 +418,7 @@ async fn probe_intel() -> Option<u8> {
         return Some(pct);
     }
     if let Some(stdout) = run_probe_command("/usr/bin/xpu-smi", &["stats", "-d", "0", "-j"]).await
-        && let Some(pct) = parse_xpu_smi_stats_json(&stdout)
+        && let Some(pct) = parse_xpu_stats(&stdout)
     {
         return Some(pct);
     }
@@ -434,7 +434,7 @@ mod tests {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
-    fn nvidia_smi_finds_first_existing_candidate() {
+    fn finds_first_candidate() {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("kindling-smi-test-{}-{n}", std::process::id()));
@@ -454,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn nvidia_smi_parses_max_and_na_fallback() {
+    fn parses_smi_max() {
         assert_eq!(
             parse_nvidia_smi_utilization("3\n42\n15\n"),
             NvidiaUtilParse::Percent(42)
@@ -472,7 +472,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn cuda_na_falls_back_only_when_asked() {
+    async fn na_fallback_opt() {
         use std::os::unix::fs::PermissionsExt;
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
@@ -496,31 +496,19 @@ mod tests {
     }
 
     #[test]
-    fn nvidia_compute_apps_descendant_filtering() {
-        assert_eq!(
-            parse_nvidia_compute_app_pids("").unwrap(),
-            Vec::<u32>::new()
-        );
-        assert_eq!(
-            parse_nvidia_compute_app_pids("100\n200\n").unwrap(),
-            vec![100, 200]
-        );
-        assert!(parse_nvidia_compute_app_pids("error: driver").is_none());
+    fn filters_descendant_apps() {
+        assert_eq!(parse_compute_pids("").unwrap(), Vec::<u32>::new());
+        assert_eq!(parse_compute_pids("100\n200\n").unwrap(), vec![100, 200]);
+        assert!(parse_compute_pids("error: driver").is_none());
 
         let parents: HashMap<u32, u32> = HashMap::from([(200, 100), (300, 200), (400, 1)]);
-        assert!(is_self_or_descendant_with_lookup(100, 100, |p| parents
-            .get(&p)
-            .copied()));
-        assert!(is_self_or_descendant_with_lookup(300, 100, |p| parents
-            .get(&p)
-            .copied()));
-        assert!(!is_self_or_descendant_with_lookup(400, 100, |p| parents
-            .get(&p)
-            .copied()));
+        assert!(is_descendant_with(100, 100, |p| parents.get(&p).copied()));
+        assert!(is_descendant_with(300, 100, |p| parents.get(&p).copied()));
+        assert!(!is_descendant_with(400, 100, |p| parents.get(&p).copied()));
     }
 
     #[test]
-    fn rocm_sysfs_reads_max_across_cards() {
+    fn rocm_reads_max() {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("kindling-rocm-test-{}-{n}", std::process::id()));
@@ -532,7 +520,7 @@ mod tests {
         fs::write(dir.join("card1/device/gpu_busy_percent"), "37\n").unwrap();
         fs::write(dir.join("card0-DP-1/device/gpu_busy_percent"), "99\n").unwrap();
 
-        assert_eq!(read_rocm_busy_percent_in(&dir), Some(37));
+        assert_eq!(rocm_busy_in(&dir), Some(37));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -547,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn xpu_smi_parses_dump_and_stats_json() {
+    fn parses_xpu_output() {
         let dump = "\
 IGSC warning on /dev/mei0
 Timestamp, DeviceId, GPU Utilization (%)
@@ -569,9 +557,9 @@ Permission denied on /dev/mei0
   ]
 }
 "#;
-        assert_eq!(parse_xpu_smi_stats_json(stats), Some(9));
+        assert_eq!(parse_xpu_stats(stats), Some(9));
         assert_eq!(
-            parse_xpu_smi_stats_json(
+            parse_xpu_stats(
                 r#"{"device_level":[{"metrics_type":"XPUM_STATS_GPU_UTILIZATION","value":"N/A"}]}"#
             ),
             None

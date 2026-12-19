@@ -1018,7 +1018,7 @@ pub async fn portal_serve_instance(
         .json()
         .await
         .context("failed to decode Portal machine catalog JSON")?;
-    let catalog_id = resolve_catalog_id_from_response(&catalog_json, model_query)?;
+    let catalog_id = response_catalog_id(&catalog_json, model_query)?;
 
     let mut body = serde_json::Map::new();
     body.insert("catalog_id".to_string(), Value::String(catalog_id.clone()));
@@ -1103,7 +1103,7 @@ pub async fn portal_serve_instance(
 }
 
 /// Resolves a model or catalog ID against a Portal catalog.
-pub fn resolve_catalog_id_from_response(catalog: &Value, query: &str) -> Result<String> {
+pub fn response_catalog_id(catalog: &Value, query: &str) -> Result<String> {
     let needle = query.trim();
     if needle.is_empty() {
         bail!("model or catalog ID must not be empty");
@@ -1519,7 +1519,7 @@ mod tests {
     }
 
     #[test]
-    fn credentials_save_load_delete_and_mode_0600() {
+    fn credentials_roundtrip_0600() {
         let path = temp_file("creds");
         assert!(load_credentials_from(&path).unwrap().is_none());
 
@@ -1550,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    fn pkce_challenge_matches_rfc7636_s256() {
+    fn pkce_matches_rfc7636() {
         // RFC 7636 Appendix B test vector.
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -1562,7 +1562,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_catalog_id_matches_catalog_model_and_default_name() {
+    fn matches_catalog_names() {
         let catalog = json!({
             "models": [
                 {
@@ -1595,17 +1595,17 @@ mod tests {
         });
 
         assert_eq!(
-            resolve_catalog_id_from_response(&catalog, "qwen3-8b-rtx5090-base").unwrap(),
+            response_catalog_id(&catalog, "qwen3-8b-rtx5090-base").unwrap(),
             "qwen3-8b-rtx5090-base"
         );
         assert_eq!(
-            resolve_catalog_id_from_response(&catalog, "qwen3-8b").unwrap(),
+            response_catalog_id(&catalog, "qwen3-8b").unwrap(),
             "qwen3-8b-rtx5090-exlr8"
         );
         assert_eq!(
-            resolve_catalog_id_from_response(&catalog, "my-custom").unwrap(),
+            response_catalog_id(&catalog, "my-custom").unwrap(),
             "standalone-custom-1"
         );
-        assert!(resolve_catalog_id_from_response(&catalog, "does-not-exist").is_err());
+        assert!(response_catalog_id(&catalog, "does-not-exist").is_err());
     }
 }

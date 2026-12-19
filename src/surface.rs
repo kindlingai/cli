@@ -254,7 +254,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn released_surface_parses_with_every_block() {
+    fn released_surface_parses() {
         let routes = WorkloadRoutes::without_engine();
         assert!(!routes.routes().is_empty());
         assert!(routes.workloads().contains("llm"));
@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn released_routes_match_paths_and_prefixes() {
+    fn routes_match_prefixes() {
         let routes = WorkloadRoutes::without_engine();
         let m = |p: &str| routes.matches(p);
         assert_eq!(
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn generation_routes_come_from_the_engine() {
+    fn engine_generation_routes() {
         let routes = WorkloadRoutes::without_engine();
         let generation: BTreeSet<&str> = routes
             .routes()
@@ -306,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_routes_are_the_whole_table() {
+    fn table_is_engines() {
         let json = br#"{"schema":2,"routes":[
             {"method":"POST","path":"/v1/new","workload":"newthing","generation":true},
             {"method":null,"path":"/v1/new/","workload":"newthing","generation":false},
@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn engines_before_schema_1_have_no_surface() {
+    fn old_engines_surfaceless() {
         for json in [
             r#"{"commands":[],"env":["TESSERA_RECIPES"]}"#,
             r#"{"schema":0,"routes":[]}"#,

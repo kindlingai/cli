@@ -433,7 +433,7 @@ fn work_line_count(paths: &Paths) -> usize {
 }
 
 #[test]
-fn intel_backend_is_supported_and_env_passthrough_includes_intel_vars() {
+fn intel_is_supported() {
     assert!(is_supported_backend("cuda"));
     assert!(is_supported_backend("rocm"));
     assert!(is_supported_backend("metal"));
@@ -478,7 +478,7 @@ fn intel_backend_is_supported_and_env_passthrough_includes_intel_vars() {
 }
 
 #[tokio::test]
-async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
+async fn donate_duty_cycle() {
     let (root, paths) = temp_paths("donate-core");
     write_atomic(&paths.token_file(), b"machine-tok-123\n", true).unwrap();
 
@@ -662,7 +662,7 @@ async fn donate_idle_hours_duty_cycle_gpu_cluster_and_disable_cleanup() {
 }
 
 #[tokio::test]
-async fn donate_no_gpu_probe_and_unsupported_and_paused_kill_and_memory() {
+async fn donate_unsupported_paused() {
     let (root, paths) = temp_paths("donate-edges");
     write_atomic(&paths.token_file(), b"machine-tok-edge\n", true).unwrap();
 
@@ -804,7 +804,7 @@ async fn donate_no_gpu_probe_and_unsupported_and_paused_kill_and_memory() {
 }
 
 #[tokio::test]
-async fn donate_crash_backoff_5_exits_error_and_key_401_unsupported() {
+async fn donate_crash_backoff() {
     let (root, paths) = temp_paths("donate-crash-401");
     write_atomic(&paths.token_file(), b"machine-tok-crash\n", true).unwrap();
 
@@ -931,7 +931,7 @@ async fn donate_crash_backoff_5_exits_error_and_key_401_unsupported() {
 }
 
 #[tokio::test]
-async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
+async fn proxy_stops_encoder() {
     let (root, paths) = temp_paths("donate-proxy");
     write_atomic(&paths.token_file(), b"machine-tok-proxy\n", true).unwrap();
 
@@ -1166,7 +1166,7 @@ async fn proxy_request_creates_busy_within_100ms_and_stops_encoder_work() {
 }
 
 #[tokio::test]
-async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
+async fn loader_v020_env() {
     let (root, paths) = temp_paths("model-loader");
     // Write an HF_TOKEN to verify model-loader NEVER receives it!
     write_atomic(&paths.hf_token_file(), b"hf_super_secret_token\n", true).unwrap();
@@ -1384,7 +1384,7 @@ async fn model_loader_v020_env_catalog_peer_filtering_and_weight_management() {
 }
 
 #[tokio::test]
-async fn standalone_gate_allows_rests_and_pauses_without_a_child() {
+async fn gate_without_child() {
     let (root, paths) = temp_paths("gate-only");
     let clock = FakeClock::new(36_000, 600, 10);
     let idle = FakeIdle::new(true);
@@ -1430,7 +1430,7 @@ async fn standalone_gate_allows_rests_and_pauses_without_a_child() {
 }
 
 #[tokio::test]
-async fn model_loader_propagates_p2p_flags_and_magnet_catalog() {
+async fn loader_propagates_p2p() {
     let (root, paths) = temp_paths("loader-p2p");
     let fake_loader_bin = find_test_binary("fake_model_loader");
     let ifaces = vec![Interface {

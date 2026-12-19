@@ -495,7 +495,7 @@ impl Supervisor {
             .fold(0u64, u64::saturating_add)
     }
 
-    pub async fn has_blocking_instance_for_donate(&self) -> bool {
+    pub async fn blocks_donate(&self) -> bool {
         if self.tune_quiesced.load(Ordering::SeqCst) {
             return true;
         }
@@ -821,7 +821,7 @@ impl Supervisor {
                                 && read_trimmed_secret(&self.paths.hf_token_file()).is_some();
                             if existing.desired == inst && !hf_recheck {
                                 Some(existing.model_name.clone())
-                            } else if differs_only_in_launch_at(&existing.desired, &inst) {
+                            } else if differs_in_launch(&existing.desired, &inst) {
                                 let new_launch_at = inst.cluster.as_ref().and_then(|c| c.launch_at);
                                 existing.desired = inst.clone();
                                 if let Some(ref tx) = existing.launch_tx {
@@ -1283,7 +1283,7 @@ impl Supervisor {
     }
 
     /// Stops the newest active instance as `low_memory`, recording the halt.
-    pub async fn stop_newest_for_low_memory(&self, grace: Duration) -> Option<String> {
+    pub async fn stop_newest(&self, grace: Duration) -> Option<String> {
         let target = {
             let mut map = self.instances.write().await;
             let newest_id = map
@@ -2667,7 +2667,7 @@ async fn prepare_until_stop<T>(
 }
 
 #[tokio::test]
-async fn stop_cancels_pending_preparation_and_prevents_another_launch() {
+async fn stop_cancels_preparation() {
     let (tx, mut rx) = watch::channel(None);
     let pending = prepare_until_stop(&mut rx, async {
         tx.send(Some(Duration::ZERO)).unwrap();
@@ -2850,7 +2850,7 @@ where
     })
 }
 
-fn differs_only_in_launch_at(old: &DesiredInstance, new: &DesiredInstance) -> bool {
+fn differs_in_launch(old: &DesiredInstance, new: &DesiredInstance) -> bool {
     if old.start_seq != new.start_seq {
         return false;
     }
@@ -3000,7 +3000,7 @@ mod load_progress_tests {
     }
 
     #[test]
-    fn deepest_known_total_wins_and_unknown_child_defers_to_parent() {
+    fn deepest_total_wins() {
         let body = json!({"progress": [
             {"id": 1, "parent": null, "name": "load m", "done": 0, "total": null},
             {"id": 2, "parent": 1, "name": "weights", "done": 40, "total": 100},
@@ -3018,7 +3018,7 @@ mod load_progress_tests {
     }
 
     #[test]
-    fn unknown_total_reports_zero_and_phase_comes_from_the_step_or_its_parents() {
+    fn unknown_total_zero() {
         let body = json!({"progress": [
             {"id": 1, "parent": null, "name": "load m", "done": 0, "total": null},
             {"id": 2, "parent": 1, "name": "compile", "done": 7, "total": 0},
@@ -3029,7 +3029,7 @@ mod load_progress_tests {
     }
 
     #[test]
-    fn bad_entries_are_skipped_and_bad_bodies_give_none() {
+    fn skips_bad_entries() {
         let body = json!({"progress": [
             {"id": "x", "name": "warm plans", "done": 1, "total": 2},
             {"id": 1, "parent": 77, "name": "warm plans", "done": 50, "total": 10},
@@ -3053,7 +3053,7 @@ mod load_progress_tests {
     }
 
     #[test]
-    fn counts_stay_within_json_safe_integers() {
+    fn counts_are_safe() {
         let body =
             json!({"progress": [{"id": 1, "name": "x", "done": u64::MAX, "total": u64::MAX}]});
         assert_eq!(

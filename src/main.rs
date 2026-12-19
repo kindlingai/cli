@@ -13,16 +13,16 @@ use kindling::campfire_cli::{
 };
 use kindling::components::{
     self, ALLOWED_COMPONENTS, COMPONENT_MENTAT, COMPONENT_MODEL_LOADER, COMPONENT_TESSERAX,
-    build_http_client, components_status, ensure_with_config, export_components_from_cache,
-    export_components_from_portal, import_components, prune_components,
-    read_component_current_version, resolve_channel_version, resolve_channel_version_with_fallback,
-    resolve_component_channel_or_fallback, verify_components,
+    build_http_client, channel_version_fallback, component_channel_fallback, components_status,
+    ensure_with_config, export_components_from_cache, export_components_from_portal,
+    import_components, prune_components, read_component_current_version, resolve_channel_version,
+    verify_components,
 };
 use kindling::control::{
     AddInstanceRequest, ControlContext, ControlHfTokenError, ControlStatusResponse,
     PORTAL_MANAGED_MESSAGE, client_add_instance, client_clear_hf_token, client_delete_instance,
-    client_get_hf_token_status, client_get_status, client_reload, client_set_hf_token,
-    client_shutdown, client_stop_all, is_socket_reachable, run_control_server,
+    client_get_status, client_reload, client_set_hf_token, client_shutdown, client_stop_all,
+    get_token_status, is_socket_reachable, run_control_server,
 };
 use kindling::doctor::{collect_doctor_report, format_doctor_report};
 use kindling::donate::DonateManager;
@@ -33,8 +33,8 @@ use kindling::guard::{
 use kindling::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use kindling::install_origin::detect_install_origin;
 use kindling::link::{
-    ActiveLink, AdoptLocalInstance, archive_local_config_adopted, clear_local_config_instances,
-    link_machine_with_user_token, run_device_link_flow, unlink_machine,
+    ActiveLink, AdoptLocalInstance, archive_adopted_config, clear_local_config_instances,
+    link_with_token, run_device_link_flow, unlink_machine,
 };
 #[cfg(unix)]
 use kindling::loader::query_loader_catalog_sync;
@@ -45,8 +45,8 @@ use kindling::loader::{
     save_standalone_loader_config, validate_loader_network,
 };
 use kindling::local_state::{
-    LocalInstance, generate_instance_id, is_linked, load_local_config,
-    load_or_default_local_config, recipe_workload, save_local_config, validate_standalone_bind,
+    LocalInstance, generate_instance_id, is_linked, load_local_config, local_config_or_default,
+    recipe_workload, save_local_config, validate_standalone_bind,
 };
 use kindling::logs;
 use kindling::machine::{
@@ -64,7 +64,7 @@ use kindling::mentat::{
 use kindling::metrics::{MetricsStore, run_metrics_flusher};
 use kindling::models_cli::{
     check_hf_token_writable, check_p2p_required, clear_hf_token, clear_weights_dir,
-    hf_token_status, list_cached_models, pull_model, read_hf_token_from_stdin, remove_cached_model,
+    hf_token_status, list_cached_models, pull_model, read_stdin_token, remove_cached_model,
     set_hf_token, set_weights_dir, weights_dir_status,
 };
 use kindling::net::interfaces;
@@ -82,15 +82,15 @@ use kindling::recipes_cli::{
     filter_recipes, find_recipe, resolve_recipe_target, run_recipe_size,
 };
 use kindling::supervisor::{Supervisor, open_truncated_log, terminate_child};
-use kindling::sync::run_control_loop_with_local;
+use kindling::sync::run_control_with;
 use kindling::uninstall::{self, HostEnv, OsCommandRunner};
 use kindling::update::{
     CliUpdateOutcome, current_platform, release_keyring, resolve_channel, run_cli_update,
     run_update_watcher, semver_gt,
 };
 use kindling::{
-    DAEMON_VERSION, portal_url, resolve_installed_tesserax_version,
-    resolve_tesserax_bin_with_override, tesserax_version,
+    DAEMON_VERSION, portal_url, resolve_bin_with, resolve_installed_tesserax_version,
+    tesserax_version,
 };
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -1511,7 +1511,7 @@ async fn cmd_campfire(action: CampfireCommands) -> Result<()> {
 }
 
 async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(found) = resolve_tesserax_bin_with_override(paths, explicit) {
+    if let Some(found) = resolve_bin_with(paths, explicit) {
         return Ok(found);
     }
     if std::env::var("KINDLING_OFFLINE")
@@ -1527,7 +1527,7 @@ async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Result<P
     let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
     let platform = current_platform()?;
     let backend = resolve_cli_backend(None);
-    let version = resolve_component_channel_or_fallback(
+    let version = component_channel_fallback(
         &client,
         &portal_base,
         COMPONENT_TESSERAX,
@@ -1654,7 +1654,7 @@ async fn require_live_engine(
     if recipe_workload(recipe_toml, profile)? != LIVE_WORKLOAD {
         return Ok(());
     }
-    let version = match resolve_tesserax_bin_with_override(paths, tesserax) {
+    let version = match resolve_bin_with(paths, tesserax) {
         Some(bin) => runtime_tesserax_version(paths, &bin).await,
         None => resolve_installed_tesserax_version(paths, None),
     };
@@ -1680,7 +1680,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         false,
     );
 
-    let resolved_tesserax = resolve_tesserax_bin_with_override(&paths, tesserax.as_deref());
+    let resolved_tesserax = resolve_bin_with(&paths, tesserax.as_deref());
     let (tesserax_bin, probe, tesserax_ver) = match resolved_tesserax {
         Some(bin) => {
             let probe = probe_machine(&bin, &paths).await?;
@@ -1808,7 +1808,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         shutdown_tx.clone(),
         shutdown_rx.clone(),
     ));
-    let control_task = tokio::spawn(run_control_loop_with_local(
+    let control_task = tokio::spawn(run_control_with(
         portal_client,
         portal_base,
         paths.clone(),
@@ -2390,7 +2390,7 @@ async fn cmd_serve(
         }
 
         // No daemon: write local.toml and spawn one detached.
-        let mut cfg = load_or_default_local_config(&paths)?;
+        let mut cfg = local_config_or_default(&paths)?;
         cfg.settings.bind = host.clone();
         cfg.settings.port = port;
         if no_p2p {
@@ -2672,7 +2672,7 @@ async fn cmd_stop(target: Option<String>, all: bool, state_dir: Option<PathBuf>)
     }
 
     // Daemon not running: update local.toml directly.
-    let mut cfg = load_or_default_local_config(&paths)?;
+    let mut cfg = local_config_or_default(&paths)?;
     if all {
         let count = cfg.clear_instances();
         save_local_config(&paths, &cfg)?;
@@ -3012,7 +3012,7 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
                 let paths = Paths::resolve_cli_state_dir(state_dir)?;
                 let sock = paths.control_sock_file();
                 let (use_daemon, replacing, socket_perm_denied) =
-                    match client_get_hf_token_status(&sock).await {
+                    match get_token_status(&sock).await {
                         Ok(st) => (true, st.configured, false),
                         Err(ControlHfTokenError::Forbidden(msg)) => bail!("{msg}"),
                         Err(ControlHfTokenError::Unreachable {
@@ -3027,7 +3027,7 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
                 }
                 let raw_token = match token {
                     Some(t) => t,
-                    None => read_hf_token_from_stdin(replacing)?,
+                    None => read_stdin_token(replacing)?,
                 };
                 let status = if use_daemon {
                     match client_set_hf_token(&sock, &raw_token).await {
@@ -3075,7 +3075,7 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
             } => {
                 let paths = Paths::resolve_cli_state_dir(state_dir)?;
                 let sock = paths.control_sock_file();
-                let st = match client_get_hf_token_status(&sock).await {
+                let st = match get_token_status(&sock).await {
                     Ok(st) => st,
                     Err(ControlHfTokenError::Forbidden(msg)) => bail!("{msg}"),
                     Err(_) => hf_token_status(&paths),
@@ -3537,7 +3537,7 @@ async fn cmd_link(args: LinkArgs) -> Result<()> {
             .context("start the Kindling system task before linking")?
             .machine
     } else {
-        match resolve_tesserax_bin_with_override(&paths, tesserax.as_deref()) {
+        match resolve_bin_with(&paths, tesserax.as_deref()) {
             Some(bin) => match probe_machine(&bin, &paths).await {
                 Ok(probe) => probe.inventory,
                 Err(_) => fallback_native_probe().inventory,
@@ -3563,7 +3563,7 @@ async fn cmd_link(args: LinkArgs) -> Result<()> {
         } else {
             None
         };
-        let linked = link_machine_with_user_token(
+        let linked = link_with_token(
             &client,
             &portal_base,
             &paths,
@@ -3587,7 +3587,7 @@ async fn cmd_link(args: LinkArgs) -> Result<()> {
 
     match handoff {
         LocalHandoffMode::Adopt => {
-            if archive_local_config_adopted(&paths)? {
+            if archive_adopted_config(&paths)? {
                 println!(
                     "Archived {} to {}.",
                     paths.local_state_file().display(),
@@ -3816,7 +3816,7 @@ async fn resolve_component_version(
         .await
         .map_err(|e| anyhow::anyhow!("{e}")),
         Some(ver) => Ok(ver.to_string()),
-        None if name == COMPONENT_TESSERAX => Ok(resolve_component_channel_or_fallback(
+        None if name == COMPONENT_TESSERAX => Ok(component_channel_fallback(
             client,
             portal_base,
             COMPONENT_TESSERAX,
@@ -3970,7 +3970,7 @@ async fn cmd_components(action: ComponentCommands) -> Result<()> {
             };
 
             for name in names {
-                let target_ver = match resolve_channel_version_with_fallback(
+                let target_ver = match channel_version_fallback(
                     &client,
                     &portal_base,
                     &name,
@@ -4233,7 +4233,7 @@ async fn cmd_update(
     }
 
     let resolved_channel = resolve_channel(channel.as_deref())?;
-    if let Ok(target_tesserax) = resolve_channel_version_with_fallback(
+    if let Ok(target_tesserax) = channel_version_fallback(
         &client,
         &portal_base,
         COMPONENT_TESSERAX,
@@ -5024,7 +5024,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn external_tesserax_gates_cluster_flags_on_the_selected_binary() {
+    async fn gates_cluster_flags() {
         let root = std::env::temp_dir().join(format!("kindling-version-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let paths = Paths::with_root(root.clone(), kindling::paths::InstallMode::User);
@@ -5049,7 +5049,7 @@ mod tests {
     }
 
     #[test]
-    fn run_dispatch_preserves_daemon_compat_vs_model_arg() {
+    fn run_dispatch_compat() {
         // Non-TTY zero-arg `kindling run` => daemon mode (systemd/launchd/tests).
         assert!(should_run_as_daemon(None, None, false, None, None));
 
@@ -5086,7 +5086,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_run_serve_ps_stop_doctor_hw_recipes_models_and_daemon() {
+    fn parses_subcommands() {
         let cli = Cli::try_parse_from(["kindling", "run"]).unwrap();
         assert!(matches!(cli.command, Commands::Run { model: None, .. }));
 

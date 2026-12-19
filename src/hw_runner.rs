@@ -4,7 +4,7 @@ use crate::gpu::utilization as sample_gpu_utilization;
 use crate::machine::{detect_backend_native, get_hostname, host_available_bytes};
 use crate::paths::{Paths, write_atomic};
 use crate::pause::{
-    ErrorPolicy, PauseConfig, PauseEvaluation, PauseGate, PauseRule, sample_vram_used_mib_sync,
+    ErrorPolicy, PauseConfig, PauseEvaluation, PauseGate, PauseRule, sample_vram_mib,
 };
 use crate::supervisor::terminate_child_with_grace;
 use crate::{DAEMON_VERSION, PROTOCOL_VERSION};
@@ -535,7 +535,7 @@ pub fn parse_apple_metal_arch(ioreg_out: &str, model_name: &str) -> String {
     }
 
     // 3. Fallback from Apple M1..M6 model string
-    if let Some(arch) = map_apple_model_to_arch(model_name) {
+    if let Some(arch) = apple_model_arch(model_name) {
         return arch;
     }
 
@@ -609,7 +609,7 @@ fn extract_cfg_char(line: &str, prefix: &str) -> Option<char> {
     rest.chars().next().map(|c| c.to_ascii_lowercase())
 }
 
-fn map_apple_model_to_arch(model: &str) -> Option<String> {
+fn apple_model_arch(model: &str) -> Option<String> {
     let gpu_gen = if model.contains("M1") {
         "13"
     } else if model.contains("M2") {
@@ -958,7 +958,7 @@ pub async fn probe_hardware_offline(args: &HwRunnerArgs) -> Result<HwProbeReport
     };
     let vram_used_mib = eval
         .vram_used_mib
-        .or_else(|| sample_vram_used_mib_sync(&device.backend));
+        .or_else(|| sample_vram_mib(&device.backend));
 
     Ok(HwProbeReport {
         agent_version: DAEMON_VERSION.to_string(),
@@ -1631,7 +1631,7 @@ async fn prepare_docker_image(image: &str, digest: &str) -> Result<String> {
     Ok(image_ref)
 }
 
-async fn download_and_extract_tar_gz(
+async fn download_and_extract(
     client: &Client,
     url: &str,
     expected_sha256: &str,
@@ -2127,7 +2127,7 @@ pub async fn execute_claimed_lease(
                     (art.archive_url.as_deref(), art.archive_sha256.as_deref())
             {
                 let extracted = job_dir.join("bundle");
-                download_and_extract_tar_gz(&hw_client.client, url, sha, &extracted).await?;
+                download_and_extract(&hw_client.client, url, sha, &extracted).await?;
                 extracted
             } else {
                 hw_client

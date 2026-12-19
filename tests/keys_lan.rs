@@ -200,7 +200,7 @@ slots = 2
 }
 
 #[test]
-fn keys_authenticate_bearer_x_api_key_and_loopback_check() {
+fn keys_authenticate() {
     assert!(is_loopback_bind("127.0.0.1"));
     assert!(is_loopback_bind("::1"));
     assert!(!is_loopback_bind("0.0.0.0"));
@@ -246,7 +246,7 @@ fn keys_authenticate_bearer_x_api_key_and_loopback_check() {
 }
 
 #[tokio::test]
-async fn kindling_status_loopback_200_and_non_loopback_404_in_both_modes() {
+async fn status_loopback_only() {
     let (state_dir, ctx) = make_test_ctx("status-peer", PathBuf::from("/nonexistent/tesserax"));
 
     let loopback_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41000);
@@ -309,7 +309,7 @@ async fn kindling_status_loopback_200_and_non_loopback_404_in_both_modes() {
 }
 
 #[tokio::test]
-async fn lan_mode_enforces_keys_empty_401_and_allows_health_without_cors() {
+async fn lan_enforces_keys() {
     let (state_dir, ctx) = make_test_ctx("lan-auth", PathBuf::from("/nonexistent/tesserax"));
     let lan_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 25)), 50000);
 
@@ -500,7 +500,7 @@ async fn lan_mode_enforces_keys_empty_401_and_allows_health_without_cors() {
 }
 
 #[tokio::test]
-async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
+async fn lan_rebind_attribution() {
     let tesserax = fake_tesserax_bin();
     let (state_dir, ctx) = make_test_ctx("live-rebind", tesserax);
     let port1 = pick_free_port();

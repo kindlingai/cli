@@ -410,7 +410,7 @@ async fn start_mock_campfire() -> (String, Arc<Mutex<Vec<String>>>, tokio::task:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn login_device_campfire_exchange_whoami_and_logout() {
+async fn device_login_logout() {
     let base = temp_dir("login-device");
     let xdg_config = base.join("config");
     let state_dir = base.join("state");
@@ -516,7 +516,7 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn login_with_token_succeeds_when_campfire_unreachable_and_pkce_callback_works() {
+async fn token_and_pkce() {
     let base = temp_dir("login-token-pkce");
     let xdg_config = base.join("config");
     fs::create_dir_all(&xdg_config).unwrap();
@@ -576,7 +576,7 @@ async fn login_with_token_succeeds_when_campfire_unreachable_and_pkce_callback_w
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
+async fn unlink_keeps_weights() {
     let base = temp_dir("link-adopt");
     let xdg_config = base.join("config");
     let state_dir = base.join("state");
@@ -791,7 +791,7 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_without_login() {
+async fn linked_serve_forwards() {
     let base = temp_dir("portal-forward");
     let xdg_config = base.join("config");
     let state_dir = base.join("state");

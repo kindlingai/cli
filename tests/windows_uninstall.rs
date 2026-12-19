@@ -16,7 +16,7 @@ fn windows_env() -> HostEnv {
 }
 
 #[test]
-fn windows_plan_removes_task_and_path_entry() {
+fn plan_removes_task() {
     for (mode, task, scope) in [
         (InstallMode::User, "Kindling", "User"),
         (InstallMode::System, "KindlingSystem", "Machine"),
@@ -46,7 +46,7 @@ fn windows_plan_removes_task_and_path_entry() {
 }
 
 #[test]
-fn windows_plan_escapes_quotes_in_state_dir() {
+fn plan_escapes_quotes() {
     let plan = build_plan(
         &windows_env(),
         InstallMode::User,

@@ -1288,7 +1288,7 @@ slots = 2
 "#;
 
     #[tokio::test]
-    async fn recipes_list_show_fetch_and_check_against_mock_http_server() {
+    async fn recipes_against_mock() {
         let base = temp_dir("mock-http");
         let paths = Paths::with_root(base.join("state"), InstallMode::User);
         paths.ensure_layout().unwrap();

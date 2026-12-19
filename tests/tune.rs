@@ -559,7 +559,7 @@ fn latest_instance_state(syncs: &[Value], instance_id: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn tune_pickup_streams_ws_events_and_posts_finish() {
+async fn pickup_streams_events() {
     let state_dir = temp_state_dir("pickup");
     let proxy_port = pick_free_port();
     let tune_log = state_dir.join("tune-args.log");
@@ -741,7 +741,7 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
 }
 
 #[tokio::test]
-async fn tune_pause_running_quiesces_and_auto_resumes_instances() {
+async fn pause_auto_resumes() {
     let state_dir = temp_state_dir("quiesce");
     let proxy_port = pick_free_port();
     let inst = sample_instance("inst00000001", "serve-model", 1);
@@ -847,7 +847,7 @@ async fn tune_pause_running_quiesces_and_auto_resumes_instances() {
 }
 
 #[tokio::test]
-async fn tune_pause_running_false_keeps_instances_running() {
+async fn no_pause_keeps() {
     let state_dir = temp_state_dir("no-quiesce");
     let proxy_port = pick_free_port();
     let inst = sample_instance("inst00000002", "keep-alive-model", 1);
@@ -923,7 +923,7 @@ async fn tune_pause_running_false_keeps_instances_running() {
 }
 
 #[tokio::test]
-async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
+async fn remote_cancel_resumes() {
     let state_dir = temp_state_dir("cancel");
     let proxy_port = pick_free_port();
     let inst = sample_instance("inst00000003", "cancel-model", 1);
@@ -1036,7 +1036,7 @@ async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
 }
 
 #[tokio::test]
-async fn tune_ws_reconnects_mid_run_and_finish_retries_transient_500() {
+async fn reconnects_and_retries() {
     let state_dir = temp_state_dir("rr");
     let proxy_port = pick_free_port();
 

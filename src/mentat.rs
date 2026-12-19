@@ -1,7 +1,7 @@
 use crate::components::{COMPONENT_MENTAT, ComponentError, latest_installed_component_bin};
 use crate::donate::{ComponentResolver, DefaultComponentResolver};
 use crate::loader::IfaceProvider;
-use crate::net::{Interface, interfaces, is_ip_in_local_networks};
+use crate::net::{Interface, interfaces, is_local_ip};
 use crate::osproc::{kill_pid, pid_alive, terminate_pid};
 use crate::paths::{Paths, bin_name, is_executable, read_trimmed_secret, write_atomic};
 use crate::proto::{DesiredMentat, MentatStatus};
@@ -171,7 +171,7 @@ pub fn filter_mentat_peers(
             eprintln!("kindling: dropping invalid mentat peer `{peer}`");
             continue;
         }
-        if is_ip_in_local_networks(ip, ifaces) || (allow_loopback && ip.is_loopback()) {
+        if is_local_ip(ip, ifaces) || (allow_loopback && ip.is_loopback()) {
             let formatted = addr.to_string();
             if !filtered.contains(&formatted) {
                 filtered.push(formatted);
@@ -1075,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_mentat_network_enforces_lan_bind_and_filters_peers() {
+    fn network_is_validated() {
         let ifaces = sample_ifaces();
 
         // Reject 0.0.0.0 unconditionally.
@@ -1139,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_args_never_include_secret() {
+    fn args_omit_secret() {
         let args = build_mentatd_daemon_args(
             Ipv4Addr::new(192, 168, 1, 10),
             6379,

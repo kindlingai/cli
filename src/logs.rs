@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn tail_lines_handles_empty_short_long_and_utf8() {
+    fn tail_handles_edges() {
         let dir = temp_dir("tail");
 
         // 1. Empty file.
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_target_matches_id_model_catalog_prefix_ambiguous_and_missing() {
+    fn resolves_log_targets() {
         let dir = temp_dir("resolve");
         let paths = Paths::with_root(dir.clone(), InstallMode::User);
         paths.ensure_layout().unwrap();
@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn follow_log_file_streams_appends_and_handles_truncation() {
+    async fn follow_handles_truncation() {
         let dir = temp_dir("follow");
         let log_path = dir.join("instance.log");
         fs::write(&log_path, "initial line\n").unwrap();

@@ -509,7 +509,7 @@ pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
     file.sync_all()
         .with_context(|| format!("failed to sync {}", part_path.display()))?;
     #[cfg(unix)]
-    if let Err(err) = hand_off_to_service_user(&file, path) {
+    if let Err(err) = hand_to_service(&file, path) {
         let _ = fs::remove_file(&part_path);
         return Err(err);
     }
@@ -603,7 +603,7 @@ fn handoff_owner(euid: u32, dir_uid: u32, svc: Option<(u32, u32)>) -> Option<(u3
 
 /// Chowns `part` so the service daemon can read.
 #[cfg(unix)]
-fn hand_off_to_service_user(part: &fs::File, dest: &Path) -> Result<()> {
+fn hand_to_service(part: &fs::File, dest: &Path) -> Result<()> {
     use nix::unistd::{Gid, Uid, User, fchown, geteuid};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
@@ -719,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn swap_dir_link_repoints_and_keeps_old_target() {
+    fn swap_keeps_old() {
         let base = temp_dir("swap");
         for v in ["1", "2"] {
             fs::create_dir_all(base.join("versions").join(v)).unwrap();
@@ -737,7 +737,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn local_run_uses_user_dir_when_system_recipe_cache_is_not_writable() {
+    fn unwritable_uses_user() {
         use std::os::unix::fs::PermissionsExt;
         let base = temp_dir("local-run");
         let user_dir = base.join("user");
@@ -784,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn client_paths_falls_back_to_system_when_user_port_missing() {
+    fn portless_falls_back() {
         let base = temp_dir("fallback");
         let user_dir = base.join("user");
         let system_dir = base.join("system");
@@ -827,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn client_paths_falls_back_on_system_daemon_log_when_port_absent() {
+    fn log_fallback() {
         let base = temp_dir("daemon-log-fallback");
         let user_dir = base.join("user");
         let system_dir = base.join("system");
@@ -843,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn client_paths_stays_user_when_neither_port_exists() {
+    fn portless_stays_user() {
         let base = temp_dir("neither");
         let user_dir = base.join("user");
         let system_dir = base.join("system");
@@ -859,7 +859,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn root_hands_files_only_to_the_service_user_owning_the_dir() {
+    fn chowns_service_only() {
         let svc = Some((300, 301));
         assert_eq!(handoff_owner(0, 300, svc), Some((300, 301)));
         // No handoff: non-root, root-owned dir, or other owner.
@@ -871,7 +871,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_atomic_keeps_caller_ownership_outside_root() {
+    fn keeps_caller_ownership() {
         use std::os::unix::fs::MetadataExt;
         let dir = temp_dir("owner");
         let target = dir.join("token");
@@ -884,7 +884,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn token_problem_flags_wrong_owner_and_unreadable_but_not_other_users() {
+    fn flags_bad_owner() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("token-problem");
         let token = dir.join("token");

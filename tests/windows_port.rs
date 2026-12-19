@@ -33,7 +33,7 @@ fn temp_paths(label: &str) -> (std::path::PathBuf, Paths) {
 
 #[cfg(windows)]
 #[test]
-fn clean_windows_profile_can_check_login_without_home() {
+fn login_without_home() {
     let (root, _) = temp_paths("profile");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_kindling"))
         .args(["auth", "whoami", "--json", "--state-dir"])
@@ -50,7 +50,7 @@ fn clean_windows_profile_can_check_login_without_home() {
 }
 
 #[test]
-fn current_dir_follows_staged_versions() {
+fn current_follows_staged() {
     let (root, paths) = temp_paths("current");
     let tarball = kindling_tarball();
     for version in ["1.0.0", "1.0.1"] {

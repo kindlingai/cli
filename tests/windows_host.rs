@@ -3,7 +3,7 @@
 use kindling::machine::{detect_backend_from_fs, disk_free_bytes, get_hostname};
 
 #[test]
-fn windows_backend_follows_nvidia_smi() {
+fn backend_follows_smi() {
     let dir = tempfile_dir("backend");
     let smi = dir.join("nvidia-smi.exe");
     std::fs::write(&smi, b"").unwrap();
@@ -19,7 +19,7 @@ fn windows_backend_follows_nvidia_smi() {
 }
 
 #[test]
-fn hostname_and_disk_free_are_populated() {
+fn host_facts_populated() {
     assert!(!get_hostname().trim().is_empty());
     assert!(disk_free_bytes(&std::env::temp_dir()) > 0);
 }

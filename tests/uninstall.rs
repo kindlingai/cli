@@ -57,7 +57,7 @@ impl CommandRunner for RecordingRunner {
 }
 
 #[test]
-fn build_plan_linux_system_matches_installer() {
+fn linux_system_plan() {
     let env = HostEnv {
         platform: Platform::Linux,
         home: Some(PathBuf::from("/home/alice")),
@@ -87,7 +87,7 @@ fn build_plan_linux_system_matches_installer() {
 }
 
 #[test]
-fn build_plan_linux_user_respects_xdg_and_defaults() {
+fn linux_user_plan() {
     let env_default = HostEnv {
         platform: Platform::Linux,
         home: Some(PathBuf::from("/home/alice")),
@@ -142,7 +142,7 @@ fn build_plan_linux_user_respects_xdg_and_defaults() {
 }
 
 #[test]
-fn build_plan_macos_system_and_user_match_installer() {
+fn macos_plans_match() {
     let env_sys = HostEnv {
         platform: Platform::MacOs,
         home: Some(PathBuf::from("/Users/alice")),
@@ -198,7 +198,7 @@ fn build_plan_macos_system_and_user_match_installer() {
 }
 
 #[test]
-fn resolve_mode_handles_flags_root_and_service_users() {
+fn resolves_uninstall_mode() {
     let base = HostEnv {
         platform: Platform::Linux,
         home: Some(PathBuf::from("/nonexistent-home-kindling-test")),
@@ -232,7 +232,7 @@ fn resolve_mode_handles_flags_root_and_service_users() {
 }
 
 #[test]
-fn execute_plan_without_purge_keeps_state_dir_and_runs_commands_in_order() {
+fn no_purge_keeps() {
     let root = temp_dir("no-purge");
     let state_dir = root.join("state");
     let service_file = root.join("etc/kindling.service");
@@ -302,7 +302,7 @@ fn execute_plan_without_purge_keeps_state_dir_and_runs_commands_in_order() {
 }
 
 #[test]
-fn execute_plan_with_purge_removes_state_dir_and_protects_unrelated_symlinks() {
+fn purge_spares_symlinks() {
     let root = temp_dir("purge");
     let state_dir = root.join("state");
     let service_file = root.join("LaunchAgents/dev.kindlingai.kindling.plist");
@@ -352,7 +352,7 @@ fn execute_plan_with_purge_removes_state_dir_and_protects_unrelated_symlinks() {
 }
 
 #[test]
-fn cli_uninstall_flags_parse_and_reject_conflicting_modes() {
+fn uninstall_flags_parse() {
     let help = Command::new(env!("CARGO_BIN_EXE_kindling"))
         .args(["uninstall", "--help"])
         .output()

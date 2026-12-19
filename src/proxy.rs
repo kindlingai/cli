@@ -508,7 +508,7 @@ impl ProxyContext {
     }
 
     /// Caps buffered multipart bodies. Zero keeps the current limit.
-    pub fn with_max_multipart_body_bytes(mut self, max_bytes: usize) -> Self {
+    pub fn with_multipart_limit(mut self, max_bytes: usize) -> Self {
         if max_bytes > 0 {
             self.max_multipart_body_bytes = max_bytes;
         }
@@ -2580,7 +2580,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn select_target_prefers_least_in_flight_replica() {
+    async fn prefers_least_busy() {
         let candidates = [upstream("busy", 3), upstream("idle", 1)];
         let health = UpstreamHealth::default();
         for _ in 0..20 {
@@ -2767,7 +2767,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diarize_routes_to_realtime_diarizer_and_standard_workload_by_model() {
+    async fn diarize_model_routing() {
         let (rt, dz) = (echo_server("rt").await, echo_server("dz").await);
         let ctx = routed_ctx(
             vec![
@@ -2817,7 +2817,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_transcription_prefers_file_models_but_allows_explicit_streaming_asr() {
+    async fn prefers_file_models() {
         let (rt, asr) = (echo_server("rt").await, echo_server("asr").await);
         let ctx = routed_ctx(
             vec![
@@ -2866,7 +2866,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diarize_requires_api_key_off_loopback() {
+    async fn diarize_requires_key() {
         let rt = echo_server("rt").await;
         let ctx = routed_ctx(
             vec![model_ep(
@@ -2883,7 +2883,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn realtime_matches_model_and_forwards_origin_form_with_query() {
+    async fn realtime_forwards_query() {
         let rt = echo_server("rt").await;
         let ctx = routed_ctx(
             vec![
@@ -2929,7 +2929,7 @@ mod tests {
 
     /// New engine routes reach their workload without a cli change.
     #[tokio::test]
-    async fn engine_route_table_routes_new_workloads() {
+    async fn routes_new_workloads() {
         let port = echo_server("nv").await;
         let eps = vec![model_ep("i-nv", "novel-model", "novel", None, port)];
         let get = |uri: &str| {
@@ -2959,7 +2959,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn realtime_conversation_needs_a_conversation_instance() {
+    async fn conversation_needs_instance() {
         let (asr, live) = (echo_server("asr").await, echo_server("live").await);
         let asr_ep = model_ep("i-asr", "nemo", "transcribe", realtime_card(), asr);
         let live_card = Some(json!({"realtime": true, "conversation": true, "speech": true}));
@@ -3014,7 +3014,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_instances_serve_chat_and_speech_by_capability() {
+    async fn live_serves_capability() {
         let (tts, live, chat) = (
             echo_server("tts").await,
             echo_server("live").await,
@@ -3120,7 +3120,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn voices_with_a_model_never_fall_back_to_a_lone_instance() {
+    async fn voices_never_fallback() {
         let (tts, live) = (echo_server("tts").await, echo_server("live").await);
         let req = |method: Method, uri: &str| {
             Request::builder()
@@ -3174,7 +3174,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn conversation_and_voices_require_api_key_off_loopback() {
+    async fn voices_require_key() {
         let live = echo_server("live").await;
         let card = Some(json!({"realtime": true, "conversation": true, "speech": true}));
         let ctx = routed_ctx(
@@ -3191,7 +3191,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_local_replicas_vs_names() {
+    fn resolves_replica_names() {
         let ep = |id: &str, model: &str, n: usize| {
             let mut u = upstream(id, n);
             u.model_name = model.to_string();
@@ -3243,7 +3243,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_metrics_ttfb_and_busy_exclude_non_streaming_errors_and_prefill() {
+    async fn metrics_exclude_errors() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
@@ -3442,7 +3442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_metrics_skips_pre_prefill_sse_role_and_message_start_frames() {
+    async fn metrics_skip_preamble() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
@@ -3531,7 +3531,7 @@ mod tests {
     }
 
     #[test]
-    fn advertised_route_matches_exact_and_subpath_and_blocks_reserved() {
+    fn advertised_route_matching() {
         let ep = Upstream {
             instance_id: "inst-rerank".into(),
             model_name: "bge-reranker".into(),
@@ -3561,7 +3561,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_routes_dynamic_workload_via_advertised_model_card_routes() {
+    async fn routes_advertised_workload() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -3647,7 +3647,7 @@ mod tests {
     }
 
     #[test]
-    fn health_cooldown_skips_unhealthy_and_fails_open_when_all_cooled_down() {
+    fn cooldown_fails_open() {
         let health = UpstreamHealth::default();
         let policy = RetryPolicy {
             unhealthy_threshold: 2,
@@ -3696,7 +3696,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_fails_over_on_connect_error_and_503_and_cools_down_bad_replica() {
+    async fn fails_over_replica() {
         async fn spawn_status_server(
             status_line: &'static str,
             body: &'static str,
@@ -3841,7 +3841,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_enforces_configured_multipart_body_limit() {
+    async fn enforces_multipart_limit() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -3939,7 +3939,7 @@ mod tests {
         );
         assert_eq!(
             base.clone()
-                .with_max_multipart_body_bytes(0)
+                .with_multipart_limit(0)
                 .max_multipart_body_bytes,
             DEFAULT_MAX_MULTIPART_BODY_BYTES
         );
@@ -3947,12 +3947,12 @@ mod tests {
         let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
 
         // Limit smaller than multipart body returns 413 Payload Too Large.
-        let small = base.clone().with_max_multipart_body_bytes(256);
+        let small = base.clone().with_multipart_limit(256);
         let resp_413 = handle_request(small, peer, make_req()).await;
         assert_eq!(resp_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         // Limit larger than multipart body forwards cleanly.
-        let large = base.with_max_multipart_body_bytes(mp.len() + 64);
+        let large = base.with_multipart_limit(mp.len() + 64);
         let resp_200 = handle_request(large, peer, make_req()).await;
         let (status, _) = drain_response(resp_200).await;
         assert_eq!(status, StatusCode::OK);
@@ -3961,7 +3961,7 @@ mod tests {
     }
 
     #[test]
-    fn sticky_rendezvous_pins_sessions_spills_on_overload_and_skips_unhealthy() {
+    fn sticky_rendezvous_pins() {
         let sticky_ep = |id: &str, in_flight: usize| {
             let mut u = upstream(id, in_flight);
             u.sticky = true;
@@ -4060,7 +4060,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sticky_select_target_keeps_multi_turn_conversations_on_same_replica() {
+    async fn sticky_keeps_replica() {
         let sticky_ep = |id: &str| {
             let mut u = upstream(id, 0);
             u.sticky = true;

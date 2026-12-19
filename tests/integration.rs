@@ -410,7 +410,7 @@ async fn wait_for_models(client: &Client, proxy_port: u16, expected_models: &[&s
 }
 
 #[test]
-fn recipe_vectors_ok_and_bad() {
+fn recipe_vectors() {
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recipe_vectors");
 
     let mut ok_count = 0;
@@ -596,7 +596,7 @@ unset = ["api_key"]
 }
 
 #[test]
-fn machine_json_nullable_device_free_and_unsupported() {
+fn nullable_device_free() {
     let json = r#"{"os":"linux","arch":"aarch64","device":"NVIDIA GB10","backend":"cuda","device_arch":"sm_121","driver":"580.95","shares_host_memory":true,"device_memory_gb":128.0,"device_free_gb":null,"host_memory_gb":128.0,"host_available_gb":96.5}"#;
     let probe = parse_machine_json(json, "spark-1".to_string()).expect("parse machine json");
     assert!(probe.supported);
@@ -646,7 +646,7 @@ fn machine_json_nullable_device_free_and_unsupported() {
 }
 
 #[tokio::test]
-async fn metrics_buckets_histograms_and_cap() {
+async fn metrics_buckets_capped() {
     assert_eq!(hist_index(0), 0);
     assert_eq!(hist_index(25), 0);
     assert_eq!(hist_index(26), 1);
@@ -695,7 +695,7 @@ async fn metrics_buckets_histograms_and_cap() {
 }
 
 #[tokio::test]
-async fn proxy_sse_dual_routing_single_default_404_and_auth_stripping() {
+async fn proxy_sse_routing() {
     let state_dir = temp_state_dir("proxy");
     let proxy_port = pick_free_port();
     let tesserax = fake_tesserax_bin();
@@ -917,7 +917,7 @@ async fn proxy_sse_dual_routing_single_default_404_and_auth_stripping() {
 }
 
 #[tokio::test]
-async fn privacy_canary_never_in_sync_payload_or_daemon_logs() {
+async fn canary_never_leaks() {
     let state_dir = temp_state_dir("privacy");
     let proxy_port = pick_free_port();
     let tesserax = fake_tesserax_bin();
@@ -986,7 +986,7 @@ async fn privacy_canary_never_in_sync_payload_or_daemon_logs() {
 }
 
 #[tokio::test]
-async fn offline_restart_recovers_instance_from_desired_json() {
+async fn offline_restart_recovers() {
     let state_dir = temp_state_dir("offline");
     let proxy_port = pick_free_port();
     let tesserax = fake_tesserax_bin();
@@ -1052,7 +1052,7 @@ async fn offline_restart_recovers_instance_from_desired_json() {
 }
 
 #[tokio::test]
-async fn revocation_stops_child_and_wipes_token_and_desired() {
+async fn revocation_wipes_state() {
     let state_dir = temp_state_dir("revoke");
     let proxy_port = pick_free_port();
     let tesserax = fake_tesserax_bin();

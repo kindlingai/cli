@@ -895,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn purge_removes_only_the_exact_revision() {
+    fn purge_exact_revision() {
         let paths = temp_paths("purge");
         let base = paths.recipes_hf_dir().join("owner/name");
         fs::create_dir_all(base.join(REV)).unwrap();
@@ -928,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_reuse_needs_a_completion_marker() {
+    fn reuse_needs_marker() {
         let paths = temp_paths("cached");
         let dir = paths.recipes_hf_dir().join("owner/name").join(REV);
         fs::create_dir_all(&dir).unwrap();
@@ -950,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_remove_skips_pinned_repos() {
+    fn remove_skips_pinned() {
         let paths = temp_paths("legacy");
         let dir = paths.recipes_hf_dir().join("owner/name").join(REV);
         fs::create_dir_all(&dir).unwrap();
@@ -974,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn failures_are_classified_without_leaking_output() {
+    fn failures_hide_output() {
         let out = classify_failure(["HTTP 401 Unauthorized for /secret/path/hf_xyz"].into_iter());
         assert_eq!(out, "Hugging Face token required on this machine");
         assert!(!out.contains("secret"));

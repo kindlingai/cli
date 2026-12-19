@@ -3,7 +3,7 @@
 use kindling::guard::{
     DiskReader, GIB, LiveFetchSample, METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES, MemoryReader,
     TesseraxSizeDevice, TesseraxSizeOutput, effective_free_bytes, effective_headroom_bytes,
-    is_valid_weight_repo, live_free_fits, live_free_fits_for_admission, parse_cgroup_v2_path,
+    fits_live_free, is_valid_weight_repo, live_free_fits, parse_cgroup_v2_path,
     parse_fetch_progress_line, run_watchdog_with_interval, watchdog_threshold_bytes,
 };
 use kindling::machine::parse_machine_json;
@@ -217,7 +217,7 @@ async fn wait_for_port_file(paths: &Paths, instance_id: &str) {
 }
 
 #[tokio::test]
-async fn guard_admission_refuses_when_fake_need_exceeds_budget() {
+async fn refuses_over_budget() {
     let state_dir = temp_state_dir("fake-need");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -274,7 +274,7 @@ async fn guard_admission_refuses_when_fake_need_exceeds_budget() {
 }
 
 #[tokio::test]
-async fn guard_admission_refuses_when_need_plus_headroom_exceeds_live_free() {
+async fn refuses_over_free() {
     let state_dir = temp_state_dir("live-free");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -332,7 +332,7 @@ async fn guard_admission_refuses_when_need_plus_headroom_exceeds_live_free() {
 }
 
 #[tokio::test]
-async fn concurrent_reconciliations_admit_the_same_instance_once() {
+async fn concurrent_admit_once() {
     let dir = temp_state_dir("reconcile");
     let paths = Paths::with_root(dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -368,7 +368,7 @@ async fn concurrent_reconciliations_admit_the_same_instance_once() {
 }
 
 #[tokio::test]
-async fn guard_admission_two_instances_exceed_total_minus_headroom() {
+async fn refuses_second_instance() {
     let state_dir = temp_state_dir("budget-sum");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -428,7 +428,7 @@ async fn guard_admission_two_instances_exceed_total_minus_headroom() {
 }
 
 #[tokio::test]
-async fn serve_crash_is_visible_during_backoff_and_clears_on_retry() {
+async fn crash_visible_backoff() {
     let dir = temp_state_dir("serve-crash");
     let paths = Paths::with_root(dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -479,7 +479,7 @@ async fn serve_crash_is_visible_during_backoff_and_clears_on_retry() {
 }
 
 #[tokio::test]
-async fn guard_watchdog_stops_newest_only_and_waits_for_start_seq_rise() {
+async fn watchdog_stops_newest() {
     let state_dir = temp_state_dir("watchdog");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -622,7 +622,7 @@ async fn guard_watchdog_stops_newest_only_and_waits_for_start_seq_rise() {
 }
 
 #[tokio::test]
-async fn guard_remove_weights_ignores_traversal_and_in_use_deletes_unused() {
+async fn remove_weights_safely() {
     let state_dir = temp_state_dir("weights");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -714,7 +714,7 @@ async fn guard_remove_weights_ignores_traversal_and_in_use_deletes_unused() {
 }
 
 #[tokio::test]
-async fn guard_gated_hf_token_missing_and_disk_full() {
+async fn gated_and_full() {
     let state_dir = temp_state_dir("gated-disk");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -805,7 +805,7 @@ async fn guard_gated_hf_token_missing_and_disk_full() {
 }
 
 #[test]
-fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
+fn unit_helpers() {
     // 1. Shared-host CUDA/ROCm takes min(device_free, host_avail).
     let cuda_shared = parse_machine_json(
         r#"{"os":"linux","arch":"aarch64","device":"GB10","backend":"cuda","shares_host_memory":true,"device_memory_gb":128.0,"device_free_gb":80.0,"host_memory_gb":128.0,"host_available_gb":60.0}"#,
@@ -944,7 +944,7 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
         host: Default::default(),
     };
     let (fits_16, _, eff_hr_16) =
-        live_free_fits_for_admission(mac_16gb_size.need, 4 * GIB, 0, &mac_16gb_size, &mac_16gb);
+        fits_live_free(mac_16gb_size.need, 4 * GIB, 0, &mac_16gb_size, &mac_16gb);
     assert!(fits_16);
     assert_eq!(eff_hr_16, 0);
 
@@ -997,7 +997,7 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
 }
 
 #[tokio::test]
-async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() {
+async fn metal_watchdog_oom() {
     let state_dir = temp_state_dir("metal-16gb-watchdog");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1097,7 +1097,7 @@ async fn guard_metal_16gb_watchdog_allows_idle_cache_and_evicts_emergency_oom() 
 }
 
 #[tokio::test]
-async fn guard_live_fetch_disk_full_aborts_when_total_exceeds_free_minus_headroom() {
+async fn live_fetch_full() {
     let state_dir = temp_state_dir("live-disk-full");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1170,7 +1170,7 @@ async fn guard_live_fetch_disk_full_aborts_when_total_exceeds_free_minus_headroo
 }
 
 #[tokio::test]
-async fn guard_live_fetch_total_populates_progress_and_starts_serve() {
+async fn fetch_total_progress() {
     let state_dir = temp_state_dir("live-disk-ok");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1242,7 +1242,7 @@ async fn guard_live_fetch_total_populates_progress_and_starts_serve() {
 }
 
 #[tokio::test]
-async fn guard_metal_admission_uses_unclamped_size_free_and_blocks_overcommit() {
+async fn metal_blocks_overcommit() {
     let state_dir = temp_state_dir("metal-cerberus");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1305,7 +1305,7 @@ async fn guard_metal_admission_uses_unclamped_size_free_and_blocks_overcommit() 
 }
 
 #[tokio::test]
-async fn supervisor_initial_headroom_respects_discrete_vs_unified() {
+async fn initial_headroom_split() {
     let state_dir = temp_state_dir("discrete-headroom-init");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1347,7 +1347,7 @@ async fn supervisor_initial_headroom_respects_discrete_vs_unified() {
 }
 
 #[tokio::test]
-async fn pre_serve_refusals_create_instance_log_files() {
+async fn refusals_write_logs() {
     let state_dir = temp_state_dir("pre-serve-logs");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1401,7 +1401,7 @@ async fn pre_serve_refusals_create_instance_log_files() {
 }
 
 #[tokio::test]
-async fn sync_reprobes_live_device_free_bytes() {
+async fn sync_reprobes_free() {
     let state_dir = temp_state_dir("live-device-free");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1438,7 +1438,7 @@ async fn sync_reprobes_live_device_free_bytes() {
 }
 
 #[tokio::test]
-async fn guard_discrete_zero_headroom_admission_and_watchdog() {
+async fn discrete_zero_headroom() {
     let state_dir = temp_state_dir("discrete-zero-headroom");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1517,7 +1517,7 @@ async fn guard_discrete_zero_headroom_admission_and_watchdog() {
 }
 
 #[tokio::test]
-async fn guard_knob_raised_context_admits_and_raises_serve_memory_budget() {
+async fn raised_context_budget() {
     let state_dir = temp_state_dir("knob-raised-serve");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
@@ -1660,7 +1660,7 @@ async fn apply_live(engine: &str, inst: DesiredInstance) -> (Arc<Supervisor>, Pa
 }
 
 #[tokio::test]
-async fn live_instance_needs_installed_engine_0_8_0_whatever_the_desired_state_says() {
+async fn live_needs_engine() {
     let (sup, paths, state_dir) = apply_live("0.7.6", live_instance("eeee11110001", "talk")).await;
 
     let statuses = sup.statuses().await;
@@ -1681,7 +1681,7 @@ async fn live_instance_needs_installed_engine_0_8_0_whatever_the_desired_state_s
 }
 
 #[tokio::test]
-async fn live_instance_is_admitted_on_engine_0_8_0() {
+async fn live_is_admitted() {
     let (sup, paths, state_dir) = apply_live("0.8.0", live_instance("eeee11110002", "talk")).await;
     wait_for_port_file(&paths, "eeee11110002").await;
 
@@ -1701,7 +1701,7 @@ async fn live_instance_is_admitted_on_engine_0_8_0() {
 }
 
 #[tokio::test]
-async fn live_instance_refuses_wrong_workload_and_cluster() {
+async fn live_refuses_mismatch() {
     let mut wrong_workload = live_instance("eeee11110003", "talk");
     wrong_workload.workload = "llm".to_string();
     let mut clustered = live_instance("eeee11110004", "talk2");
@@ -1729,7 +1729,7 @@ async fn live_instance_refuses_wrong_workload_and_cluster() {
 }
 
 #[tokio::test]
-async fn load_progress_follows_health_503_and_ends_on_ready() {
+async fn load_progress_health() {
     let state_dir = temp_state_dir("load-progress");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();

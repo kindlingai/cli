@@ -112,7 +112,7 @@ impl DonateSupervisorView for Supervisor {
         Box::pin(async move {
             DonateSupervisorSnapshot {
                 active_budget_sum: self.active_budget_sum().await,
-                has_blocking_instance: self.has_blocking_instance_for_donate().await,
+                has_blocking_instance: self.blocks_donate().await,
                 headroom_bytes: self.settings().await.headroom_bytes,
                 total_memory_bytes: self.total_memory_bytes(),
             }

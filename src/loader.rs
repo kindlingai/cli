@@ -3,7 +3,7 @@ use crate::donate::{ComponentResolver, DefaultComponentResolver};
 use crate::mentat::{
     MentatManager, detect_running_standalone_mentat, fetch_mentat_live_status, read_live_pid,
 };
-use crate::net::{Interface, interfaces, is_ip_in_local_networks};
+use crate::net::{Interface, interfaces, is_local_ip};
 use crate::paths::{Paths, bin_name, is_executable, write_atomic};
 use crate::proto::{DesiredInstance, DesiredModelLoader, LoaderState, LoaderStatus};
 use crate::recipe::validate_recipe;
@@ -231,7 +231,7 @@ pub fn render_catalog_toml(catalog: &LoaderCatalog) -> anyhow::Result<String> {
 }
 
 /// Maps `model.name -> source.repo` from `catalog.toml`, if present.
-pub fn read_catalog_name_to_repo(loader_dir: &Path) -> BTreeMap<String, String> {
+pub fn read_catalog_repos(loader_dir: &Path) -> BTreeMap<String, String> {
     let path = loader_dir.join("catalog.toml");
     let Ok(raw) = fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -259,8 +259,7 @@ pub fn validate_loader_network(
         .parse()
         .map_err(|_| format!("invalid model-loader listen address `{}`", spec.listen))?;
     let listen_ip = *listen.ip();
-    if !(is_ip_in_local_networks(listen_ip, ifaces) || (allow_loopback && listen_ip.is_loopback()))
-    {
+    if !(is_local_ip(listen_ip, ifaces) || (allow_loopback && listen_ip.is_loopback())) {
         return Err(format!(
             "model-loader listen address `{listen}` is outside all local networks"
         ));
@@ -273,7 +272,7 @@ pub fn validate_loader_network(
             continue;
         };
         let ip = *addr.ip();
-        if is_ip_in_local_networks(ip, ifaces) || (allow_loopback && ip.is_loopback()) {
+        if is_local_ip(ip, ifaces) || (allow_loopback && ip.is_loopback()) {
             filtered_peers.push(addr.to_string());
         } else {
             eprintln!("kindling: dropping off-network model-loader peer `{peer}`");
@@ -327,7 +326,7 @@ pub fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
 }
 
 /// Lists active request names targeting `model_name` via `GET /requests`.
-pub fn find_loader_requests_for_model_sync(loader_dir: &Path, model_name: &str) -> Vec<String> {
+pub fn find_loader_requests(loader_dir: &Path, model_name: &str) -> Vec<String> {
     let Some((200, body)) = unix_http_request_sync(loader_dir, "GET", "/requests") else {
         return Vec::new();
     };
@@ -1151,7 +1150,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[test]
-    fn serve_args_pick_local_listen_per_os() {
+    fn listen_per_os() {
         let args = build_loader_serve_args(
             Path::new("store"),
             Path::new("catalog.toml"),
@@ -1172,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_args_propagate_p2p_flags() {
+    fn args_propagate_p2p() {
         let listen = SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LOADER_PORT);
 
         // Default: peer-to-peer on, seeding off -> neither flag emitted.
@@ -1237,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn local_request_adds_bearer_only_with_token() {
+    fn bearer_needs_token() {
         assert!(!local_request("GET", "/catalog", None).contains("Authorization"));
         assert!(
             local_request("GET", "/catalog", Some("tok"))
@@ -1270,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_excludes_gated_and_matches_v020_schema() {
+    fn catalog_matches_schema() {
         let rev1 = "0123456789abcdef0123456789abcdef01234567";
         let rev2 = "fedcba9876543210fedcba9876543210fedcba98";
         let rev3 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1314,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_includes_dual_and_p2p_only_magnets_and_excludes_gated() {
+    fn catalog_includes_magnets() {
         let rev1 = "0123456789abcdef0123456789abcdef01234567";
         let rev2 = "fedcba9876543210fedcba9876543210fedcba98";
         let v2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1406,7 +1405,7 @@ mod tests {
     }
 
     #[test]
-    fn network_validation_drops_off_network_peers_and_refuses_off_network_listen() {
+    fn rejects_off_network() {
         let ifaces = vec![Interface {
             name: "eth0".to_string(),
             addrs: vec![(Ipv4Addr::new(192, 168, 1, 10), 24)],

@@ -387,7 +387,7 @@ pub fn execute_plan(plan: &UninstallPlan, runner: &dyn CommandRunner) -> Result<
 
     let state_dir_purged = if plan.purge {
         #[cfg(windows)]
-        move_running_exe_aside(&plan.state_dir);
+        move_exe_aside(&plan.state_dir);
         remove_dir_if_present(&plan.state_dir, plan.mode)?
     } else {
         false
@@ -403,7 +403,7 @@ pub fn execute_plan(plan: &UninstallPlan, runner: &dyn CommandRunner) -> Result<
 
 /// Move our running exe out before purging the state dir.
 #[cfg(windows)]
-fn move_running_exe_aside(state_dir: &Path) {
+fn move_exe_aside(state_dir: &Path) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };

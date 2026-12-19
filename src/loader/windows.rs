@@ -291,7 +291,7 @@ mod tests {
     use crate::paths::InstallMode;
 
     #[tokio::test]
-    async fn stop_preserves_unverified_session_and_waits_for_the_validated_child() {
+    async fn stop_waits_validated() {
         use std::process::{Command, Stdio};
         let mut child = Command::new("cmd.exe")
             .args(["/D", "/Q", "/K"])
@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_server_side_owner_of_loopback_connection() {
+    fn checks_loopback_owner() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = listener.local_addr().unwrap();
         let client = TcpStream::connect(server).unwrap();
@@ -338,7 +338,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_authenticated_readiness_publishes_a_session_until_shutdown() {
+    async fn readiness_requires_auth() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let root = std::env::temp_dir().join(format!("kindling-loader-{}", rand::random::<u64>()));
         let paths = Paths::with_root(root.clone(), InstallMode::User);
@@ -382,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn competing_launch_preserves_session_and_reused_pid_is_rejected() {
+    fn rejects_reused_pid() {
         let root = std::env::temp_dir().join(format!("kindling-loader-{}", rand::random::<u64>()));
         let paths = Paths::with_root(root.clone(), InstallMode::User);
         let pid = std::process::id();

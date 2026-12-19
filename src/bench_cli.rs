@@ -1,7 +1,6 @@
 use crate::components::{
-    self, COMPONENT_REALMARK, COMPONENT_TESSERAX, build_http_client, ensure_with_config,
-    latest_installed_component_bin, read_component_current_version,
-    resolve_component_channel_or_fallback,
+    self, COMPONENT_REALMARK, COMPONENT_TESSERAX, build_http_client, component_channel_fallback,
+    ensure_with_config, latest_installed_component_bin, read_component_current_version,
 };
 use crate::guard::append_knob_flags;
 use crate::machine::{
@@ -15,8 +14,8 @@ use crate::recipes_cli::resolve_recipe_target;
 use crate::supervisor::terminate_child;
 use crate::update::{current_platform, release_keyring};
 use crate::{
-    DAEMON_VERSION, portal_url, resolve_installed_tesserax_version,
-    resolve_tesserax_bin_with_override, tesserax_version,
+    DAEMON_VERSION, portal_url, resolve_bin_with, resolve_installed_tesserax_version,
+    tesserax_version,
 };
 use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
@@ -365,7 +364,7 @@ fn round_duration_s(elapsed: Duration) -> f64 {
 }
 
 async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(found) = resolve_tesserax_bin_with_override(paths, explicit) {
+    if let Some(found) = resolve_bin_with(paths, explicit) {
         return Ok(found);
     }
     if is_offline_mode() {
@@ -378,7 +377,7 @@ async fn ensure_tesserax_for_bench(paths: &Paths, explicit: Option<&Path>) -> Re
     let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
     let platform = current_platform()?;
     let backend = resolve_bench_backend();
-    let version = resolve_component_channel_or_fallback(
+    let version = component_channel_fallback(
         &client,
         &portal_base,
         COMPONENT_TESSERAX,
@@ -1278,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_mutually_exclusive_target_modes_and_flags() {
+    fn rejects_conflicting_targets() {
         // Neither target nor --url fails validation.
         let empty = TestBenchCli::try_parse_from(["bench"]).unwrap().bench;
         assert!(validate_args(&empty).is_err());
@@ -1368,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn build_realmark_args_formats_lanes_json_mode_and_passthrough() {
+    fn formats_realmark_args() {
         let parsed = TestBenchCli::try_parse_from([
             "bench",
             "--url",
@@ -1461,7 +1460,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_bench_outcome_handles_ok_partial_failed_and_signals() {
+    fn outcome_from_exit() {
         let ok_sum = json!({"schema": "ripal-summary-v1", "status": "ok", "suite_complete": true});
         assert_eq!(
             evaluate_bench_outcome(Some(0), None, Some(&ok_sum), None, None),

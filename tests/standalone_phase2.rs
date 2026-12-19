@@ -226,7 +226,7 @@ async fn start_mock_recipes_http() -> (String, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
+async fn daemon_serve_lifecycle() {
     let base = temp_dir("daemon");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -474,7 +474,7 @@ async fn standalone_daemon_serve_detach_ps_logs_stop_and_portal_guard() {
 }
 
 #[tokio::test]
-async fn non_tty_zero_arg_kindling_run_remains_daemon_compatible() {
+async fn bare_run_compatible() {
     let base = temp_dir("run-compat");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -518,7 +518,7 @@ async fn non_tty_zero_arg_kindling_run_remains_daemon_compatible() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn recipes_cli_list_show_fetch_size_check_against_mock_http() {
+async fn recipes_cli_mock() {
     let base = temp_dir("recipes");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -635,7 +635,7 @@ async fn recipes_cli_list_show_fetch_size_check_against_mock_http() {
 }
 
 #[test]
-fn recipes_fetch_with_history_from_local_git_repo() {
+fn fetch_git_history() {
     let base = temp_dir("recipes-git");
     let repo_dir = base.join("repo");
     let state_dir = base.join("state");
@@ -698,7 +698,7 @@ fn recipes_fetch_with_history_from_local_git_repo() {
 }
 
 #[test]
-fn models_cli_ls_pull_rm_and_hf_token_and_doctor_json() {
+fn models_cli_commands() {
     let base = temp_dir("models-doc");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -838,7 +838,7 @@ fn models_cli_ls_pull_rm_and_hf_token_and_doctor_json() {
 }
 
 #[test]
-fn run_with_model_and_prompt_executes_one_shot_against_fake_tesserax() {
+fn one_shot_run() {
     let base = temp_dir("run-oneshot");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -886,7 +886,7 @@ fn wait_for_log_line(log: &std::path::Path, needle: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn logs_without_daemon_file_or_journal_points_to_foreground_output() {
+fn logs_suggest_foreground() {
     let dir = temp_dir("no-journal");
     let out = Command::new(kindling_bin())
         .args(["logs", "--state-dir"])
@@ -903,7 +903,7 @@ fn logs_without_daemon_file_or_journal_points_to_foreground_output() {
 }
 
 #[test]
-fn detached_serve_rejects_non_loopback_before_resolving_recipe() {
+fn detach_rejects_nonloopback() {
     let state_dir = temp_dir("lan");
     let out = Command::new(kindling_bin())
         .arg("serve")
@@ -920,7 +920,7 @@ fn detached_serve_rejects_non_loopback_before_resolving_recipe() {
 }
 
 #[test]
-fn detached_serve_without_daemon_keeps_profile_budget_and_workload() {
+fn detach_keeps_profile() {
     let base = temp_dir("detach-profile");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -1006,7 +1006,7 @@ served_model_name = "{name}"
 }
 
 #[test]
-fn detached_live_serve_needs_engine_0_8_0_and_enables_realtime_locally() {
+fn detached_live_realtime() {
     let base = temp_dir("detach-live");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -1058,7 +1058,7 @@ fn detached_live_serve_needs_engine_0_8_0_and_enables_realtime_locally() {
 }
 
 #[test]
-fn foreground_serve_checks_fit_before_tesserax_serve() {
+fn foreground_checks_fit() {
     let base = temp_dir("preflight");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -1117,7 +1117,7 @@ fn foreground_serve_checks_fit_before_tesserax_serve() {
 }
 
 #[test]
-fn portal_linked_detached_serve_rejects_flags_portal_cannot_honor() {
+fn linked_rejects_flags() {
     let base = temp_dir("portal-reject");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();

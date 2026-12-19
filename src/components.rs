@@ -349,7 +349,7 @@ pub async fn resolve_channel_version(
 }
 
 /// [`resolve_channel_version`], with `canary` falling back to `stable`.
-pub async fn resolve_channel_version_with_fallback(
+pub async fn channel_version_fallback(
     client: &Client,
     portal_url: &str,
     name: &str,
@@ -366,7 +366,7 @@ pub async fn resolve_channel_version_with_fallback(
 }
 
 /// Channel version with `stable` fallback, or `fallback` if unreachable.
-pub async fn resolve_component_channel_or_fallback(
+pub async fn component_channel_fallback(
     client: &Client,
     portal_url: &str,
     name: &str,
@@ -374,7 +374,7 @@ pub async fn resolve_component_channel_or_fallback(
     fallback: &str,
     keyring: &ReleaseKeyring,
 ) -> String {
-    match resolve_channel_version_with_fallback(client, portal_url, name, channel, keyring).await {
+    match channel_version_fallback(client, portal_url, name, channel, keyring).await {
         Ok(ver) => ver,
         Err(_) => fallback.to_string(),
     }
@@ -501,8 +501,7 @@ pub async fn ensure_with_config(
         .await
         .map_err(|e| ComponentError::Other(anyhow!(e)))?;
 
-    let (manifest, _) =
-        parse_and_verify_component_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
+    let (manifest, _) = parse_verified_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
 
     let Some((asset_key, asset)) = select_asset(&manifest, platform, backend) else {
         return Err(ComponentError::Unsupported(format!(
@@ -587,7 +586,7 @@ fn all_target_files_exist(version_dir: &Path, asset: &ComponentAsset) -> bool {
         .all(|f| version_dir.join(f).is_file())
 }
 
-fn parse_and_verify_component_manifest(
+fn parse_verified_manifest(
     manifest_bytes: &[u8],
     sig_b64: &str,
     keyring: &ReleaseKeyring,
@@ -1042,7 +1041,7 @@ fn verify_installed_version(
         .map_err(|e| ComponentError::Invalid(format!("missing {}: {e}", sig_path.display())))?;
 
     let (manifest, alg) =
-        parse_and_verify_component_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
+        parse_verified_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
 
     let installed_meta: Option<InstalledComponentMeta> =
         fs::read_to_string(version_dir.join(INSTALLED_META_FILENAME))
@@ -1192,7 +1191,7 @@ pub async fn export_components_from_portal(
             .map_err(|e| ComponentError::Other(anyhow!(e)))?;
 
         let (manifest, _) =
-            parse_and_verify_component_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
+            parse_verified_manifest(&manifest_bytes, &sig_b64, keyring, name, version)?;
         let Some((asset_key, asset)) = select_asset(&manifest, platform, backend) else {
             return Err(ComponentError::Unsupported(format!(
                 "component `{name}` {version} has no asset for `{platform}-{backend}`, `{platform}`, or `any`"
@@ -1278,13 +1277,8 @@ pub fn export_components_from_cache(
                 "component `{name}` {version} is missing manifest.json.sig: {e}"
             ))
         })?;
-        let (manifest, _) = parse_and_verify_component_manifest(
-            &manifest_bytes,
-            &sig_b64,
-            keyring,
-            name,
-            &version,
-        )?;
+        let (manifest, _) =
+            parse_verified_manifest(&manifest_bytes, &sig_b64, keyring, name, &version)?;
         let meta: InstalledComponentMeta = serde_json::from_str(
             &fs::read_to_string(vdir.join(INSTALLED_META_FILENAME)).map_err(|e| {
                 ComponentError::Invalid(format!(
@@ -1526,7 +1520,7 @@ pub fn import_components_from_bytes(
             ))
         })?;
         let (manifest, _) =
-            parse_and_verify_component_manifest(manifest_bytes, sig_b64, keyring, name, version)?;
+            parse_verified_manifest(manifest_bytes, sig_b64, keyring, name, version)?;
         if parts.assets.is_empty() {
             return Err(ComponentError::Invalid(format!(
                 "bundle has no asset payload for `{name}` {version}"
@@ -1789,7 +1783,7 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_includes_all_five_components() {
+    fn allowlist_is_complete() {
         for name in ["tesserax", "model-loader", "mentat", "exlr8enc", "realmark"] {
             assert!(is_allowed_component_name(name));
         }
@@ -1797,7 +1791,7 @@ mod tests {
     }
 
     #[test]
-    fn select_asset_falls_back_from_platform_backend_to_platform_to_any() {
+    fn asset_fallback_order() {
         let mut assets = BTreeMap::new();
         assets.insert(
             "any".to_string(),
@@ -1862,7 +1856,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_installs_verifies_and_exports_any_platform_realmark_component() {
+    async fn installs_any_platform() {
         let (root, paths) = temp_paths("realmark-any");
         let (dst_root, dst_paths) = temp_paths("realmark-import");
         let key = SigningKey::from_bytes(&[53u8; 32]);
@@ -2005,7 +1999,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_downloads_verifies_sets_mode_and_prunes_old_versions() {
+    async fn installs_and_prunes() {
         let (root, paths) = temp_paths("happy");
         let old_dir = paths.component_version_dir("exlr8enc", "0000old");
         fs::create_dir_all(&old_dir).unwrap();
@@ -2123,7 +2117,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_supports_platform_fallback_keying_and_tar_gz_extraction() {
+    async fn extracts_fallback_tarball() {
         let (root, paths) = temp_paths("platform-tar");
         let key = SigningKey::from_bytes(&[31u8; 32]);
         let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -2238,7 +2232,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_tarball_rejects_path_traversal_and_symlinks() {
+    fn tarball_rejects_traversal() {
         let (root, paths) = temp_paths("traversal");
         let dest = paths.component_version_dir("tesserax", "0.6.12");
 
@@ -2286,7 +2280,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn export_and_import_verify_signature_and_sha256() {
+    async fn export_import_verifies() {
         let (src_root, src_paths) = temp_paths("export-src");
         let (dst_root, dst_paths) = temp_paths("import-dst");
         let key = SigningKey::from_bytes(&[41u8; 32]);
@@ -2396,7 +2390,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_runtime_dll_invalidates_the_managed_binary() {
+    fn missing_dll_invalidates() {
         let (root, paths) = temp_paths("missing-dll");
         let dir = paths.component_version_dir(COMPONENT_TESSERAX, "1.0.0");
         fs::create_dir_all(&dir).unwrap();
@@ -2428,7 +2422,7 @@ mod tests {
     }
 
     #[test]
-    fn prune_keeps_active_and_newest_versions() {
+    fn prune_keeps_newest() {
         let (root, paths) = temp_paths("prune");
         for ver in ["0.6.10", "0.6.11", "0.6.12"] {
             let vdir = paths.component_version_dir("tesserax", ver);
@@ -2452,7 +2446,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_rejects_bad_sig_name_version_sha_and_missing_asset_leaving_no_file() {
+    async fn bad_assets_rejected() {
         let key = SigningKey::from_bytes(&[22u8; 32]);
         let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
         let payload = b"binary-payload";
@@ -2683,7 +2677,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_resolves_latest_channel_alias_and_falls_back_to_cache_offline() {
+    async fn latest_falls_back() {
         let (root, paths) = temp_paths("latest-channel");
         let key = SigningKey::from_bytes(&[43u8; 32]);
         let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -2838,7 +2832,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_and_verify_support_mldsa87_signed_components_and_channel_pointers() {
+    async fn accepts_mldsa87_signatures() {
         let (root, paths) = temp_paths("mldsa87-comp");
         let seed = [0x5Au8; 32];
         let keyring =

@@ -12,7 +12,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use kindling::components::{
     COMPONENT_TESSERAX, ComponentAsset, ComponentChannelPointer, ComponentManifest,
-    read_component_current_version, resolve_component_channel_or_fallback,
+    component_channel_fallback, read_component_current_version,
 };
 use kindling::install_origin::{HOMEBREW_UPGRADE_CMD, InstallOrigin, NPM_UPGRADE_CMD};
 use kindling::metrics::MetricsStore;
@@ -24,8 +24,8 @@ use kindling::update::{
     CliUpdateOutcome, LEGACY_ED25519_PUBKEY, ML_DSA_87_PUBKEY_LEN, RELEASE_MLDSA87_PUBKEYS_RAW,
     ReleaseAsset, ReleaseKeyring, ReleaseManifest, SignatureAlgorithm, apply_verified_update,
     derive_mldsa87_pubkey, release_keyring, resolve_channel, run_cli_update,
-    run_update_watcher_full, run_update_watcher_with_origin, semver_gt, sign_manifest_mldsa87,
-    verify_manifest_signature, wait_until_idle,
+    run_update_watcher_full, semver_gt, sign_manifest_mldsa87, verify_manifest_signature,
+    wait_until_idle, watch_with_origin,
 };
 use kindling::{resolve_installed_tesserax_version, tesserax_version};
 use sha2::{Digest, Sha256};
@@ -117,7 +117,7 @@ fn make_manifest(version: &str, platform: &str, sha256: &str) -> ReleaseManifest
 }
 
 #[test]
-fn embedded_release_keyring_is_valid() {
+fn release_keyring_valid() {
     assert_eq!(LEGACY_ED25519_PUBKEY.len(), 32);
     assert!(VerifyingKey::from_bytes(LEGACY_ED25519_PUBKEY).is_ok());
     assert!(!RELEASE_MLDSA87_PUBKEYS_RAW.is_empty());
@@ -137,7 +137,7 @@ fn embedded_release_keyring_is_valid() {
 }
 
 #[test]
-fn update_rejects_tampered_manifest_and_leaves_current_unchanged() {
+fn rejects_tampered_manifest() {
     let (root, paths) = setup_state_with_versions("tampered", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[7u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -170,7 +170,7 @@ fn update_rejects_tampered_manifest_and_leaves_current_unchanged() {
 }
 
 #[test]
-fn update_rejects_wrong_signature_and_wrong_key_leaving_current_unchanged() {
+fn rejects_wrong_signature() {
     let (root, paths) = setup_state_with_versions("wrong-sig", &["0.1.0"], "0.1.0");
     let trusted_key = SigningKey::from_bytes(&[11u8; 32]);
     let trusted_pub = ReleaseKeyring::from_ed25519(trusted_key.verifying_key().to_bytes());
@@ -217,7 +217,7 @@ fn update_rejects_wrong_signature_and_wrong_key_leaving_current_unchanged() {
 }
 
 #[test]
-fn update_rejects_lower_and_equal_version_leaving_current_unchanged() {
+fn rejects_old_version() {
     let (root, paths) = setup_state_with_versions("lower-ver", &["0.2.0"], "0.2.0");
     let key = SigningKey::from_bytes(&[33u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -284,7 +284,7 @@ fn update_rejects_lower_and_equal_version_leaving_current_unchanged() {
 }
 
 #[test]
-fn update_rejects_sha256_mismatch_leaving_current_unchanged() {
+fn rejects_sha256_mismatch() {
     let (root, paths) = setup_state_with_versions("sha-bad", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[44u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -317,7 +317,7 @@ fn update_rejects_sha256_mismatch_leaving_current_unchanged() {
 }
 
 #[test]
-fn update_happy_path_unpacks_repoints_current_keeps_previous_and_prunes_older() {
+fn update_repoints_current() {
     let (root, paths) = setup_state_with_versions("happy", &["0.0.8", "0.0.9", "0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[55u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -376,7 +376,7 @@ fn update_happy_path_unpacks_repoints_current_keeps_previous_and_prunes_older() 
 }
 
 #[test]
-fn update_accepts_slim_kindling_only_tarball_and_rejects_archive_missing_kindling() {
+fn requires_kindling_binary() {
     let (root, paths) = setup_state_with_versions("slim-unpack", &["0.1.0"], "0.1.0");
     let key = SigningKey::from_bytes(&[66u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -432,7 +432,7 @@ fn update_accepts_slim_kindling_only_tarball_and_rejects_archive_missing_kindlin
 }
 
 #[tokio::test]
-async fn cli_update_prints_package_manager_commands_without_mutating_symlinks() {
+async fn prints_without_mutating() {
     let (root, paths) = setup_state_with_versions("origin-update", &["0.2.0"], "0.2.0");
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -496,7 +496,7 @@ async fn cli_update_prints_package_manager_commands_without_mutating_symlinks() 
 }
 
 #[tokio::test]
-async fn update_watcher_skips_binary_replace_for_homebrew_and_npm() {
+async fn watcher_skips_replace() {
     let (root, paths) = setup_state_with_versions("watcher-brew", &["0.2.0"], "0.2.0");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let metrics = MetricsStore::new();
@@ -518,7 +518,7 @@ async fn update_watcher_skips_binary_replace_for_homebrew_and_npm() {
     }));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let watcher = tokio::spawn(run_update_watcher_with_origin(
+    let watcher = tokio::spawn(watch_with_origin(
         client,
         "http://127.0.0.1:9".to_string(),
         paths.clone(),
@@ -551,7 +551,7 @@ async fn update_watcher_skips_binary_replace_for_homebrew_and_npm() {
 }
 
 #[tokio::test]
-async fn update_idle_wait_tracks_in_flight_and_wakes_on_now_override() {
+async fn idle_wait_wakes() {
     let idle = IdleTracker::new();
     let (update_tx, mut update_rx) = watch::channel(Some(UpdateSpec {
         version: "0.2.0".to_string(),
@@ -706,7 +706,7 @@ fn build_tesserax_routes(
 }
 
 #[tokio::test]
-async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
+async fn updates_managed_tesserax() {
     let key = SigningKey::from_bytes(&[91u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
@@ -837,7 +837,7 @@ async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
 }
 
 #[tokio::test]
-async fn update_watcher_updates_tesserax_when_daemon_up_to_date_and_waits_for_idle() {
+async fn tesserax_waits_idle() {
     let key = SigningKey::from_bytes(&[92u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
@@ -955,7 +955,7 @@ async fn update_watcher_updates_tesserax_when_daemon_up_to_date_and_waits_for_id
 }
 
 #[tokio::test]
-async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
+async fn channel_offline_fallback() {
     let key = SigningKey::from_bytes(&[93u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
 
@@ -984,7 +984,7 @@ async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
         .unwrap();
 
     // Online stable channel resolves to 0.7.0.
-    let resolved = resolve_component_channel_or_fallback(
+    let resolved = component_channel_fallback(
         &client,
         &base_url,
         COMPONENT_TESSERAX,
@@ -996,7 +996,7 @@ async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
     assert_eq!(resolved, "0.7.0");
 
     // Absent canary channel falls back to stable.json (0.7.0).
-    let canary_fallback = resolve_component_channel_or_fallback(
+    let canary_fallback = component_channel_fallback(
         &client,
         &base_url,
         COMPONENT_TESSERAX,
@@ -1008,7 +1008,7 @@ async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
     assert_eq!(canary_fallback, "0.7.0");
 
     // Unreachable/offline server falls back to compiled-in tesserax_version().
-    let offline = resolve_component_channel_or_fallback(
+    let offline = component_channel_fallback(
         &client,
         "http://127.0.0.1:9",
         COMPONENT_TESSERAX,
@@ -1023,7 +1023,7 @@ async fn standalone_tesserax_channel_resolution_and_offline_fallback() {
 }
 
 #[test]
-fn mldsa87_update_cutover_bridge_and_key_rotation() {
+fn mldsa87_key_rotation() {
     let (root, paths) = setup_state_with_versions("mldsa87", &["0.3.3"], "0.3.3");
     let ed_key = SigningKey::from_bytes(&[10u8; 32]);
     let seed1 = [0x11u8; 32];

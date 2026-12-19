@@ -627,7 +627,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_headroom_discrete_is_zero_and_unified_keeps_os_reserve() {
+    fn default_headroom_reserve() {
         for gib in [0, 2, 4, 8, 16, 24, 32, 96] {
             assert_eq!(default_headroom_bytes(gib * GIB, false), 0);
         }
@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn desired_p2p_fields_are_backwards_compatible() {
+    fn p2p_fields_compatible() {
         let legacy_settings: DesiredSettings = serde_json::from_str(
             r#"{"bind":"127.0.0.1","port":8080,"headroom_bytes":0,"auto_update":true}"#,
         )
