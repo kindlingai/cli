@@ -73,11 +73,10 @@ pub(crate) async fn resolve_linked_machine_id(
 }
 
 #[derive(Debug, Clone)]
-pub struct PortalCreatedInstance {
+pub(crate) struct PortalCreatedInstance {
     pub id: String,
     pub catalog_id: String,
     pub model_name: Option<String>,
-    pub state: Option<String>,
 }
 
 /// Forwards `serve -d` through Portal on linked machines.
@@ -184,16 +183,11 @@ pub(crate) async fn portal_serve_instance(
         .and_then(|v| v.as_str())
         .or_else(|| inst.get("model_name").and_then(|v| v.as_str()))
         .map(str::to_string);
-    let state = inst
-        .get("state")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
 
     Ok(PortalCreatedInstance {
         id,
         catalog_id: returned_catalog,
         model_name,
-        state,
     })
 }
 
