@@ -23,31 +23,23 @@ fn network_is_validated() {
         peers: vec![],
         secret: "test-secret".to_string(),
     };
-    assert!(validate_mentat_network(&zero, &ifaces, true).is_err());
-
-    // Reject public / non-local IP.
-    let public = DesiredMentat {
-        bind: "8.8.8.8".to_string(),
-        ..zero.clone()
-    };
-    assert!(validate_mentat_network(&public, &ifaces, true).is_err());
-
-    // Reject a subnet IP that isn't this host's.
-    let other_host = DesiredMentat {
-        bind: "192.168.1.99".to_string(),
-        ..zero.clone()
-    };
-    assert!(validate_mentat_network(&other_host, &ifaces, true).is_err());
-
-    // Reject loopback when allow_loopback is false, allow when true.
-    let loopback = DesiredMentat {
-        bind: "127.0.0.1".to_string(),
-        ..zero.clone()
-    };
-    assert!(validate_mentat_network(&loopback, &ifaces, false).is_err());
-    assert!(validate_mentat_network(&loopback, &ifaces, true).is_ok());
-
-    // Accept valid local interface IP and drop off-network peers.
+    for (bind, allow, want) in [
+        ("0.0.0.0", true, false),
+        ("8.8.8.8", true, false),
+        ("192.168.1.99", true, false),
+        ("127.0.0.1", false, false),
+        ("127.0.0.1", true, true),
+    ] {
+        let spec = DesiredMentat {
+            bind: bind.into(),
+            ..zero.clone()
+        };
+        assert_eq!(
+            validate_mentat_network(&spec, &ifaces, allow).is_ok(),
+            want,
+            "{bind}"
+        );
+    }
     let valid = DesiredMentat {
         bind: "192.168.1.10".to_string(),
         peers: vec![

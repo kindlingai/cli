@@ -61,7 +61,7 @@ pub(super) async fn cmd_tune(recipe_dir: Option<&std::path::Path>, args: &[Strin
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(20);
     let model_name = recipe_dir
-        .and_then(read_recipe_model_name)
+        .and_then(recipe_model_name)
         .unwrap_or_else(|| "fake-model".to_string());
 
     #[cfg(unix)]

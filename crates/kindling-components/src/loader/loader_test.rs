@@ -1,19 +1,21 @@
 use super::*;
-use crate::proto::InstanceKnobs;
+use kindling_testkit::catalog::{catalog_pair, magnet_instances};
 use std::net::Ipv4Addr;
-
-#[test]
-fn listen_per_os() {
-    let args = build_loader_serve_args(
+fn args(min: Option<&str>, opts: LoaderP2pOptions) -> Vec<String> {
+    build_loader_serve_args(
         Path::new("store"),
         Path::new("catalog.toml"),
         Path::new("selection.toml"),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LOADER_PORT),
         &[],
         None,
-        Some(DEFAULT_LOADER_MIN_FREE),
-        &LoaderP2pOptions::default(),
-    );
+        min,
+        &opts,
+    )
+}
+#[test]
+fn listen_per_os() {
+    let args = args(Some(DEFAULT_LOADER_MIN_FREE), Default::default());
     let i = args.iter().position(|a| a == "--local-listen").unwrap();
     let want = if cfg!(windows) {
         "127.0.0.1:7763"
@@ -44,76 +46,50 @@ fn min_free_gate() {
 
 #[test]
 fn args_propagate_p2p() {
-    let listen = SocketAddrV4::new(Ipv4Addr::LOCALHOST, DEFAULT_LOADER_PORT);
-
-    // Default: peer-to-peer on, seeding off -> neither flag emitted.
-    let default_args = build_loader_serve_args(
-        Path::new("store"),
-        Path::new("catalog.toml"),
-        Path::new("selection.toml"),
-        listen,
-        &[],
+    let defaults = args(None, Default::default());
+    for flag in [
+        "--no-p2p",
+        "--p2p-seed",
+        "--p2p-rate",
+        "--p2p-seed-rate",
+        "--p2p-port-map",
+        "--p2p-port",
+        "--min-free",
+    ] {
+        assert!(!defaults.iter().any(|a| a == flag), "{flag}");
+    }
+    let disabled = args(
         None,
-        None,
-        &LoaderP2pOptions::default(),
-    );
-    assert!(!default_args.contains(&"--no-p2p".to_string()));
-    assert!(!default_args.contains(&"--p2p-seed".to_string()));
-    assert!(!default_args.contains(&"--p2p-rate".to_string()));
-    assert!(!default_args.contains(&"--p2p-seed-rate".to_string()));
-    assert!(!default_args.contains(&"--p2p-port-map".to_string()));
-    assert!(!default_args.contains(&"--p2p-port".to_string()));
-    assert!(!default_args.contains(&"--min-free".to_string()));
-
-    // Disabled peer-to-peer -> --no-p2p emitted.
-    let no_p2p_args = build_loader_serve_args(
-        Path::new("store"),
-        Path::new("catalog.toml"),
-        Path::new("selection.toml"),
-        listen,
-        &[],
-        None,
-        None,
-        &LoaderP2pOptions {
+        LoaderP2pOptions {
             p2p: Some(false),
             ..Default::default()
         },
     );
-    assert!(no_p2p_args.contains(&"--no-p2p".to_string()));
-    assert!(!no_p2p_args.contains(&"--p2p-seed".to_string()));
-
-    // Seeding + rate limits + port mapping + custom port.
-    let full_args = build_loader_serve_args(
-        Path::new("store"),
-        Path::new("catalog.toml"),
-        Path::new("selection.toml"),
-        listen,
-        &[],
-        None,
+    assert!(disabled.iter().any(|a| a == "--no-p2p"));
+    assert!(!disabled.iter().any(|a| a == "--p2p-seed"));
+    let full = args(
         Some("5G"),
-        &LoaderP2pOptions {
+        LoaderP2pOptions {
             p2p: Some(true),
             p2p_seed: Some(true),
-            p2p_rate: Some("50M".to_string()),
-            p2p_seed_rate: Some("10M".to_string()),
+            p2p_rate: Some("50M".into()),
+            p2p_seed_rate: Some("10M".into()),
             p2p_port_map: Some(true),
             p2p_port: Some(6881),
         },
     );
-    assert!(!full_args.contains(&"--no-p2p".to_string()));
-    assert!(full_args.contains(&"--p2p-seed".to_string()));
-    assert!(full_args.contains(&"--p2p-port-map".to_string()));
-    let rate_idx = full_args.iter().position(|a| a == "--p2p-rate").unwrap();
-    assert_eq!(full_args[rate_idx + 1], "50M");
-    let seed_rate_idx = full_args
-        .iter()
-        .position(|a| a == "--p2p-seed-rate")
-        .unwrap();
-    assert_eq!(full_args[seed_rate_idx + 1], "10M");
-    let port_idx = full_args.iter().position(|a| a == "--p2p-port").unwrap();
-    assert_eq!(full_args[port_idx + 1], "6881");
+    assert!(!full.iter().any(|a| a == "--no-p2p"));
+    assert!(full.iter().any(|a| a == "--p2p-seed"));
+    assert!(full.iter().any(|a| a == "--p2p-port-map"));
+    for (flag, value) in [
+        ("--p2p-rate", "50M"),
+        ("--p2p-seed-rate", "10M"),
+        ("--p2p-port", "6881"),
+    ] {
+        let index = full.iter().position(|a| a == flag).unwrap();
+        assert_eq!(full[index + 1], value);
+    }
 }
-
 #[test]
 fn bearer_needs_token() {
     assert!(!local_request("GET", "/catalog", None).contains("Authorization"));
@@ -123,51 +99,9 @@ fn bearer_needs_token() {
     );
 }
 
-fn sample_instance(id: &str, gated: bool, hf: &str, extra: Option<&str>) -> DesiredInstance {
-    let extra_block = match extra {
-        Some(e) => format!("\n[weights.extra]\ndraft = \"{e}\"\n"),
-        None => String::new(),
-    };
-    DesiredInstance {
-        instance_id: id.to_string(),
-        start_seq: 1,
-        catalog_id: "cat1".to_string(),
-        revision: 1,
-        workload: "llm".to_string(),
-        profile: None,
-        gated,
-        recipe_toml: format!(
-            "name = \"test\"\n[weights]\nhf = \"{hf}\"{extra_block}\n[serve]\ntask = \"generate\"\n"
-        ),
-        budget_bytes: 1 << 30,
-        disk_bytes: 0,
-        min_tesserax: None,
-        knobs: InstanceKnobs::default(),
-        cluster: None,
-    }
-}
-
 #[test]
 fn catalog_matches_schema() {
-    let rev1 = "0123456789abcdef0123456789abcdef01234567";
-    let rev2 = "fedcba9876543210fedcba9876543210fedcba98";
-    let rev3 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-    let instances = vec![
-        sample_instance(
-            "inst00000001",
-            false,
-            &format!("Qwen/Qwen3-0.6B@{rev1}"),
-            Some(&format!("Qwen/Qwen3-Draft@{rev2}")),
-        ),
-        sample_instance(
-            "inst00000002",
-            true,
-            &format!("meta-llama/Gated-Model@{rev3}"),
-            None,
-        ),
-    ];
-
+    let (instances, rev1, rev2) = catalog_pair();
     let catalog = build_catalog(&instances);
     assert_eq!(catalog.models.len(), 2);
     assert_eq!(catalog.models[0].name, "Qwen--Qwen3-0.6B");
@@ -193,67 +127,9 @@ fn catalog_matches_schema() {
 
 #[test]
 fn catalog_includes_magnets() {
-    let rev1 = "0123456789abcdef0123456789abcdef01234567";
-    let rev2 = "fedcba9876543210fedcba9876543210fedcba98";
-    let v2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let v1 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let dual_magnet = format!("magnet:?xt=urn:btmh:1220{v2}&xt=urn:btih:{v1}");
-    let p2p_only_magnet = format!("magnet:?xt=urn:btmh:1220{v2}");
-    let gated_magnet = format!("magnet:?xt=urn:btih:{v1}");
+    let (instances, rev1, dual_magnet, p2p_only_magnet, gated_magnet) = magnet_instances();
+    let catalog = build_catalog(&instances);
 
-    let dual_inst = DesiredInstance {
-        instance_id: "inst00000010".to_string(),
-        start_seq: 1,
-        catalog_id: "dual".to_string(),
-        revision: 1,
-        workload: "llm".to_string(),
-        profile: None,
-        gated: false,
-        recipe_toml: format!(
-            "name = \"dual\"\n[weights]\nhf = \"kindlingai/dual-model@{rev1}\"\nmagnet = \"{dual_magnet}\"\n[serve]\ntask = \"generate\"\n"
-        ),
-        budget_bytes: 1 << 30,
-        disk_bytes: 0,
-        min_tesserax: None,
-        knobs: InstanceKnobs::default(),
-        cluster: None,
-    };
-    let p2p_only_inst = DesiredInstance {
-        instance_id: "inst00000011".to_string(),
-        start_seq: 1,
-        catalog_id: "p2p-cat".to_string(),
-        revision: 1,
-        workload: "llm".to_string(),
-        profile: None,
-        gated: false,
-        recipe_toml: format!(
-            "name = \"glm-5.3-exlr8\"\n[weights]\nmagnet = \"{p2p_only_magnet}\"\nrevision = \"abc1234\"\n[serve]\ntask = \"generate\"\n"
-        ),
-        budget_bytes: 1 << 30,
-        disk_bytes: 0,
-        min_tesserax: None,
-        knobs: InstanceKnobs::default(),
-        cluster: None,
-    };
-    let gated_inst = DesiredInstance {
-        instance_id: "inst00000012".to_string(),
-        start_seq: 1,
-        catalog_id: "gated".to_string(),
-        revision: 1,
-        workload: "llm".to_string(),
-        profile: None,
-        gated: true,
-        recipe_toml: format!(
-            "name = \"gated\"\n[weights]\nhf = \"meta-llama/Gated@{rev2}\"\nmagnet = \"{gated_magnet}\"\n[serve]\ntask = \"generate\"\n"
-        ),
-        budget_bytes: 1 << 30,
-        disk_bytes: 0,
-        min_tesserax: None,
-        knobs: InstanceKnobs::default(),
-        cluster: None,
-    };
-
-    let catalog = build_catalog(&[dual_inst, p2p_only_inst, gated_inst]);
     assert_eq!(catalog.models.len(), 2);
 
     let p2p = catalog

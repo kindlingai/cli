@@ -107,11 +107,7 @@ pub fn find_test_binary(name: &str) -> PathBuf {
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut cmd = Command::new(&cargo);
-    if name == "fake_exlr8enc" {
-        cmd.args(["build", "-p", "kindling-testkit-processes", "--bin"]);
-    } else {
-        cmd.args(["test", "-p", "kindling-components", "--no-run", "--test"]);
-    }
+    cmd.args(["build", "-p", "kindling-testkit-processes", "--bin"]);
     cmd.args([name, "--offline", "--message-format=json"])
         .current_dir(env!("CARGO_MANIFEST_DIR"));
     if cfg!(not(debug_assertions)) {
@@ -485,3 +481,6 @@ async fn accept_portal(
         }
     }
 }
+
+pub mod assets;
+pub mod catalog;

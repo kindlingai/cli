@@ -454,7 +454,7 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
     }
 
     let model_name = served_model_name
-        .or_else(|| recipe_dir.and_then(read_recipe_model_name))
+        .or_else(|| recipe_dir.and_then(recipe_model_name))
         .unwrap_or_else(|| "fake-model".to_string());
 
     let realtime = home.is_some_and(|dir| dir.join("fake-realtime").exists())
@@ -530,7 +530,7 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
     }
 }
 
-fn read_recipe_model_name(dir: &std::path::Path) -> Option<String> {
+fn recipe_model_name(dir: &std::path::Path) -> Option<String> {
     let raw = fs::read_to_string(dir.join("recipe.toml")).ok()?;
     let table: toml::Table = toml::from_str(&raw).ok()?;
     if let Some(serve) = table.get("serve").and_then(|v| v.as_table())
