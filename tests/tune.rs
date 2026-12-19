@@ -1000,7 +1000,16 @@ async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
     assert_eq!(fin.get("status").and_then(Value::as_str), Some("cancelled"));
     assert!(fin.get("overlay_toml").is_none());
 
-    // Verify `cancelled` event and terminal `finished` frame arrived on WS.
+    // Verify `cancelled` event and terminal `finished` frame arrived on WS. The daemon posts
+    // /finish before it sends the terminal frame, so wait for the frame.
+    wait_for(Duration::from_secs(10), || async {
+        portal
+            .ws_frames()
+            .await
+            .iter()
+            .any(|f| f.get("type").and_then(Value::as_str) == Some("finished"))
+    })
+    .await;
     let frames = portal.ws_frames().await;
     assert!(
         frames.iter().any(|f| {
