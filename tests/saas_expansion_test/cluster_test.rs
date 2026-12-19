@@ -96,7 +96,14 @@ async fn ws_control_wakes() {
     tokio::time::timeout(Duration::from_secs(5), ws_connected.notified())
         .await
         .expect("WS client must connect when ws=true");
-    assert!(sup.link_reports().await.is_some());
+    // The applier may start the probe after the WS connects.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sup.link_reports().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("net probe must start from desired local_network");
     check_poke(&sync_times, &poke_tx).await;
     check_disconnect(&revoked, &poke_tx, &ws_disconnected, &sup).await;
     let _ = stop_tx.send(true);
