@@ -161,7 +161,7 @@ impl TuneManager {
     }
 
     pub async fn apply_desired(self: &Arc<Self>, desired_tune: Option<DesiredTuneJob>) {
-        // If desired changed to a different run_id, cancel and await the old one outside the lock.
+        // New run_id: cancel and await old outside the lock.
         let prev_to_await: Option<JoinHandle<()>> = {
             let mut st = self.state.lock().await;
             st.reap_finished();
@@ -274,7 +274,7 @@ impl TuneManager {
         let finish_url = tune_http_url(&self.portal_url, &job.finish_path);
         let ws_url = tune_ws_url(&self.portal_url, &job.ws_path);
 
-        // Validate run_id, paths, recipe, profile, and knobs before touching disk or GPU.
+        // Validate the whole job before touching disk or GPU.
         if let Err(err) = validate_tune_job(&job) {
             eprintln!("kindling: tune {run_id} rejected: {err}");
             let payload = FinishPayload {
@@ -357,7 +357,7 @@ impl TuneManager {
             ))
         });
 
-        // Optional GPU quiescing via RAII guard (automatically restores desired state on Drop).
+        // Optional GPU quiesce; dropping the guard restores desired state.
         let mut quiesce_guard: Option<TuneQuiesceGuard> = if job.pause_running {
             let _ = ws_tx.send(WsOutCmd::Frame(
                 json!({
@@ -805,7 +805,7 @@ impl TuneManager {
             guard.release().await;
         }
 
-        // Trigger immediate sync so newly auto-applied recipe_toml is pulled right away.
+        // Sync now to pull the auto-applied recipe_toml.
         self.supervisor.sync_wake.notify_one();
     }
 
@@ -1452,7 +1452,7 @@ async fn run_tune_ws_publisher(
             Ok(Ok((mut ws_stream, _))) => {
                 backoff_idx = 0;
 
-                // Re-send latest status on reconnect if queue doesn't already carry one.
+                // On reconnect, resend latest status unless already queued.
                 if let Some(ref status_txt) = last_status
                     && !pending.iter().any(|f| is_status_frame(f))
                     && !finishing
@@ -1580,7 +1580,7 @@ async fn run_tune_ws_publisher(
             }
         }
 
-        // Wait for reconnect backoff while still buffering incoming frames so nothing blocks.
+        // Back off while still buffering frames, so nothing blocks.
         let delay_s =
             WS_RECONNECT_BACKOFF_SECS[backoff_idx.min(WS_RECONNECT_BACKOFF_SECS.len() - 1)];
         backoff_idx = backoff_idx.saturating_add(1);

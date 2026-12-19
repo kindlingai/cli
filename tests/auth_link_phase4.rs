@@ -452,7 +452,7 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
     assert_eq!(creds_json["campfire_key"], "eq_test_contributor_key_5678");
     assert_eq!(creds_json["campfire_handle"], "alice-gpu");
 
-    // Machine token must remain strictly separate and untouched by `kindling auth login`.
+    // `auth login` must leave the machine token untouched.
     assert!(!state_dir.join("token").exists());
 
     // Campfire received Bearer kdu_...
@@ -461,7 +461,7 @@ async fn login_device_campfire_exchange_whoami_and_logout() {
         &["Bearer kdu_test_user_token_1234".to_string()]
     );
 
-    // `kindling auth whoami --json` verifies cached creds + live /api/v1/me + machine link status.
+    // `whoami --json` checks creds, /api/v1/me and link status.
     let whoami_out = Command::new(kindling_bin())
         .args(["auth", "whoami", "--json", "--state-dir"])
         .arg(&state_dir)
@@ -523,7 +523,7 @@ async fn login_with_token_succeeds_when_campfire_unreachable_and_pkce_callback_w
 
     let (portal_url, _portal_state, portal_handle) = start_mock_portal().await;
 
-    // --token login with unreachable Campfire must still succeed (non-fatal Campfire exchange).
+    // Unreachable Campfire exchange is non-fatal for --token login.
     let out = Command::new(kindling_bin())
         .args([
             "auth",
@@ -584,7 +584,7 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // Seed cached weights file to verify unlink never deletes cached weights.
+    // Seed cached weights to verify unlink keeps them.
     let weight_file = paths.weights_dir().join("demo.bin");
     fs::create_dir_all(weight_file.parent().unwrap()).unwrap();
     fs::write(&weight_file, b"cached-weight-bytes").unwrap();
@@ -628,7 +628,7 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
     )
     .unwrap();
 
-    // 1. Non-TTY `kindling auth link` without --adopt or --replace must fail with clear guidance.
+    // 1. Non-TTY `link` needs --adopt or --replace.
     let missing_flag = Command::new(kindling_bin())
         .args(["auth", "link", "--state-dir"])
         .arg(&state_dir)
@@ -643,7 +643,7 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
         "expected --adopt / --replace guidance, got: {missing_err}"
     );
 
-    // 2. `kindling auth link --adopt` sends adopt_local to POST /api/v1/machines/link, writes token, archives local.toml.
+    // 2. `--adopt` sends adopt_local, writes token, archives local.toml.
     let link_out = Command::new(kindling_bin())
         .args([
             "auth",
@@ -715,7 +715,7 @@ async fn link_adopt_replace_legacy_code_and_unlink_preserves_weights() {
     assert_eq!(whoami["machine_linked"], true);
     assert_eq!(whoami["machine_id"], "mach_abc12345");
 
-    // 3. `kindling auth unlink` removes token and machine_id while preserving cached weights.
+    // 3. `unlink` removes token and machine_id, keeps weights.
     let unlink_out = Command::new(kindling_bin())
         .args(["auth", "unlink", "--state-dir"])
         .arg(&state_dir)
@@ -805,7 +805,7 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
 
     let (portal_url, portal_state, portal_handle) = start_mock_portal().await;
 
-    // 1. Without credentials.json, `serve -d` and `stop` suggest `kindling auth login`.
+    // 1. Without credentials, `serve -d`/`stop` suggest login.
     let unauth_serve = Command::new(kindling_bin())
         .args(["serve", "qwen3-8b", "-d", "--state-dir"])
         .arg(&state_dir)
@@ -832,7 +832,7 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
         "expected login + Portal guidance for stop, got: {stop_err}"
     );
 
-    // 2. With credentials.json (kdu_*), `serve -d` forwards through Portal catalog + instances API.
+    // 2. With credentials, `serve -d` forwards through Portal.
     let creds_dir = xdg_config.join("kindling");
     fs::create_dir_all(&creds_dir).unwrap();
     fs::write(
@@ -889,7 +889,7 @@ async fn portal_linked_serve_detach_and_stop_forward_with_kdu_and_fail_clearly_w
         assert!(created[0].1["knobs"].get("profile").is_none());
     }
 
-    // 3. `kindling stop qwen3-8b` resolves instance via Portal and sends PATCH {desired: "stopped"}.
+    // 3. `stop` resolves via Portal and PATCHes desired=stopped.
     let fwd_stop = Command::new(kindling_bin())
         .args(["stop", "qwen3-8b", "--state-dir"])
         .arg(&state_dir)

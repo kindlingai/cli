@@ -33,9 +33,7 @@ pub const DEFAULT_AUTH_URL: &str = "https://auth.kindlingai.dev";
 pub const CLI_TOKEN_ENV: &str = "KINDLING_CLI_TOKEN";
 pub const PKCE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Interactive user CLI credentials stored at `$XDG_CONFIG_HOME/kindling/credentials.json`
-/// (fallback `~/.config/kindling/credentials.json`, mode `0600`).
-/// Strictly separate from the daemon machine credential at `<state>/token`.
+/// User CLI credentials (`0600`), separate from the machine token.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CliCredentials {
     pub token: String,
@@ -185,9 +183,7 @@ struct PortalErrorBody {
     message: Option<String>,
 }
 
-/// Resolves the user CLI credentials path:
-/// `$XDG_CONFIG_HOME/kindling/credentials.json`, falling back to
-/// `$HOME/.config/kindling/credentials.json` (Windows also accepts `USERPROFILE`).
+/// `$XDG_CONFIG_HOME` or `~/.config` credentials path.
 pub fn credentials_path() -> Result<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
@@ -250,8 +246,7 @@ pub fn delete_credentials_at(path: &Path) -> Result<bool> {
     }
 }
 
-/// Resolves the Portal base URL for interactive CLI commands.
-/// Precedence: explicit `--portal` flag > debug `KINDLING_PORTAL_URL` > stored `creds.portal_url` > default.
+/// Portal URL: `--portal`, debug env, stored creds, then default.
 pub fn resolve_cli_portal_url(explicit: Option<&str>, creds: Option<&CliCredentials>) -> String {
     if let Some(url) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return url.trim_end_matches('/').to_string();
@@ -268,9 +263,7 @@ pub fn resolve_cli_portal_url(explicit: Option<&str>, creds: Option<&CliCredenti
     portal_url()
 }
 
-/// Resolves the Auth base URL for browser PKCE login.
-/// Uses `https://auth.kindlingai.dev` when targeting production Portal,
-/// or the same origin when targeting a custom/local Portal server.
+/// PKCE auth base: auth host in production, else Portal's.
 pub fn resolve_auth_url(portal_base: &str) -> String {
     #[cfg(debug_assertions)]
     if let Ok(val) = std::env::var("KINDLING_AUTH_URL")
@@ -404,7 +397,7 @@ fn try_open_browser(url: &str) -> bool {
     {
         return false;
     }
-    // rundll32 takes the URL as one argument; `cmd /c start` would parse the `&` in it.
+    // Not `cmd /c start`, which would parse `&`.
     #[cfg(windows)]
     let (cmd, args) = ("rundll32", ["url.dll,FileProtocolHandler", url]);
     #[cfg(target_os = "macos")]
@@ -470,8 +463,7 @@ pub async fn login_with_token(
     })
 }
 
-/// Logs in via RFC 8628 device code flow:
-/// `POST {portal_url}/api/v1/cli/device/code` -> poll `POST {portal_url}/api/v1/cli/device/token`.
+/// Logs in via the RFC 8628 device code flow.
 pub async fn login_with_device_code(client: &Client, portal_base: &str) -> Result<CliCredentials> {
     let base = portal_base.trim_end_matches('/');
     let code_url = format!("{base}/api/v1/cli/device/code");
@@ -582,10 +574,7 @@ pub async fn login_with_device_code(client: &Client, portal_base: &str) -> Resul
     bail!("timed out waiting for browser authorization; run `kindling auth login` again")
 }
 
-/// Logs in via localhost PKCE OAuth callback flow:
-/// 1. Bind `127.0.0.1:0` and open `{auth_url}/cli/authorize?...`
-/// 2. Receive `?code=...&state=...` on the loopback listener
-/// 3. Exchange at `POST {portal_url}/api/v1/cli/pkce/exchange`
+/// Logs in via localhost PKCE OAuth callback.
 pub async fn login_with_pkce(
     client: &Client,
     portal_base: &str,
@@ -761,8 +750,7 @@ pub async fn wait_for_pkce_callback(
     }
 }
 
-/// Best-effort exchange of a `kdu_*` user CLI token for a Campfire `eq_*` contributor key
-/// via `POST {campfire_url}/api/cli/key`.
+/// Best-effort trade of a `kdu_*` token for Campfire `eq_*`.
 pub async fn exchange_campfire_key(token: &str) -> Result<CampfireKeyResponse> {
     let base = campfire_url();
     exchange_campfire_key_at(&base, token).await
@@ -826,8 +814,7 @@ pub async fn revoke_cli_token(portal_base: &str, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Builds a `WhoamiReport` combining cached `credentials.json`, a live `GET /api/v1/me` check,
-/// and the local machine link status (`<state>/token` and `<state>/machine_id`).
+/// Combines cached credentials, live `/api/v1/me` and link status.
 pub async fn build_whoami_report(
     paths: &Paths,
     portal_override: Option<&str>,
@@ -916,11 +903,7 @@ pub async fn build_whoami_report(
     })
 }
 
-/// Resolves the Portal machine ID for a linked host:
-/// 1. `<state>/machine_id`
-/// 2. Live daemon status (`control.sock` `/status` or TCP `/kindling/status`)
-/// 3. `<state>/desired.json` `local_network.self_id`
-/// 4. Portal `GET /api/v1/machines` matched by local hostname
+/// Machine ID: state file, daemon, `desired.json`, then hostname match.
 pub async fn resolve_linked_machine_id(
     paths: &Paths,
     client: &Client,
@@ -998,8 +981,7 @@ pub struct PortalCreatedInstance {
     pub state: Option<String>,
 }
 
-/// Forwards `kindling serve -d <model>` on a Portal-linked machine through Portal:
-/// `GET /api/v1/machines/:id/catalog` -> `POST /api/v1/machines/:id/instances`.
+/// Forwards `serve -d` through Portal on linked machines.
 pub async fn portal_serve_instance(
     client: &Client,
     portal_base: &str,
@@ -1116,7 +1098,7 @@ pub async fn portal_serve_instance(
     })
 }
 
-/// Resolves a user model or catalog identifier against a Portal `GET /api/v1/machines/:id/catalog` payload.
+/// Resolves a model or catalog ID against a Portal catalog.
 pub fn resolve_catalog_id_from_response(catalog: &Value, query: &str) -> Result<String> {
     let needle = query.trim();
     if needle.is_empty() {
@@ -1310,8 +1292,7 @@ struct PortalInstanceSummary {
     desired: String,
 }
 
-/// Forwards `kindling stop <target|--all>` on a Portal-linked machine through Portal:
-/// resolves instance ID(s) on the machine and sends `PATCH /api/v1/instances/:id {"desired":"stopped"}`.
+/// Forwards `stop` through Portal on linked machines.
 pub async fn portal_stop_instances(
     client: &Client,
     portal_base: &str,
@@ -1358,8 +1339,7 @@ pub async fn portal_stop_instances(
         }
         let matched = match_portal_instances(&instances, needle)?;
         if matched.is_empty() {
-            // If the machine endpoint returned no matching instance list (or caller gave an explicit ID),
-            // allow direct PATCH by ID when it looks like a valid instance ID.
+            // Unlisted but valid-looking IDs may still be PATCHed.
             if crate::recipe::is_valid_instance_id(needle) {
                 vec![(needle.to_string(), needle.to_string())]
             } else {

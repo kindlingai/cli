@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
-// The PID alone is not an identity after a crash or a reboot.
+// PIDs get reused after crashes and reboots.
 fn process(pid: u32, access: u32) -> io::Result<Option<(OwnedHandle, u64)>> {
     let raw = unsafe {
         OpenProcess(
@@ -52,7 +52,7 @@ fn process(pid: u32, access: u32) -> io::Result<Option<(OwnedHandle, u64)>> {
     Ok(Some((handle, created)))
 }
 
-// Check the server half of this exact connection, not a listener that may have been replaced.
+// Check this exact connection: the listener may have changed.
 fn owns_connection(pid: u32, client: u16, server: u16) -> bool {
     let mut words = Vec::<u32>::new();
     let mut bytes = 0;
@@ -164,7 +164,7 @@ impl Launch {
                 "model-loader is already running"
             );
         }
-        // User and system installs have separate state directories but share this port.
+        // User and system installs share this port.
         TcpListener::bind(LOADER_LOCAL_ADDR).context("model-loader local port 7763 is in use")?;
         let _ = fs::remove_file(paths.loader_local_token_file());
         let _ = fs::remove_file(paths.loader_pid_file());
@@ -244,7 +244,7 @@ impl Drop for Launch {
 }
 
 async fn terminate(owner: OwnedHandle) -> Result<()> {
-    // Keep the validated handle through termination and wait; never reopen by PID.
+    // Keep the validated handle, never reopen by PID.
     if unsafe { TerminateProcess(owner.as_raw_handle(), 1) } == 0 {
         return Err(io::Error::last_os_error()).context("failed to terminate model-loader");
     }

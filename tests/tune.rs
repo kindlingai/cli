@@ -437,8 +437,7 @@ async fn handle_mock_portal(
             );
         }
         st.finish_payloads.push(parsed);
-        // Clear desired.tune on portal once finish lands (just like real Portal)
-        // and bump generation so immediate post-finish sync can pull updated state.
+        // Like Portal, clear desired.tune and bump generation on finish.
         st.desired.tune = None;
         st.generation += 1;
         let auto_applied = st.finish_auto_applied;
@@ -641,7 +640,7 @@ async fn tune_pickup_streams_ws_events_and_posts_finish() {
         "args: {args_logged}"
     );
 
-    // Verify WS frames include status, fetch_progress, monotonic seq events, and finished.
+    // WS frames: status, fetch_progress, monotonic seq events, finished.
     let frames = portal.ws_frames().await;
     assert!(
         frames.iter().any(|f| {
@@ -791,8 +790,7 @@ async fn tune_pause_running_quiesces_and_auto_resumes_instances() {
         })
         .await;
 
-    // During tune, the serving instance must be stopped (absent from running instances)
-    // and sync should report `tune: { run_id: "tr_quiesce_01", ... }`.
+    // Tune stops the serving instance and sync reports `tune`.
     let saw_paused = wait_for(Duration::from_secs(10), || async {
         let syncs = portal.sync_payloads().await;
         syncs.iter().any(|s| {
@@ -831,7 +829,7 @@ async fn tune_pause_running_quiesces_and_auto_resumes_instances() {
         daemon.read_logs()
     );
 
-    // After tune finishes, the paused instance must automatically resume to `running`!
+    // The paused instance must resume to `running` after tune.
     let resumed = wait_for(Duration::from_secs(15), || async {
         let syncs = portal.sync_payloads().await;
         latest_instance_state(&syncs, "inst00000001").as_deref() == Some("running")
@@ -903,7 +901,7 @@ async fn tune_pause_running_false_keeps_instances_running() {
         daemon.read_logs()
     );
 
-    // Every sync payload after the tune was dispatched must still show inst00000002 running.
+    // Post-dispatch syncs must still show inst00000002 running.
     let syncs = portal.sync_payloads().await;
     let after_dispatch = &syncs[sync_before_tune..];
     assert!(
@@ -968,7 +966,7 @@ async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
         })
         .await;
 
-    // Wait until WS has streamed a `trying` event from the slow tune run.
+    // Wait for the slow tune's `trying` WS event.
     let saw_trying = wait_for(Duration::from_secs(15), || async {
         portal.ws_frames().await.iter().any(|f| {
             f.get("type").and_then(Value::as_str) == Some("event")
@@ -1000,8 +998,7 @@ async fn tune_remote_ws_cancel_stops_tesserax_and_resumes_paused_instance() {
     assert_eq!(fin.get("status").and_then(Value::as_str), Some("cancelled"));
     assert!(fin.get("overlay_toml").is_none());
 
-    // Verify `cancelled` event and terminal `finished` frame arrived on WS. The daemon posts
-    // /finish before it sends the terminal frame, so wait for the frame.
+    // /finish posts before the terminal frame, so await frame.
     wait_for(Duration::from_secs(10), || async {
         portal
             .ws_frames()
@@ -1067,7 +1064,7 @@ async fn tune_ws_reconnects_mid_run_and_finish_retries_transient_500() {
         &[("FAKE_TUNE_DELAY_MS", "350")],
     );
 
-    // Must survive the mid-run WS disconnect, reconnect, retry /finish twice, and succeed.
+    // Survive WS disconnect and two /finish retries.
     let finished = wait_for(Duration::from_secs(20), || async {
         !portal.finish_payloads().await.is_empty()
     })

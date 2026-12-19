@@ -41,8 +41,7 @@ pub struct ResolvedLogTarget {
     pub log_path: PathBuf,
 }
 
-/// Reads the last `max_lines` lines of `path` safely (handling empty files,
-/// multi-byte UTF-8 boundaries, and large files) and returns `(lines, file_len)`.
+/// Last `max_lines` lines (UTF-8 safe) and file length.
 pub fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u64)> {
     let mut file =
         File::open(path).with_context(|| format!("failed to open log file {}", path.display()))?;
@@ -55,8 +54,7 @@ pub fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u6
         return Ok((Vec::new(), file_len));
     }
 
-    // Read backward in chunks until we have enough newlines for `max_lines` lines (plus one
-    // extra newline to locate the start of the earliest kept line) or reach the start of file.
+    // Read backward until `max_lines` plus one newline, or start.
     let mut pos = file_len;
     let mut chunks: Vec<Vec<u8>> = Vec::new();
     let mut newline_count = 0usize;
@@ -69,7 +67,7 @@ pub fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u6
         let mut buf = vec![0u8; to_read];
         file.read_exact(&mut buf)?;
 
-        // Count newlines in this chunk. Ignore a trailing '\n' at the very end of the file.
+        // Count newlines, ignoring a trailing one at EOF.
         let count_slice = if total_bytes == 0 && buf.last() == Some(&b'\n') {
             &buf[..buf.len() - 1]
         } else {
@@ -89,7 +87,7 @@ pub fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u6
         raw.extend_from_slice(&chunk);
     }
 
-    // Strip a single trailing newline so we don't emit an extra blank line.
+    // Strip one trailing newline to avoid a blank line.
     if raw.last() == Some(&b'\n') {
         raw.pop();
     }
@@ -121,8 +119,7 @@ pub fn read_tail_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, u6
     Ok((lines, file_len))
 }
 
-/// Collects candidate instances from `desired.json`, optional live `/kindling/status`,
-/// and any `<state>/instances/<id>` directories on disk.
+/// Candidates from `desired.json`, live status and instance dirs.
 pub fn collect_instance_candidates(
     paths: &Paths,
     live_status: Option<&LocalStatus>,
@@ -195,8 +192,7 @@ pub fn collect_instance_candidates(
     by_id.into_values().collect()
 }
 
-/// Resolves a CLI log `target` (instance ID, served model name, catalog ID, or unique prefix)
-/// against known instances.
+/// Resolves a log `target`: ID, model, catalog or prefix.
 pub fn resolve_target(
     paths: &Paths,
     target: &str,
@@ -298,8 +294,7 @@ pub fn resolve_target(
     );
 }
 
-/// Streams bytes appended to `path` starting at `start_offset` until `shutdown` triggers,
-/// handling file truncation/rotation cleanly.
+/// Streams appended bytes until shutdown, handling truncation/rotation.
 pub async fn follow_log_file<W: Write>(
     path: &Path,
     start_offset: u64,
@@ -347,7 +342,7 @@ pub async fn follow_log_file<W: Write>(
     Ok(())
 }
 
-/// Prints the last `lines` of `path` to stdout, optionally following new output until Ctrl-C.
+/// Prints the last `lines`, optionally following until Ctrl-C.
 pub async fn stream_log_file(path: &Path, lines: usize, follow: bool) -> Result<()> {
     let (tail, offset) = read_tail_lines(path, lines)?;
     let stdout = io::stdout();
@@ -370,8 +365,7 @@ pub async fn stream_log_file(path: &Path, lines: usize, follow: bool) -> Result<
     follow_log_file(path, offset, &mut out, DEFAULT_FOLLOW_POLL, rx).await
 }
 
-/// Linux fallback when `<state>/daemon.log` does not exist: spawn `journalctl` for the
-/// kindling systemd service.
+/// Linux fallback without `daemon.log`: the service's `journalctl`.
 #[cfg(target_os = "linux")]
 pub fn run_journalctl_fallback(mode: InstallMode, lines: usize, follow: bool) -> Result<()> {
     use std::process::Command;
@@ -466,7 +460,7 @@ mod tests {
         assert_eq!(lines, vec!["alpha", "beta"]);
         assert_eq!(off, 11);
 
-        // 3. More lines than N, spanning multiple chunks with multi-byte UTF-8.
+        // 3. Over N lines, multi-chunk, with multi-byte UTF-8.
         let long = dir.join("long.log");
         let mut content = String::new();
         for i in 0..800 {

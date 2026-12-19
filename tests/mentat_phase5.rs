@@ -215,8 +215,7 @@ async fn mentat_manager_network_security_and_secret_lifecycle() {
     assert_eq!(mgr.state().await, MentatState::Error);
     assert!(!paths.mentat_secret_file().exists());
 
-    // 3. Valid bind (127.0.0.1 in test) + mixed peers: drops off-network peers,
-    //    writes 0600 secret file, never leaks secret on argv or MENTAT_SECRET.
+    // 3. Drops off-network peers; secret file 0600, never leaked.
     let (ctrl_port, http_port) = pick_two_distinct_ports();
     let valid_spec = DesiredMentat {
         version: "0.28.0".to_string(),
@@ -285,7 +284,7 @@ async fn mentat_manager_network_security_and_secret_lifecycle() {
         "secret file must be deleted on disable"
     );
 
-    // 5. Re-enable and revoke (401 machine_revoked path) -> stops daemon and deletes secret file.
+    // 5. Revoke (401 machine_revoked) stops daemon, deletes secret.
     mgr.apply_desired(Some(valid_spec)).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     while mgr.state().await != MentatState::Running && Instant::now() < deadline {
@@ -416,7 +415,7 @@ async fn loader_argv_switches_between_mentat_and_static_discovery() {
     );
     assert!(!argv_static.iter().any(|a| a == "--mentat-url"));
 
-    // Phase B: Start Mentat, re-apply loader -> switches to --discovery mentat --mentat-url.
+    // Phase B: with Mentat, loader switches to mentat discovery.
     let (ctrl_port, http_port) = pick_two_distinct_ports();
     mentat
         .apply_desired(Some(DesiredMentat {
@@ -573,7 +572,7 @@ fn cli_mesh_init_up_status_down_and_loader_subcommands() {
     assert_eq!(status_on["state"], "running");
     assert_eq!(status_on["peers_seen"], 1);
 
-    // 4. `kindling system loader up` auto-detects running standalone Mentat and uses --discovery mentat.
+    // 4. `loader up` auto-detects standalone Mentat for discovery.
     let out = StdCommand::new(kindling_bin())
         .args([
             "system",
@@ -681,7 +680,7 @@ fn append_cluster_flags_gates_mentat_on_tesserax_0612_and_falls_back_on_0611() {
         }),
     };
 
-    // tesserax 0.6.12 + Mentat running -> native --mentat --group --ranks --head --mentat-shape --peer-port.
+    // 0.6.12 with Mentat running uses native `--mentat` flags.
     assert!(should_use_mentat_cluster(&cluster, Some("127.0.0.1:6379"), "0.6.12").is_some());
     let mut cmd_mentat = TokioCommand::new("tesserax");
     append_cluster_flags(&mut cmd_mentat, &cluster, Some("127.0.0.1:6379"), "0.6.12");
@@ -725,12 +724,12 @@ fn append_cluster_flags_gates_mentat_on_tesserax_0612_and_falls_back_on_0611() {
     );
     assert!(!args_old.contains(&"--mentat".to_string()));
 
-    // Mentat not running (None) on 0.6.12 -> falls back to static --rank --peers --verbs.
+    // Without Mentat, fall back to `--rank --peers --verbs`.
     let mut cmd_no_mentat = TokioCommand::new("tesserax");
     append_cluster_flags(&mut cmd_no_mentat, &cluster, None, "0.6.12");
     assert_eq!(cmd_args(&cmd_no_mentat), args_old);
 
-    // Pure-mentat ClusterSpec (empty static peers) validates cleanly when mentat is valid.
+    // Empty static peers validate when mentat is valid.
     let pure_mentat = ClusterSpec {
         run_id: "run000000002".to_string(),
         rank: 0,

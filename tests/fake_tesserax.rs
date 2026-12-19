@@ -40,7 +40,7 @@ struct ServerState {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    // Optionally record every invocation so tests can assert which flags tesserax received.
+    // Optionally record invocations so tests can assert flags.
     if let Some(log) = std::env::var_os("FAKE_DUMP_ENV") {
         use std::io::Write;
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
@@ -147,8 +147,7 @@ fn cmd_fetch(recipe_dir: Option<&std::path::Path>) {
         eprintln!("{msg}");
         std::process::exit(1);
     }
-    // Opt-in: mimic tesserax's `<TESSERA_RECIPES>/hf/<repo>/<commit>` snapshot with a
-    // `.complete` marker written after the files land.
+    // Opt-in: mimic the hf snapshot, writing `.complete` last.
     if let Ok(bytes) = std::env::var("FAKE_FETCH_WRITE")
         && let (Some(dir), Ok(cache)) = (recipe_dir, std::env::var("TESSERA_RECIPES"))
         && let Ok(text) = fs::read_to_string(dir.join("recipe.toml"))
@@ -270,7 +269,7 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
         }
     }
 
-    // Record selected child environment variables inside the instance dir for integration tests.
+    // Record selected env vars for integration tests.
     if let Some(dir) = recipe_dir {
         let env_dump = json!({
             "model_loader_store": std::env::var("MODEL_LOADER_STORE").ok(),
@@ -363,8 +362,7 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
             peer_loss_rx = Some(loss_rx);
             _rank_listener = Some(rank_listener);
         } else {
-            // Follower: accept connection from rank 0 within join timeout, serve no HTTP,
-            // and exit when the socket closes or on SIGTERM.
+            // Follower: await rank 0, no HTTP, exit on close/SIGTERM.
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 eprintln!("timed out");
                 std::process::exit(1);
@@ -516,7 +514,7 @@ async fn handle_req(state: ServerState, mut req: Request<Incoming>) -> Response<
     let path = req.uri().path().to_string();
 
     if method == Method::GET && path == "/health" {
-        // While this file exists, answer 503 with its raw contents so tests script load progress.
+        // While this file exists, 503 with its contents.
         if let Some(file) = std::env::var_os("FAKE_HEALTH_503_FILE")
             && let Ok(body) = fs::read_to_string(file)
         {

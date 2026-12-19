@@ -31,7 +31,7 @@ fn kindling_bin() -> &'static str {
 fn cli_components_status_and_verify_output() {
     let (root, paths) = temp_state_dir("status-verify");
 
-    // Empty state: status lists all 5 allowed components, verify exits 0 with no installed components.
+    // Empty state: lists 5 components, verify exits 0.
     let status_out = Command::new(kindling_bin())
         .args(["system", "components", "status", "--state-dir"])
         .arg(&root)
@@ -62,7 +62,7 @@ fn cli_components_status_and_verify_output() {
         String::from_utf8_lossy(&verify_empty.stdout)
     );
 
-    // Install an unsigned fake component binary: status --json reflects it, verify fails non-zero.
+    // Unsigned fake: status reflects it, verify fails.
     let vdir = paths.component_version_dir("tesserax", "0.6.12");
     fs::create_dir_all(&vdir).unwrap();
     let bin = vdir.join("tesserax");

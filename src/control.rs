@@ -134,11 +134,11 @@ pub struct ClearHfTokenResponse {
 
 #[derive(Debug)]
 pub enum ControlHfTokenError {
-    /// Daemon is running and explicitly rejected our peer credentials (HTTP 403).
+    /// Daemon rejected our peer credentials (HTTP 403).
     Forbidden(String),
     /// Connected daemon does not implement `/hf-token` yet (HTTP 404).
     Unsupported,
-    /// Could not connect to `control.sock` (daemon stopped or OS denied socket access).
+    /// `control.sock` unreachable: daemon stopped or access denied.
     Unreachable {
         permission_denied: bool,
         message: String,
@@ -189,8 +189,7 @@ impl ControlContext {
     }
 }
 
-/// Runs the HTTP/JSON control server on the local control channel for `<state>/control.sock`
-/// (a Unix socket, or a named pipe derived from that path on Windows).
+/// Serves HTTP/JSON control on `control.sock` or its named pipe.
 pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiver<bool>) {
     let sock_path = ctx.paths.control_sock_file();
     if let Some(parent) = sock_path.parent()
@@ -204,9 +203,7 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
     }
 
     let mode = match ctx.paths.install_mode() {
-        // System installs enforce kernel-verified peer credentials on accept so local
-        // administrators and service-group members can talk to the daemon without sudo,
-        // while unauthorized local users receive HTTP 403.
+        // 0666: peer credentials gate admins and service group (403).
         InstallMode::System => 0o666,
         InstallMode::User => 0o600,
     };
@@ -338,8 +335,7 @@ fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
     for _ in 0..4 {
         let cap = ngroups as usize;
         let mut buf: Vec<GidElem> = vec![0; cap];
-        // SAFETY: `cname` is NUL-terminated, `buf` holds `ngroups` elements, and
-        // `getgrouplist` writes at most `ngroups` elements and updates `ngroups`.
+        // SAFETY: NUL-terminated `cname`; at most `ngroups` entries written.
         let rc =
             unsafe { libc::getgrouplist(cname.as_ptr(), base_gid, buf.as_mut_ptr(), &mut ngroups) };
         if rc >= 0 {
@@ -981,7 +977,7 @@ fn format_control_error(status: StatusCode, body: &[u8]) -> anyhow::Error {
     )
 }
 
-/// Returns true if the control socket accepts a connection right now.
+/// True if the control socket accepts a connection now.
 pub async fn is_socket_reachable(sock_path: &Path) -> bool {
     ipc::connect(sock_path).await.is_ok()
 }
@@ -1315,7 +1311,7 @@ mod tests {
                 .is_empty()
         );
 
-        // A profile is persisted, validated against the recipe, and sets the derived workload.
+        // Profile is persisted, validated, and sets the workload.
         let profiled_recipe = format!(
             "{}\n[profile.fast.serve]\ntask = \"embed\"\n",
             sample_recipe("prof-model")
@@ -1395,7 +1391,7 @@ mod tests {
         assert_eq!(stopped, 2);
         assert!(client_get_instances(&sock).await.unwrap().is_empty());
 
-        // Once <state>/token exists (linked mode), POST /instances must fail with portal_managed.
+        // Linked mode: POST /instances fails with portal_managed.
         fs::write(paths.token_file(), "kdm_linked_token\n").unwrap();
         let err = client_add_instance(
             &sock,

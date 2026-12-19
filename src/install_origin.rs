@@ -79,7 +79,7 @@ pub fn detect_install_origin_with(
     paths: &Paths,
     env_origin: Option<&str>,
 ) -> InstallOrigin {
-    // LOCAL SERVICE owns runtime state, not the executables on the machine PATH.
+    // LOCAL SERVICE owns runtime state, not PATH executables.
     if cfg!(windows) && paths.install_mode() == crate::paths::InstallMode::System {
         return InstallOrigin::External;
     }

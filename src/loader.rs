@@ -41,8 +41,7 @@ const UNIX_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(windows)]
 pub mod windows;
 
-/// Windows has no unix sockets: model-loader serves its local API on loopback TCP
-/// and every request carries `MODEL_LOADER_LOCAL_TOKEN` as a bearer token.
+/// No unix sockets: loopback TCP with `MODEL_LOADER_LOCAL_TOKEN` bearer.
 #[cfg(windows)]
 pub const LOADER_LOCAL_ADDR: &str = "127.0.0.1:7763";
 
@@ -63,8 +62,7 @@ fn local_request(method: &str, path: &str, token: Option<&str>) -> String {
     format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\n{auth}Connection: close\r\n\r\n")
 }
 
-/// Converts a Hugging Face `owner/name` repo ID into a valid `model-loader` v0.2.0
-/// catalog model name (must not contain `/`).
+/// `owner/name` as a `model-loader` catalog name (no `/`).
 pub fn loader_model_name(repo: &str) -> String {
     repo.replace('/', "--")
 }
@@ -103,7 +101,7 @@ pub struct LoaderCatalogSource {
 pub struct LoaderP2pOptions {
     /// Peer-to-peer downloads toggle (`None` -> enabled by default).
     pub p2p: Option<bool>,
-    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    /// Opt in to seeding verified P2P files (default off).
     pub p2p_seed: Option<bool>,
     /// Cap on peer-to-peer download rate in bytes/sec (e.g. `"50M"`).
     pub p2p_rate: Option<String>,
@@ -153,9 +151,7 @@ impl From<&StandaloneLoaderConfig> for LoaderP2pOptions {
     }
 }
 
-/// Builds a `model-loader` `catalog.toml` structure from every non-gated desired instance's
-/// pinned `weights.hf`, `weights.extra`, `weights.magnet`, and `weights.extra_magnets`.
-/// Gated models are strictly excluded so private or gated repositories never emit magnets.
+/// Catalog from pinned weights; gated repos never emit magnets.
 pub fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
     let mut entries: BTreeMap<(String, String), LoaderCatalogSource> = BTreeMap::new();
     for inst in desired_instances {
@@ -234,7 +230,7 @@ pub fn render_catalog_toml(catalog: &LoaderCatalog) -> anyhow::Result<String> {
     Ok(toml::to_string_pretty(catalog)?)
 }
 
-/// Reads `<loader_dir>/catalog.toml` (if present) and returns a map of `model.name -> source.repo`.
+/// Maps `model.name -> source.repo` from `catalog.toml`, if present.
 pub fn read_catalog_name_to_repo(loader_dir: &Path) -> BTreeMap<String, String> {
     let path = loader_dir.join("catalog.toml");
     let Ok(raw) = fs::read_to_string(path) else {
@@ -252,8 +248,7 @@ pub fn read_catalog_name_to_repo(loader_dir: &Path) -> BTreeMap<String, String> 
         .collect()
 }
 
-/// Validates `spec.listen` (refuses off-network or invalid IPv4 addresses) and filters
-/// `spec.peers` to keep only valid local-network IPv4 peers (dropping off-network peers).
+/// Refuses bad `listen` addresses and drops off-network peers.
 pub fn validate_loader_network(
     spec: &DesiredModelLoader,
     ifaces: &[Interface],
@@ -322,8 +317,7 @@ fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option
     parse_http_response(&raw)
 }
 
-/// Sends `DELETE /requests/<name>` over the model-loader local API.
-/// Returns `true` on HTTP 2xx, `false` on 404 or connection error.
+/// `DELETE /requests/<name>`: `true` on 2xx, `false` on 404/error.
 pub fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
     let path = format!("/requests/{name}");
     matches!(
@@ -385,9 +379,7 @@ async fn catalog_ready_over<S: AsyncRead + AsyncWrite + Unpin>(
     matches!(parse_http_response(&raw), Some((200, _)))
 }
 
-/// Builds the `model-loader serve` argument list.
-/// Uses `--discovery mentat --mentat-url <url>` when Mentat is running, falling back to
-/// `--discovery static [--peers <csv>]` when Mentat is not active.
+/// `model-loader serve` args: mentat discovery when running, else static.
 pub fn build_loader_serve_args(
     store_dir: &Path,
     catalog_path: &Path,
@@ -557,7 +549,7 @@ impl LoaderManager {
         self.loader_dir().join(SOCKET_NAME)
     }
 
-    /// Drops a stale unix socket file; Windows serves over loopback TCP and has none.
+    /// Removes a stale socket file; Windows uses TCP.
     fn remove_socket_file(&self) {
         #[cfg(unix)]
         let _ = fs::remove_file(self.socket_file());
@@ -602,7 +594,7 @@ impl LoaderManager {
 
         let mentat_url = self.active_mentat_http_url().await;
 
-        // Skip restart if spec, catalog, and discovery target are unchanged and task is still active.
+        // Keep running if spec, catalog and discovery are unchanged.
         {
             let guard = self.active.lock().await;
             if let Some(ref active) = *guard
@@ -912,7 +904,7 @@ pub struct StandaloneLoaderConfig {
     /// Peer-to-peer downloads toggle (`None` -> enabled by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p: Option<bool>,
-    /// Opt in to seeding verified peer-to-peer files (`None` -> disabled by default).
+    /// Opt in to seeding verified P2P files (default off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_seed: Option<bool>,
     /// Cap on peer-to-peer download rate in bytes/sec (e.g. `"50M"`).
@@ -1067,7 +1059,7 @@ pub struct LoaderPeersReport {
     pub peers: Vec<DiscoveredLoaderPeer>,
 }
 
-/// Discovers LAN model-loader peers from Mentat `/status` (when running) plus configured static peers.
+/// LAN loader peers from Mentat `/status` plus static peers.
 pub async fn query_loader_peers(paths: &Paths) -> Result<LoaderPeersReport> {
     let cfg = load_standalone_loader_config(paths)?;
     let configured_port = cfg

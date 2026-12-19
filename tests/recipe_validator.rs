@@ -1,6 +1,4 @@
-//! Regression vectors for `kindling::recipe::validate_recipe`, plus an opt-in corpus check.
-//!
-//! Corpus: `RECIPES_DIR=<recipes checkout> cargo test --test recipe_validator -- --ignored`.
+//! `validate_recipe` vectors. Opt-in corpus: `RECIPES_DIR=... -- --ignored`.
 
 use kindling::proto::InstanceKnobs;
 use kindling::recipe::{parse_knobs, validate_knobs, validate_profile_choice, validate_recipe};
@@ -223,11 +221,11 @@ fn accepts_live_recipes_per_effective_profile() {
              asr_manifest = \"k4\"\nasr_batch = 2\nasr_priority = true\ntts_manifest = \"bit300\"\n\
              tts_slots = 2\ntts_context = 4096\nlive_tts_ahead_ms = 0\n"
         ),
-        // The profile alone makes a live recipe; the base stays a plain model.
+        // The profile alone makes it live, not the base.
         format!(
             "[profile.talk.weights.extra]\nasr = \"{ASR}\"\n[profile.talk.serve]\ntask = \"live\"\nasr_batch = 2\n"
         ),
-        // `unset` removes a TTS knob a profile has no use for.
+        // `unset` removes a TTS knob a profile doesn't need.
         format!(
             "[weights.extra]\nasr = \"{ASR}\"\ntts = \"{TTS}\"\n[serve]\ntask = \"live\"\ntts_slots = 2\n\
              [profile.quiet]\nunset = [\"tts_slots\"]\n"
@@ -263,7 +261,7 @@ fn rejects_unsafe_or_orphan_live_settings() {
              [profile.p]\nunset = [\"task\"]\n"
         ),
         "[profile.p.serve]\ntask = \"live\"\n".to_string(),
-        // ASR or TTS models and live knobs on any other task.
+        // ASR/TTS models and live knobs on other tasks.
         format!("[weights.extra]\nasr = \"{ASR}\"\n"),
         format!("[weights.extra]\ntts = \"{TTS}\"\n[serve]\ntask = \"speech\"\n"),
         "[serve]\nasr_batch = 2\n".to_string(),
@@ -306,7 +304,7 @@ fn rejects_unsafe_or_orphan_live_settings() {
         "[weights.extra]\nasr = \"kindlingai/asr\"\n[serve]\ntask = \"live\"\n".to_string(),
         format!("[weights.extra]\nasr = \"{ASR}\"\ntts = \"../tts\"\n[serve]\ntask = \"live\"\n"),
         "[weights.extra]\nasr = 1\n[serve]\ntask = \"live\"\n".to_string(),
-        // Direct paths for the models and `vad` stay out of `[serve]`.
+        // Model direct paths and `vad` stay out of `[serve]`.
         format!("{live}asr = \"{ASR}\"\n"),
         format!("{live}tts = \"{TTS}\"\n"),
         format!("{live}vad = \"{VAD}\"\n"),
@@ -322,7 +320,7 @@ fn live_for_answers_per_profile_and_refuses_mixed_recipes() {
     let talk = format!(
         "default_profile = \"talk\"\n[profile.talk.weights.extra]\nasr = \"{ASR}\"\n[profile.talk.serve]\ntask = \"live\"\n[profile.chat]\n"
     );
-    // The top-level key has to precede `[weights]`, so build it by hand.
+    // Top-level key must precede `[weights]`, so hand-build.
     let with_default = validate_recipe(&format!(
         "default_profile = \"talk\"\n{BASE}\n[profile.talk.weights.extra]\nasr = \"{ASR}\"\n\
          [profile.talk.serve]\ntask = \"live\"\n[profile.chat]\nabout = \"plain\"\n"
@@ -384,7 +382,7 @@ fn live_speech_pins_are_accounted_once() {
         "kindlingai/vad",
     ];
     assert_eq!(v.repos, repos);
-    // The overridden ASR pin stays listed so a deployment of either profile has its weights.
+    // The overridden ASR pin stays listed for either profile.
     assert_eq!(v.pinned_repos.len(), 5);
     let revs = |repo: &str| v.pinned_repos.iter().filter(|(r, _)| r == repo).count();
     assert_eq!((revs("kindlingai/asr"), revs("kindlingai/tts")), (2, 1));
@@ -462,7 +460,7 @@ fn profile_filters_are_typed_like_tessera() {
 #[test]
 fn equally_specific_overlapping_profile_filters_are_rejected() {
     let two = |a: &str, b: &str| format!("[profile.a]\nfilter = {a}\n[profile.b]\nfilter = {b}\n");
-    // Tessera refuses to choose between these on a host that satisfies both.
+    // Tessera refuses to choose between these on matching hosts.
     for (a, b) in [
         ("{ min_host_gib = 56 }", "{ min_host_gib = 88 }"),
         ("{ arch = \"sm_12*\" }", "{ arch = \"sm_121*\" }"),
@@ -690,7 +688,7 @@ fn weights_magnet_revision_and_extra_magnets() {
     );
     assert_eq!(parsed_p2p.pinned_magnets[0].revision, "abc1234");
 
-    // Peer-to-peer-only weights without explicit revision falls back to magnet primary hash.
+    // P2P-only weights without revision use the magnet primary hash.
     let p2p_no_rev = format!(
         "name = \"hash-rev\"\n\
          [weights]\n\
@@ -700,7 +698,7 @@ fn weights_magnet_revision_and_extra_magnets() {
     assert_eq!(parsed_no_rev.pinned_magnets[0].revision, v2);
     assert!(parsed_no_rev.has_p2p_only_weights());
 
-    // Malformed magnets, bad revisions, missing sources, and disallowed extra_magnets keys are rejected.
+    // Reject bad magnets, revisions, missing sources, extra_magnets keys.
     let bad = [
         // Missing both hf and magnet.
         "name = \"bad\"\n[weights]\nrevision = \"abc1234\"\n".to_string(),
@@ -712,7 +710,7 @@ fn weights_magnet_revision_and_extra_magnets() {
         "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btmh:1220deadbeef\"\n".to_string(),
         // Invalid v1 hash length.
         "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:1234\"\n".to_string(),
-        // Non-base32 char in 32-char v1 hash ('0' and '1' are not RFC 4648 base32).
+        // '0' and '1' aren't RFC 4648 base32.
         "name = \"bad\"\n[weights]\nmagnet = \"magnet:?xt=urn:btih:00000000000000000000000000000000\"\n"
             .to_string(),
         // Control char in magnet URI.

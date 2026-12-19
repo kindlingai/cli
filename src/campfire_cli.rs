@@ -113,11 +113,7 @@ pub fn save_credentials_file(path: &Path, creds: &UserCredentials) -> Result<()>
     write_atomic(path, &body, true)
 }
 
-/// Resolves a Campfire contributor API key in order:
-/// 1. Explicit `--key-file <path>`
-/// 2. `EXLR8ENC_KEY` or `CAMPFIRE_KEY` environment variables
-/// 3. `~/.config/kindling/credentials.json` (`campfire_key`, or exchanges `kdu_*` via `POST {campfire_url}/api/cli/key`)
-/// 4. `<state>/donate/key` (if present from prior donate setup)
+/// Campfire key from `--key-file`, env, CLI credentials, then donate.
 pub async fn resolve_campfire_key(
     key_file: Option<&Path>,
     campfire_url: &str,
@@ -890,7 +886,7 @@ pub async fn collect_campfire_status(
         }
     }
 
-    // 2. If uploaded_pieces wasn't included in /api/me and we have a handle, check /api/community.
+    // 2. Without uploaded_pieces in /api/me, check /api/community.
     if uploaded_pieces.is_none()
         && let Some(ref login) = handle
         && let Ok(resp) = client

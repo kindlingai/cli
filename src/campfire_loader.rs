@@ -74,10 +74,10 @@ impl CampfireLoader {
             render_catalog_toml(&catalog(&jobs, job))?.as_bytes(),
             false,
         )?;
-        // Without a selection the root eagerly downloads every checkpoint in the catalog.
+        // Root eagerly downloads every checkpoint without a selection.
         write_atomic(&selection, b"wanted = []\n", false)?;
 
-        // Retain the encoder's layer locality hints without spending the cache budget twice.
+        // Keep encoder locality hints without double-spending cache budget.
         let encoder_gb = cache_gb / 2;
         let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
         let node = format!("campfire-{:016x}", rand::random::<u64>());
@@ -185,7 +185,7 @@ impl CampfireLoader {
             .arg(format!("file:{}", busy.display()))
             .args(["--pause-poll", "0.5", "--pause-idle"])
             .arg(idle.to_string());
-        // exlr8enc also reads $HF_HOME/token or the user's login token when HF_TOKEN is absent.
+        // Without HF_TOKEN, exlr8enc also reads user token files.
         if self.endpoint != "https://huggingface.co" {
             cmd.env_remove("HF_TOKEN").env("HF_HOME", "/dev/null");
         }

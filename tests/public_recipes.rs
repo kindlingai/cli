@@ -1,10 +1,4 @@
-//! The CLI as a consumer of the public recipes repository: index entries, `recipe.toml` profiles,
-//! architecture and host-memory selection, opt-in variants and multi-node tiers.
-//!
-//! The fixture repository follows the published layout (`index.json` plus
-//! `<model>/<hardware>/<count>x/<variant>/recipe.toml`) and runs offline through a local-directory
-//! origin. Opt-in corpus check, for a checkout or a generated copy of the public tree:
-//! `RECIPES_DIR=<tree> cargo test --locked --test public_recipes -- --ignored`.
+//! Public recipes consumption, offline. Corpus: `RECIPES_DIR=... -- --ignored`.
 
 use kindling::paths::{InstallMode, Paths};
 use kindling::recipe::{validate_profile_choice, validate_recipe};
@@ -96,7 +90,7 @@ const WEIGHTS_FULL: &str =
 const WEIGHTS_SMALL: &str =
     "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@1466d79114ed2ba5f14226b1fa79220a3531eaf7";
 
-/// One recipe per hardware tier, the way the exporter flattens a model's measured variants.
+/// One recipe per hardware tier, flattened like the exporter.
 fn kimi(nodes: u32, max_model_len: u32, kv_cache_tokens: u32, slots: u32) -> String {
     format!(
         r#"name = "kimi-k31-pro-exlr8-gb10x{nodes}"
@@ -256,7 +250,7 @@ async fn multi_node_tiers_stay_separate_and_resolve_to_their_own_recipe() {
         ]
     );
 
-    // A model name alone is ambiguous across tiers and must list both, never pick one.
+    // A bare model name lists both tiers, never picks.
     let err = find_recipe(&index, "kimi-k3.1-pro")
         .unwrap_err()
         .to_string();
@@ -299,7 +293,7 @@ async fn multi_node_tiers_stay_separate_and_resolve_to_their_own_recipe() {
         );
     }
 
-    // Both tiers match a Spark of any `sm_121*` revision and neither matches another family.
+    // Both tiers match `sm_121*` Sparks, no other family.
     for arch in ["sm_121", "SM_121A"] {
         let both = ids(
             &index,
@@ -350,7 +344,7 @@ async fn manual_variants_are_listed_and_fetchable_but_never_auto_selected() {
         ],
         "opt-in variants stay discoverable without an architecture"
     );
-    // Blackwell: the automatic one plus the arch-agnostic experimental card, not the opt-in sibling.
+    // Blackwell: automatic plus arch-agnostic experimental, not opt-in.
     assert_eq!(
         qwen(Some("sm_120")),
         [
@@ -425,14 +419,14 @@ async fn named_profiles_and_host_ram_fallback_survive_flattening() {
 
     let table: toml::Table = toml::from_str(&resolved.recipe_toml).unwrap();
     let profile = |name: &str| table["profile"][name].as_table().unwrap().clone();
-    // Hosts below the filtered tiers fall back to `default_profile`, which carries no filter.
+    // Smaller hosts fall back to the unfiltered `default_profile`.
     assert_eq!(table["default_profile"].as_str(), Some("small"));
     assert!(profile("small").get("filter").is_none());
     assert_eq!(
         profile("full")["filter"]["min_host_gib"].as_float(),
         Some(56.0)
     );
-    // The 256K ceiling lives in the profile, not in the shared serve table.
+    // The 256K ceiling lives in the profile, not `serve`.
     assert_eq!(table["serve"]["max_model_len"].as_integer(), Some(163840));
     for name in ["ctx256k", "ctx256k-small"] {
         assert_eq!(
@@ -442,7 +436,7 @@ async fn named_profiles_and_host_ram_fallback_survive_flattening() {
         );
     }
 
-    // A profile that cannot be selected or that ties with another is rejected, not shipped.
+    // Unselectable or tied profiles are rejected, not shipped.
     let tied = resolved.recipe_toml.replace(
         "filter = { min_host_gib = 56.0, arch = \"sm_120*\" }",
         "filter = { min_host_gib = 88.0 }",
@@ -459,7 +453,7 @@ async fn named_profiles_and_host_ram_fallback_survive_flattening() {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// Index-level invariants every consumer relies on, checked on the real public format.
+/// Index invariants consumers rely on, on the public format.
 fn index_problems(root: &Path, index: &RecipeIndex) -> Vec<String> {
     let mut failures = Vec::new();
     let mut seen_ids = BTreeSet::new();
@@ -494,8 +488,7 @@ fn index_problems(root: &Path, index: &RecipeIndex) -> Vec<String> {
             Err(err) => failures.push(format!("{}: {err}", file.display())),
         }
     }
-    // Two automatic picks for one model, backend, node count and size whose architectures can
-    // both match leave `kindling:<model>` with nothing to choose between.
+    // Overlapping automatic picks would leave `kindling:<model>` ambiguous.
     let auto: Vec<&RecipeEntry> = index
         .recipes
         .iter()
@@ -542,7 +535,7 @@ async fn fixture_index_is_consistent() {
     let index = fetch_index(&paths, Some(&repo_arg(&dir)), None)
         .await
         .unwrap();
-    // The 3x/rtx3090 recipes are listed but not written to disk in this fixture.
+    // The 3x/rtx3090 recipes are listed, not written.
     let mut trimmed = index.clone();
     trimmed
         .recipes

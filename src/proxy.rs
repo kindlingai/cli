@@ -44,9 +44,9 @@ use tokio::sync::watch;
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// Maximum in-flight request skew tolerated before a sticky session spills to the next-ranked replica.
+/// Max in-flight skew before a sticky session spills over.
 const STICKY_OVERLOAD_SKEW: usize = 4;
-/// Maximum prefix bytes hashed when deriving an automatic prompt-cache affinity key.
+/// Max prefix bytes hashed for an automatic affinity key.
 const AFFINITY_PREFIX_MAX_BYTES: usize = 4096;
 pub const DEFAULT_MAX_RETRIES: usize = 2;
 pub const DEFAULT_UNHEALTHY_THRESHOLD: u32 = 3;
@@ -58,13 +58,13 @@ const WS_API_KEY_PREFIX: &str = "openai-insecure-api-key.";
 /// Upstream retry, failover, and passive replica health policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
-    /// Maximum failover attempts onto other replicas after an initial failure. `0` disables retries.
+    /// Max failovers onto other replicas. `0` disables retries.
     pub max_retries: usize,
-    /// Whether to retry upstream `502`/`503`/`504` responses in addition to connection/transport errors.
+    /// Also retry upstream `502`/`503`/`504`, not just transport errors.
     pub retry_5xx: bool,
-    /// Consecutive retryable failures before placing a replica into cooldown. `0` disables cooldowns.
+    /// Consecutive retryable failures before cooldown (`0`: never).
     pub unhealthy_threshold: u32,
-    /// Duration a cooled-down replica is skipped before becoming eligible for traffic again.
+    /// How long a cooled-down replica is skipped.
     pub cooldown: Duration,
     /// TCP connect timeout for upstream requests (`Duration::ZERO` disables it).
     pub connect_timeout: Duration,
@@ -132,7 +132,7 @@ impl UpstreamHealth {
         }
     }
 
-    /// Removes health entries for replicas no longer present in the route table.
+    /// Drops health entries for replicas gone from the routes.
     pub fn prune(&self, live: &[Upstream]) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_empty() {
@@ -160,8 +160,7 @@ fn build_http_client(connect_timeout: Option<Duration>) -> Client<HttpConnector,
 
 pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
 
-/// Returns the allowed portal origin (`https://app.kindlingai.dev` in release builds;
-/// the origin of `KINDLING_PORTAL_URL` in debug builds).
+/// Allowed portal origin. Debug builds honor `KINDLING_PORTAL_URL`.
 pub fn portal_origin() -> String {
     let url = crate::portal_url();
     if let Ok(uri) = url.parse::<Uri>()
@@ -172,15 +171,14 @@ pub fn portal_origin() -> String {
     crate::DEFAULT_PORTAL_URL.to_string()
 }
 
-/// Returns true when `bind` parses as a loopback IP address (`127.0.0.1`, `::1`, etc.).
+/// True when `bind` parses as a loopback IP address.
 pub fn is_loopback_bind(bind: &str) -> bool {
     bind.trim()
         .parse::<IpAddr>()
         .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Extracts a client API key from `Authorization: Bearer <token>` (case-insensitive scheme),
-/// `x-api-key`, or a `Sec-WebSocket-Protocol` entry `openai-insecure-api-key.<token>`.
+/// Client API key from bearer auth, `x-api-key` or WebSocket protocol.
 pub fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
     if let Some(auth) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
         && let Some((scheme, rest)) = auth.trim().split_once(char::is_whitespace)
@@ -211,8 +209,7 @@ pub fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
     None
 }
 
-/// Verifies the client API key against all active decoded keys using constant-time comparison
-/// without short-circuiting, returning the matching `key_id` on success.
+/// Constant-time check of all keys, returning the matching `key_id`.
 pub fn authenticate_key(headers: &HeaderMap, keys: &[DecodedApiKey]) -> Option<String> {
     let token = extract_api_key(headers)?;
     let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
@@ -225,7 +222,7 @@ pub fn authenticate_key(headers: &HeaderMap, keys: &[DecodedApiKey]) -> Option<S
     matched.map(str::to_string)
 }
 
-/// Tracks active proxy inference requests and the last time any request was in flight.
+/// Tracks active inference requests and when one last ran.
 pub struct IdleTracker {
     in_flight: AtomicUsize,
     last_active_at: Mutex<Instant>,
@@ -280,7 +277,7 @@ pub struct InFlightGuard {
 }
 
 impl InFlightGuard {
-    /// Also counts this request against one upstream while the guard lives.
+    /// Also counts this request against one upstream until drop.
     fn count_upstream(mut self, counter: Option<Arc<AtomicUsize>>) -> Self {
         if let Some(c) = &counter {
             c.fetch_add(1, Ordering::SeqCst);
@@ -312,16 +309,15 @@ pub struct Upstream {
     pub authority: String,
     pub bearer: String,
     pub model_card: Option<Value>,
-    /// Requests currently forwarded to this upstream; shared across clones and across calls.
+    /// Requests now forwarded here, shared across clones and calls.
     pub in_flight: Arc<AtomicUsize>,
     /// Record requests to this upstream in the `MetricsStore`.
     pub meter: bool,
-    /// Enable cache-aware sticky routing across replicas of this model (e.g. horizontally scaled LLMs).
+    /// Cache-aware sticky routing across replicas of this model.
     pub sticky: bool,
 }
 
-/// Everything the proxy reads about the backends it fronts: the daemon's supervisor
-/// ([`SupervisorRouteTable`]) or a cluster gateway's watch of model pods.
+/// The backends the proxy fronts: daemon supervisor or gateway pods.
 pub trait RouteTable: Send + Sync {
     fn settings(&self) -> BoxFuture<'_, DesiredSettings>;
     fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings>;
@@ -396,7 +392,7 @@ impl RouteTable for SupervisorRouteTable {
     }
 }
 
-/// What `/kindling/status` reports; only present when the proxy runs inside the daemon.
+/// `/kindling/status` data, present only when running inside the daemon.
 #[derive(Clone)]
 pub struct StatusProvider {
     pub paths: Paths,
@@ -418,7 +414,7 @@ pub struct ProxyContext {
     pub retry_policy: RetryPolicy,
     pub health: Arc<UpstreamHealth>,
     pub max_multipart_body_bytes: usize,
-    /// A fixed route table, for tests. `None`: the installed engine's routes.
+    /// Fixed route table for tests. `None`: the engine's routes.
     pub workload_routes: Option<Arc<WorkloadRoutes>>,
 }
 
@@ -444,7 +440,7 @@ impl ProxyContext {
         Self::with_route_table(route, Some(status), metrics, idle)
     }
 
-    /// Proxy over any [`RouteTable`]; without a `status` provider `/kindling/status` is 404.
+    /// Proxy over any [`RouteTable`], 404 on status without `status`.
     pub fn with_route_table(
         route: Arc<dyn RouteTable>,
         status: Option<StatusProvider>,
@@ -475,7 +471,7 @@ impl ProxyContext {
         self
     }
 
-    /// `(workload, route)` for a request path, by the installed engine's route table.
+    /// `(workload, route)` for a path, per the engine's route table.
     fn match_route(&self, path: &str) -> Option<(String, String)> {
         let owned = |(w, r): (&str, &str)| (w.to_string(), r.to_string());
         match &self.workload_routes {
@@ -508,8 +504,7 @@ impl ProxyContext {
         self
     }
 
-    /// Sets the maximum multipart request body buffered for model-name extraction.
-    /// Zero leaves the current limit unchanged.
+    /// Caps buffered multipart bodies. Zero keeps the current limit.
     pub fn with_max_multipart_body_bytes(mut self, max_bytes: usize) -> Self {
         if max_bytes > 0 {
             self.max_multipart_body_bytes = max_bytes;
@@ -540,8 +535,7 @@ pub async fn run_proxy(ctx: ProxyContext, mut shutdown: watch::Receiver<bool>) {
             });
 
             if same_port_diff_bind {
-                // Binding 0.0.0.0:P while 127.0.0.1:P is still held fails with EADDRINUSE;
-                // release the old socket first, then fall back to the old bind if needed.
+                // Release 127.0.0.1:P before binding 0.0.0.0:P, else EADDRINUSE.
                 let old = active.take();
                 match TcpListener::bind(&bind_addr).await {
                     Ok(listener) => {
@@ -562,8 +556,7 @@ pub async fn run_proxy(ctx: ProxyContext, mut shutdown: watch::Receiver<bool>) {
                     }
                 }
             } else {
-                // Different port (or initial bind): bind the new listener first so any active
-                // listener stays alive if the requested new port is already in use.
+                // Bind new before dropping old; the port may be taken.
                 match TcpListener::bind(&bind_addr).await {
                     Ok(listener) => {
                         record_bound_listener(&ctx, &listener).await;
@@ -678,8 +671,7 @@ pub async fn handle_request(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
 
-    // 1. Local control endpoint (loopback peers only in both loopback and LAN modes;
-    //    non-loopback peers receive 404 Not Found). Never gets CORS headers.
+    // 1. Local control endpoint: loopback peers only, no CORS.
     if path == "/kindling/status" {
         let Some(provider) = ctx
             .status
@@ -688,7 +680,7 @@ pub async fn handle_request(
         else {
             return empty_response(StatusCode::NOT_FOUND);
         };
-        // Readable by the daemon, not merely present: an unreadable token leaves it standalone.
+        // An unreadable token file leaves the daemon standalone.
         let linked = crate::local_state::is_linked(&provider.paths);
         let machine_id = if linked {
             crate::paths::read_trimmed_secret(&provider.paths.machine_id_file())
@@ -727,7 +719,7 @@ pub async fn handle_request(
         None
     };
 
-    // CORS preflight handled BEFORE API key auth when playground is enabled and Origin matches.
+    // Answer CORS preflight before API key auth (playground origins).
     if method == Method::OPTIONS
         && let Some(ref origin) = cors_origin
     {
@@ -758,7 +750,7 @@ async fn handle_non_status_request(
         return json_response(StatusCode::OK, &resp);
     }
 
-    // 3. API key enforcement (LAN mode) and attribution (both LAN and loopback modes).
+    // 3. API key enforcement (LAN) and attribution (all modes).
     let keys = ctx.route.decoded_api_keys().await;
     let key_id = authenticate_key(req.headers(), &keys);
     if !is_loopback_bind(&settings.bind) && key_id.is_none() {
@@ -767,7 +759,7 @@ async fn handle_non_status_request(
 
     let is_forwarded = req.headers().contains_key(HEADER_FORWARDED);
 
-    // 4. Model discovery built from running instances (plus remote routes for non-forwarded requests).
+    // 4. Model discovery from local instances and remote routes.
     if path == "/v1/models" && method == Method::GET {
         // Replicas of one model are listed once.
         let mut seen = std::collections::HashSet::new();
@@ -815,8 +807,7 @@ async fn handle_non_status_request(
         return handle_realtime_request(ctx, key_id, req).await;
     }
 
-    // 6. Workload-mapped inference endpoints (local + LAN router), plus dynamic routes
-    // advertised by running engines on their `/v1/models` card (`"routes": ["/v1/..."]`).
+    // 6. Workload endpoints plus routes engines advertise on `/v1/models`.
     let all_endpoints = ctx.route.endpoints().await;
     ctx.health.prune(&all_endpoints);
     let (workload, route_pattern, local_candidates): (String, String, Vec<Upstream>) =
@@ -848,7 +839,7 @@ async fn handle_non_status_request(
     let (router_key, remote_routes): (Option<String>, Vec<RouterRoute>) = if is_forwarded {
         (None, Vec::new())
     } else if let Some(router) = ctx.route.router().await {
-        // A remote live model answers chat; whether it has speech is not advertised.
+        // Remote models answer chat. Their speech support is unadvertised.
         let matched: Vec<RouterRoute> = router
             .routes
             .into_iter()
@@ -868,9 +859,9 @@ async fn handle_non_status_request(
 
     let (parts, incoming_body) = req.into_parts();
 
-    // A voice change must name its model unless the only default is a plain speech model.
+    // Voice changes need a model unless defaulting to plain speech.
     let voice_write = is_voice_write(&parts.method, parts.uri.path());
-    // A named voices model must match; a lone replica never absorbs an unknown name.
+    // A lone replica never absorbs an unknown voices model.
     let voices_named = route_pattern == "/v1/audio/voices"
         && parts
             .uri
@@ -948,8 +939,7 @@ fn is_voice_write(method: &Method, path: &str) -> bool {
         && !matches!(*method, Method::GET | Method::HEAD)
 }
 
-/// Whether a realtime-capable instance runs full voice sessions. The `conversation` card flag
-/// decides; cards from engines that predate it mark only live instances with `realtime`.
+/// Full voice sessions. Older cards mark live models only `realtime`.
 fn conversation_capable(ep: &Upstream) -> bool {
     match ep
         .model_card
@@ -962,8 +952,7 @@ fn conversation_capable(ep: &Upstream) -> bool {
     }
 }
 
-/// Streaming transcription models with a diarizer also answer `/v1/diarize`.
-/// Live instances answer chat routes, and speech routes when their card has `speech`.
+/// Live models answer chat, plus speech if their card says.
 fn serves_route(ep: &Upstream, workload: &str, route_pattern: &str) -> bool {
     ep.workload == workload
         || (route_pattern == "/v1/diarize" && serves_diarize(ep))
@@ -979,9 +968,7 @@ fn serves_diarize(ep: &Upstream) -> bool {
     ep.workload == "transcribe" && card_flag(ep, "realtime") && card_flag(ep, "diarize")
 }
 
-/// Checks if an endpoint advertises `path` in its `/v1/models` card's `"routes"` array.
-/// Matches exact path or a sub-path separated by `'/'`, while never allowing reserved proxy
-/// control paths to be overridden.
+/// Whether the card's `routes` cover `path`, never reserved control paths.
 fn advertised_route(ep: &Upstream, path: &str) -> Option<String> {
     let routes = ep.model_card.as_ref()?.get("routes")?.as_array()?;
     for entry in routes {
@@ -1018,10 +1005,7 @@ fn is_safe_advertised_route(route: &str) -> bool {
     ) && !route.starts_with("/v1/models/")
 }
 
-/// The replica for an explicit `model`, or, without one, for the only model name present.
-/// Prefers healthy replicas, using deterministic rendezvous hashing with bounded-load spillover
-/// when sticky routing is enabled and an affinity key is present, or fewest in-flight requests
-/// otherwise. Fails open to cooled-down replicas when every candidate is in cooldown.
+/// Healthy replica for `model` or the sole one, sticky-aware.
 fn resolve_local<'a>(
     candidates: &'a [Upstream],
     model: Option<&str>,
@@ -1046,8 +1030,7 @@ fn resolve_local<'a>(
     }
 }
 
-/// Deterministic 64-bit rendezvous score for `(affinity_key, instance_id)` so independent gateway
-/// pods rank replicas identically without shared state.
+/// Rendezvous hash, so separate gateway pods rank replicas identically.
 fn rendezvous_score(affinity_key: &str, instance_id: &str) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update(affinity_key.as_bytes());
@@ -1059,10 +1042,7 @@ fn rendezvous_score(affinity_key: &str, instance_id: &str) -> u64 {
     ])
 }
 
-/// Among untried upstreams serving `model`, picks a healthy replica using cache-aware rendezvous
-/// hashing (with bounded-load spillover) when `sticky` is enabled and an affinity key is available,
-/// or fewest in-flight requests (random among ties) otherwise. If all untried replicas are in
-/// cooldown, fails open to the one whose cooldown expires soonest.
+/// Rendezvous or least-loaded healthy replica, else the soonest to recover.
 fn pick_upstream_with_health<'a>(
     candidates: &'a [Upstream],
     model: &str,
@@ -1111,7 +1091,7 @@ fn pick_upstream_with_health<'a>(
         return pick_least_in_flight(&healthy);
     }
 
-    // All remaining replicas are in cooldown: fail open to the soonest-to-recover replica.
+    // All cooling down: fail open to the soonest to recover.
     let earliest = eligible
         .iter()
         .filter_map(|u| health.cooldown_until(&u.instance_id))
@@ -1127,14 +1107,7 @@ fn pick_upstream_with_health<'a>(
     pick_least_in_flight(&soonest)
 }
 
-/// Extracts a deterministic session or prompt-prefix affinity key for cache-aware routing.
-///
-/// Precedence:
-/// 1. Explicit headers (`x-session-id`, `x-litellm-session-id`, `x-prompt-cache-key`, `x-affinity`).
-/// 2. Explicit JSON fields (`prompt_cache_key`, `session_id`, `metadata.session_id`).
-/// 3. Prompt-prefix conversation fingerprint on generation routes (system/developer + opening turn),
-///    staying stable across multi-turn follow-ups while spreading distinct conversations.
-/// 4. User identifier fallback (`user`, `metadata.user_id`).
+/// Affinity key: session headers, JSON fields, prompt prefix, then user.
 fn extract_affinity_key(
     route_pattern: &str,
     headers: &HeaderMap,
@@ -1229,8 +1202,7 @@ fn push_value_capped(buf: &mut String, val: &Value) {
     }
 }
 
-/// Derives a conversation-stable prefix fingerprint from the leading system context plus the
-/// opening turn so follow-up turns hash identically while distinct threads spread across replicas.
+/// Hashes system context and first turn, stable across follow-ups.
 fn extract_prompt_prefix_fingerprint(route_pattern: &str, body: &Value) -> Option<String> {
     let mut prefix = String::new();
     match route_pattern {
@@ -1333,7 +1305,7 @@ async fn handle_realtime_request(
         );
     }
 
-    // 1. If Origin is present, it must match the portal origin.
+    // 1. If Origin is present, it must match the portal.
     if let Some(origin_val) = req.headers().get(ORIGIN) {
         let allowed = portal_origin();
         if origin_val.to_str().ok() != Some(allowed.as_str()) {
@@ -1341,8 +1313,7 @@ async fn handle_realtime_request(
         }
     }
 
-    // 2. Select a realtime-capable local endpoint. A conversation never lands on a
-    //    transcript-only model; a transcription may use either kind.
+    // 2. Pick a local endpoint. Conversations never get transcript-only models.
     let query = req.uri().query().unwrap_or("");
     let model = query_param(query, "model");
     let intent = query_param(query, "intent");
@@ -1364,8 +1335,7 @@ async fn handle_realtime_request(
         return json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": error }));
     }
 
-    // Without a model, transcription keeps defaulting to the transcript-only models that
-    // existed before live instances.
+    // Without a model, prefer transcript-only models, the older default.
     let transcript_only: Vec<Upstream> = candidates
         .iter()
         .filter(|ep| !conversation_capable(ep))
@@ -1397,7 +1367,7 @@ async fn handle_realtime_request(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/v1/realtime");
-    // The HTTP/1 connection goes directly to the engine, which routes origin-form targets.
+    // The engine routes origin-form targets on this direct connection.
     let rewritten_protocols = rewrite_ws_protocols(req.headers());
     let mut up_builder = Request::builder().method(Method::GET).uri(path_and_query);
     if let Some(headers) = up_builder.headers_mut() {
@@ -1579,7 +1549,7 @@ async fn handle_realtime_request(
         });
     }
 
-    // 5. 101 Switching Protocols: bridge upgrades bidirectionally and record lifetime metric on close.
+    // 5. Bridge the upgrade both ways, record metrics on close.
     let mut out = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
     if let Some(headers) = out.headers_mut() {
         for hdr_name in [
@@ -1670,7 +1640,7 @@ impl ForwardBody {
 
 struct SelectedTarget {
     target: Target,
-    /// Resolved local model name when targeting a local/cluster upstream (enables failover).
+    /// Resolved model name for local/cluster targets (enables failover).
     local_model: Option<String>,
     /// Extracted session/prompt-prefix affinity key for deterministic sticky failover.
     affinity_key: Option<String>,
@@ -1688,7 +1658,7 @@ async fn select_target(
     health: &UpstreamHealth,
     max_multipart_body_bytes: usize,
 ) -> Result<SelectedTarget, Response<ProxyBody>> {
-    // 1. Extract requested model and optional cache-affinity key from headers, query, multipart, or JSON body.
+    // 1. Extract the requested model and optional affinity key.
     let (maybe_model, maybe_affinity, replay_body): (Option<String>, Option<String>, ForwardBody) =
         if let Some(query) = parts.uri.query()
             && let Some(model) = query_param(query, "model")
@@ -1711,7 +1681,7 @@ async fn select_target(
                 .starts_with("multipart/form-data");
 
             if is_multipart {
-                // Buffers multipart up to the configured limit to extract the `model` field.
+                // Buffer multipart, up to the limit, to read `model`.
                 let bytes = read_limited_body(incoming_body, max_multipart_body_bytes).await?;
                 let model = extract_multipart_model(content_type, bytes.clone()).await;
                 let affinity = extract_affinity_key(route_pattern, &parts.headers, None);
@@ -1720,7 +1690,7 @@ async fn select_target(
                 let affinity = extract_affinity_key(route_pattern, &parts.headers, None);
                 (None, affinity, ForwardBody::Buffered(Bytes::new()))
             } else if content_type.to_ascii_lowercase().starts_with("image/") {
-                // Raw image payload cannot carry a JSON `model` field; avoid buffering/parsing it.
+                // Raw images lack a `model` field, so skip buffering.
                 let affinity = extract_affinity_key(route_pattern, &parts.headers, None);
                 (None, affinity, ForwardBody::Streaming(Some(incoming_body)))
             } else {
@@ -1772,7 +1742,7 @@ async fn select_target(
         return Err(model_not_found_response(local_candidates, remote_routes));
     }
 
-    // Adding a streaming model should not change the default for existing file clients.
+    // Streaming models must not change existing file clients' default.
     if parts.uri.path() == "/v1/audio/transcriptions" {
         let mut files = local_candidates
             .iter()
@@ -1796,7 +1766,7 @@ async fn select_target(
             });
         }
     }
-    // No model specified in request: unambiguous when every local candidate serves one model.
+    // No model given is unambiguous if local replicas share one.
     let voice_write = is_voice_write(&parts.method, parts.uri.path());
     if let Some(ep) = resolve_local(
         local_candidates,
@@ -1955,7 +1925,7 @@ async fn forward_to_upstream(
         mut body,
     } = selected;
 
-    // Remote LAN router forwarding: 3 s connect timeout, 502 on error, no local metrics.
+    // LAN router forwarding: 3s connect timeout, no local metrics.
     if target.instance_id.is_none() {
         let Some(req_body) = body.take_body() else {
             return json_response(
@@ -2145,9 +2115,7 @@ async fn forward_to_upstream(
 
 const MAX_SSE_PRE_TOKEN_LINE_BYTES: usize = 64 * 1024;
 
-/// Returns true when an SSE `data:` JSON payload carries an actual generated token or terminal
-/// completion signal, skipping pre-prefill metadata frames (`role: assistant` with empty content,
-/// Anthropic `message_start`/`content_block_start`/`ping`, Responses `response.created` etc.).
+/// True when an SSE payload carries a token or completion.
 fn sse_data_has_token(route: &str, payload: &str) -> bool {
     let trimmed = payload.trim();
     if trimmed.is_empty() || trimmed == "[DONE]" {
@@ -2430,7 +2398,7 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     )
 }
 
-/// The first non-empty value of `key` in a query string, percent-decoded.
+/// First non-empty value of `key` in a query, percent-decoded.
 fn query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
@@ -2687,7 +2655,7 @@ mod tests {
         }
     }
 
-    /// Echoes the GET request line or `<tag>:<body bytes received>` for uploads.
+    /// Echoes the GET line, or `<tag>:<bytes>` for uploads.
     async fn echo_server(tag: &'static str) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2798,7 +2766,7 @@ mod tests {
                     realtime_card(),
                     rt,
                 ),
-                // Realtime without diarize and a plain ASR model never serve /v1/diarize.
+                // Neither plain ASR nor undiarized realtime serves `/v1/diarize`.
                 model_ep(
                     "i-nd",
                     "rt-nodiarize",
@@ -2947,7 +2915,7 @@ mod tests {
             .unwrap()
     }
 
-    /// A route the installed engine adds reaches its workload with no cli change.
+    /// New engine routes reach their workload without a cli change.
     #[tokio::test]
     async fn engine_route_table_routes_new_workloads() {
         let port = echo_server("nv").await;
@@ -3002,7 +2970,7 @@ mod tests {
             json!(["voice"])
         );
 
-        // Transcription keeps its legacy default, and may also name the live model.
+        // Transcription keeps its old default but may name live models.
         let (st, body) = go("/v1/realtime?intent=transcription").await;
         assert_eq!((st, &body[..3]), (StatusCode::OK, "asr"));
         let (st, body) = go("/v1/realtime?intent=transcription&model=voice").await;
@@ -3021,7 +2989,7 @@ mod tests {
         let (st, _) = call(&only_asr, ws_request(conv)).await;
         assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
 
-        // Engines that predate the `conversation` flag mark live instances with `realtime` only.
+        // Older engines mark live instances with `realtime` only.
         let mut old = live_ep.clone();
         old.model_card = Some(json!({"realtime": true}));
         let old_ctx = routed_ctx(vec![old.clone()], "127.0.0.1");
@@ -3079,7 +3047,7 @@ mod tests {
                 (StatusCode::OK, format!("{tag} GET {uri} HTTP/1.1"))
             );
         }
-        // A chat-only live instance has no voices; no model is ambiguous.
+        // Chat-only live instances have no voices, named or not.
         let (st, body) = call(&ctx, get("/v1/audio/voices?model=quiet")).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         assert_eq!(
@@ -3097,7 +3065,7 @@ mod tests {
         .await;
         assert_eq!((st, &body[..4]), (StatusCode::OK, "chat"));
 
-        // Voice changes name their model, and never default onto a live instance.
+        // Voice changes must name a model, never defaulting to live.
         let (st, _) = call(&ctx, post(Method::POST, "/v1/audio/voices", "{}")).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         let (st, body) = call(
@@ -3169,7 +3137,7 @@ mod tests {
                 }
             }
         }
-        // The right name, and no name on a plain speech model, still reach the lone instance.
+        // The lone instance takes its name, or no name.
         let (st, body) = call(
             &speech_only,
             req(Method::POST, "/v1/audio/voices?model=tts"),
@@ -3181,7 +3149,7 @@ mod tests {
         let (st, body) = call(&live_only, req(Method::GET, "/v1/audio/voices")).await;
         assert_eq!((st, &body[..4]), (StatusCode::OK, "live"));
 
-        // A sole conversation model does not absorb an unknown realtime name either.
+        // A sole conversation model rejects unknown realtime names too.
         for uri in [
             "/v1/realtime?intent=conversation&model=nope",
             "/v1/realtime?model=nope",
@@ -3283,8 +3251,7 @@ mod tests {
                         );
                         let _ = stream.write_all(resp.as_bytes()).await;
                     } else if first_line.contains("/v1/chat/completions?mode=sse") {
-                        // Send SSE headers immediately, simulate 150ms prefill before 1st chunk,
-                        // then 70ms decode before 2nd chunk and EOF.
+                        // Headers now, first chunk after 150ms, second 70ms later.
                         let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(headers.as_bytes()).await;
                         let _ = stream.flush().await;
@@ -3332,7 +3299,7 @@ mod tests {
             }
         });
 
-        // 1. Non-streaming JSON 200 on generation route: busy_ms tracked, ttfb_hist NOT populated.
+        // 1. Plain JSON: `busy_ms` tracked, `ttfb_hist` left empty.
         let m_json = MetricsStore::new();
         let ctx_json = test_proxy_context(Arc::clone(&m_json));
         assert_eq!(
@@ -3366,7 +3333,7 @@ mod tests {
             1
         );
 
-        // 2. Streaming SSE 200 on generation route: ttfb_hist populated, prefill excluded from busy_ms.
+        // 2. SSE: `ttfb_hist` filled, prefill excluded from `busy_ms`.
         let m_sse = MetricsStore::new();
         let ctx_sse = test_proxy_context(Arc::clone(&m_sse));
         assert_eq!(
@@ -3392,7 +3359,7 @@ mod tests {
             1,
             "streaming 2xx SSE must populate ttfb_hist"
         );
-        // TTFT ~150ms should fall in the 250ms bucket (index 3) or higher, not <=100ms.
+        // ~150ms TTFT lands in bucket 3 (250ms) or higher.
         assert_eq!(
             p_sse.buckets[0].routes[0].ttfb_hist[..3]
                 .iter()
@@ -3400,7 +3367,7 @@ mod tests {
             0
         );
 
-        // 3. 5xx and 4xx errors must NOT populate ttfb_hist or busy_ms.
+        // 3. Errors must not populate `ttfb_hist` or `busy_ms`.
         let m_err = MetricsStore::new();
         let ctx_err = test_proxy_context(Arc::clone(&m_err));
         assert_eq!(
@@ -3649,7 +3616,7 @@ mod tests {
             handle_request(ctx.clone(), "127.0.0.1:12345".parse().unwrap(), req_404).await;
         assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
 
-        // Advertised `/v1/rerank` routes to the upstream without any static match_workload_route entry.
+        // Advertised `/v1/rerank` routes without a static table entry.
         let req_ok = Request::builder()
             .method(Method::POST)
             .uri("/v1/rerank")
@@ -3678,7 +3645,7 @@ mod tests {
         let t0 = Instant::now();
         let replicas = [upstream("r0", 0), upstream("r1", 5)];
 
-        // One failure is below threshold: r0 is still healthy and preferred over busier r1.
+        // One failure is below threshold, so r0 is still preferred.
         health.record_failure("r0", &policy, t0);
         assert!(health.is_healthy("r0", t0));
         assert_eq!(
@@ -3688,7 +3655,7 @@ mod tests {
             "r0"
         );
 
-        // Second consecutive failure puts r0 into cooldown: r1 is selected despite higher load.
+        // A second failure cools r0 down, so r1 wins.
         health.record_failure("r0", &policy, t0);
         assert!(!health.is_healthy("r0", t0));
         assert_eq!(
@@ -3698,7 +3665,7 @@ mod tests {
             "r1"
         );
 
-        // If r1 also enters cooldown later, fail-open picks r0 (soonest cooldown expiry).
+        // With r1 cooling too, fail-open picks r0 (expires sooner).
         let t1 = t0 + Duration::from_secs(5);
         health.record_failure("r1", &policy, t1);
         health.record_failure("r1", &policy, t1);
@@ -3709,7 +3676,7 @@ mod tests {
             "r0"
         );
 
-        // After r0's cooldown elapses, it is healthy again; a success resets failure state.
+        // r0 recovers after cooldown, and success resets its state.
         let t_after = t0 + Duration::from_secs(31);
         assert!(health.is_healthy("r0", t_after));
         health.record_success("r1");
@@ -3806,7 +3773,7 @@ mod tests {
         };
         let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
 
-        // 1. Dead replica (preferred by lower in_flight) + 503 replica -> fails over to ok replica.
+        // 1. Dead and 503 replicas fail over to ok.
         let mut ctx = test_proxy_context(MetricsStore::new()).with_retry_policy(RetryPolicy {
             max_retries: 2,
             retry_5xx: true,
@@ -3826,14 +3793,14 @@ mod tests {
         assert_eq!(bad503_hits.load(Ordering::SeqCst), 1);
         assert_eq!(ok_hits.load(Ordering::SeqCst), 1);
 
-        // 2. Both dead and bad503 hit threshold=1 and are now in cooldown; next request goes straight to ok.
+        // 2. Bad replicas are cooling, so go straight to ok.
         let resp2 = handle_request(ctx.clone(), peer, chat_req()).await;
         let (status2, _) = drain_response(resp2).await;
         assert_eq!(status2, StatusCode::OK);
         assert_eq!(bad503_hits.load(Ordering::SeqCst), 1);
         assert_eq!(ok_hits.load(Ordering::SeqCst), 2);
 
-        // 3. With max_retries=0, dead replica is NOT retried and returns 502.
+        // 3. `max_retries=0` never retries the dead replica.
         let mut no_retry = test_proxy_context(MetricsStore::new()).with_retry_policy(RetryPolicy {
             max_retries: 0,
             ..Default::default()
@@ -3997,7 +3964,7 @@ mod tests {
             sticky_ep("rep-2", 0),
         ];
 
-        // Same key always lands on the exact same replica across repeated calls and permutations.
+        // The same key picks the same replica despite permutations.
         let primary =
             pick_upstream_with_health(&replicas, "m", &health, &[], Some("hdr:sess-42"), now)
                 .unwrap()
@@ -4064,7 +4031,7 @@ mod tests {
             );
         }
 
-        // Placing primary into health cooldown also fails over deterministically to the 2nd HRW replica.
+        // A cooling primary fails over to the second HRW replica.
         warm.in_flight.store(0, Ordering::SeqCst);
         let policy = RetryPolicy {
             unhealthy_threshold: 1,
@@ -4124,7 +4091,7 @@ mod tests {
             selected.target.instance_id.unwrap()
         }
 
-        // 1. Multi-turn OpenAI chat completions stay pinned via system + first user message.
+        // 1. Multi-turn chats stay pinned by system and first message.
         let turn1 = pick(
             &candidates,
             &health,
@@ -4188,7 +4155,7 @@ mod tests {
         .await;
         assert_eq!(anth1, anth2);
 
-        // 3. Explicit prompt_cache_key and x-session-id override prompt text and pin deterministically.
+        // 3. `prompt_cache_key` and `x-session-id` override prompt text.
         let pck1 = pick(
             &candidates,
             &health,

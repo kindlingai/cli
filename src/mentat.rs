@@ -81,7 +81,7 @@ pub struct ValidatedMentatNetwork {
     pub peers: Vec<String>,
 }
 
-/// Returns true for private RFC 1918, RFC 6598 (CGNAT / overlay LAN), or RFC 3927 link-local IPv4s.
+/// Private RFC 1918, CGNAT (RFC 6598) or link-local IPv4.
 pub fn is_lan_ipv4(ip: Ipv4Addr) -> bool {
     ip.is_private()
         || ip.is_link_local()
@@ -92,9 +92,7 @@ pub fn resolve_http_port(port: u16, http_port: Option<u16>) -> u16 {
     http_port.unwrap_or_else(|| if port == u16::MAX { port - 1 } else { port + 1 })
 }
 
-/// Validates that `bind` is a valid non-unspecified IPv4 address belonging to a local LAN
-/// interface (or `127.0.0.1` when `allow_loopback` is true). Refuses `0.0.0.0`, public
-/// non-local addresses, and addresses not configured on this host.
+/// `bind` must be a LAN interface IPv4 (loopback if allowed).
 pub fn validate_mentat_bind_ip(
     bind: &str,
     ifaces: &[Interface],
@@ -140,8 +138,7 @@ pub fn validate_mentat_bind_ip(
     Ok(ip)
 }
 
-/// Filters peer entries to keep only valid IPv4 addresses lying inside a local interface subnet
-/// (or loopback when `allow_loopback` is true). Drops malformed and off-network peers cleanly.
+/// Keeps valid on-subnet IPv4 peers (loopback if allowed).
 pub fn filter_mentat_peers(
     peers: &[String],
     default_port: u16,
@@ -186,8 +183,7 @@ pub fn filter_mentat_peers(
     filtered
 }
 
-/// Validates a `DesiredMentat` spec against host network interfaces and returns the
-/// validated bind IP, ports, and filtered on-network peers.
+/// Validated bind IP, ports and on-network peers for the spec.
 pub fn validate_mentat_network(
     spec: &DesiredMentat,
     ifaces: &[Interface],
@@ -216,7 +212,7 @@ pub fn validate_mentat_network(
     })
 }
 
-/// Picks the preferred local LAN IPv4 address for standalone `kindling system mesh init`.
+/// Preferred LAN IPv4 for standalone `kindling system mesh init`.
 pub fn default_lan_bind_ip(ifaces: &[Interface]) -> Option<Ipv4Addr> {
     let mut fallback = None;
     for iface in ifaces {
@@ -265,8 +261,7 @@ pub fn remove_mentat_secret(paths: &Paths) {
     let _ = fs::remove_file(paths.mentat_head_json_file());
 }
 
-/// Builds the arguments for `mentatd daemon`.
-/// Never places the mesh secret on argv (passed strictly via `MENTAT_SECRET_FILE`).
+/// `mentatd daemon` args; secret only via `MENTAT_SECRET_FILE`, never argv.
 pub fn build_mentatd_daemon_args(
     bind: Ipv4Addr,
     port: u16,
@@ -453,7 +448,7 @@ impl MentatManager {
             return;
         };
 
-        // Skip restart if spec is unchanged and supervision task is still active.
+        // Keep running if spec is unchanged and supervised.
         {
             let guard = self.active.lock().await;
             if let Some(ref active) = *guard
@@ -607,8 +602,7 @@ impl MentatManager {
             let mut cmd = Command::new(&bin_path);
             cmd.args(&args);
 
-            // Cleared environment: PATH, HOME, MENTAT_SECRET_FILE (and optional MENTAT_UNIVERSE).
-            // Never pass the mesh secret on argv or in MENTAT_SECRET.
+            // Minimal env; never pass the mesh secret directly.
             crate::machine::apply_base_env(cmd.as_std_mut(), &mentat_dir);
             cmd.env("MENTAT_SECRET_FILE", &secret_path);
             if let Some(ref universe) = spec.universe {
@@ -744,8 +738,7 @@ fn default_mesh_universe() -> String {
     DEFAULT_MENTAT_UNIVERSE.to_string()
 }
 
-/// Standalone mesh configuration persisted at `<state>/mentat/mesh.toml`.
-/// The mesh secret is stored separately at `<state>/mentat/secret` with mode `0600`.
+/// `<state>/mentat/mesh.toml`; the `0600` secret lives beside it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MeshConfig {
     #[serde(default = "default_mesh_version")]
@@ -957,8 +950,7 @@ pub async fn stop_pid_file(pid_file: &Path, grace: Duration) -> bool {
     true
 }
 
-/// Inspects `<state>/mentat/mesh.toml` + `mentatd.pid` + HTTP `/healthz` to detect
-/// whether a standalone `kindling system mesh up` daemon is actively running on this host.
+/// Detects a running standalone `mesh up` via pid and `/healthz`.
 pub async fn detect_running_standalone_mentat(paths: &Paths) -> Option<MentatEndpoints> {
     let cfg = load_mesh_config(paths).ok()??;
     let bind: Ipv4Addr = cfg.bind.parse().ok()?;
@@ -1104,7 +1096,7 @@ mod tests {
         };
         assert!(validate_mentat_network(&public, &ifaces, true).is_err());
 
-        // Reject IP on subnet that is NOT this host's local interface IP.
+        // Reject a subnet IP that isn't this host's.
         let other_host = DesiredMentat {
             bind: "192.168.1.99".to_string(),
             ..zero.clone()

@@ -58,7 +58,7 @@ impl HostEnv {
                 .flatten()
                 .map(|u| u.name),
         );
-        // Windows has no uid; euid must not be 0 so `resolve_mode` never reads it as root.
+        // No uid on Windows: nonzero, so never read as root.
         #[cfg(windows)]
         let (uid, euid, effective_user) = (1, 1, None);
 
@@ -155,7 +155,7 @@ impl CommandRunner for OsCommandRunner {
     }
 }
 
-/// Resolves whether to uninstall the system service or the user service.
+/// Picks system or user service to uninstall.
 pub fn resolve_mode(env: &HostEnv, force_system: bool, force_user: bool) -> InstallMode {
     if force_system {
         return InstallMode::System;
@@ -254,7 +254,7 @@ pub fn build_plan(
                 Some(dir) => dir,
                 None => crate::paths::default_state_dir(mode)?,
             };
-            // PowerShell closes a '...' string at ASCII and curly single quotes alike.
+            // PowerShell's '...' also closes at curly single quotes.
             let current = format!("{}\\current", state_dir.display())
                 .chars()
                 .flat_map(|c| {
@@ -276,7 +276,7 @@ pub fn build_plan(
                     CommandSpec::new("schtasks", &["/End", "/TN", task], true),
                     CommandSpec::new("schtasks", &["/Delete", "/TN", task, "/F"], true),
                 ],
-                // Empty paths read as "not present" in the remove helpers below.
+                // Remove helpers treat empty paths as "not present".
                 service_file: PathBuf::new(),
                 post_remove_commands: vec![CommandSpec::new(
                     "powershell",
@@ -401,7 +401,7 @@ pub fn execute_plan(plan: &UninstallPlan, runner: &dyn CommandRunner) -> Result<
     })
 }
 
-/// A running exe can be renamed but not deleted, so move ours out of the state dir before it is purged.
+/// Move our running exe out before purging the state dir.
 #[cfg(windows)]
 fn move_running_exe_aside(state_dir: &Path) {
     let Ok(exe) = std::env::current_exe() else {
@@ -437,7 +437,7 @@ fn remove_file_if_present(path: &Path, mode: InstallMode) -> Result<bool> {
     }
 }
 
-/// Removes `bin_link` only if it is a symlink pointing to `kindling` (or inside `state_dir`).
+/// Removes `bin_link` only if a symlink to kindling.
 fn remove_kindling_symlink(bin_link: &Path, state_dir: &Path, mode: InstallMode) -> Result<bool> {
     let meta = match fs::symlink_metadata(bin_link) {
         Ok(m) => m,

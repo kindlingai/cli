@@ -42,8 +42,7 @@ impl ExecutorKind {
         }
     }
 
-    /// Wire value sent in `POST /api/v1/hw/claims`: k8s runs OCI images like docker,
-    /// and macOS Metal uses the native executor lane on Campfire.
+    /// Claim value: k8s counts as docker, Metal as native.
     pub fn claim_wire_str(self) -> &'static str {
         match self {
             Self::Docker | Self::K8s => "docker",
@@ -182,7 +181,7 @@ pub struct LeaseArtifact {
     pub source_url: Option<String>,
     #[serde(default)]
     pub source_sha256: Option<String>,
-    /// Local path override for native Metal bundle execution (used by tests/offline runs).
+    /// Local Metal bundle path override (tests/offline).
     #[serde(default)]
     pub local_bundle_dir: Option<PathBuf>,
 }
@@ -285,7 +284,7 @@ pub fn validate_commit_sha(sha: &str) -> Result<()> {
     Ok(())
 }
 
-/// Pure Docker `docker run` argument builder for CUDA, ROCm, and Intel backends.
+/// Pure `docker run` args for CUDA, ROCm and Intel.
 pub fn build_docker_run_args(cfg: &DockerJobConfig) -> Vec<String> {
     let mut args = vec![
         "run".to_string(),
@@ -1447,8 +1446,7 @@ pub enum JobOutcome {
     ImagePullFailed { detail: String },
 }
 
-/// Runs a native Metal test script or bundle inside an isolated temporary workdir,
-/// monitoring heartbeats, timeout, and cooperative pause-gate preemption.
+/// Runs a Metal test in a temp dir, watching heartbeat/timeout/preemption.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_native_metal_bundle(
     bundle_dir: &Path,
@@ -1988,8 +1986,7 @@ fn resolve_k8s_namespace(explicit: Option<&str>) -> String {
     "campfire-hw".to_string()
 }
 
-/// Executes one claimed lease end-to-end (verify artifact, re-check pause gate,
-/// execute via Docker/Metal/K8s, handle preemption/cancellation/result upload).
+/// Executes one claimed lease end to end.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_claimed_lease(
     lease: &HwLease,
@@ -2331,7 +2328,7 @@ pub async fn run_single_volunteer_cycle(
     Ok(CycleOutcome::Executed(outcome))
 }
 
-/// SIGTERM listener; Windows has no SIGTERM, so there it never fires and Ctrl-C is the stop signal.
+/// SIGTERM listener; never fires on Windows (Ctrl-C stops).
 struct SigTerm(#[cfg(unix)] tokio::signal::unix::Signal);
 
 impl SigTerm {

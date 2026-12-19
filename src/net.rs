@@ -27,8 +27,7 @@ pub struct Interface {
     pub rdma: Vec<String>,
 }
 
-/// Enumerates up, non-loopback IPv4 network interfaces with default-route detection
-/// and Linux RDMA device association.
+/// Up, non-loopback IPv4 interfaces with default route and RDMA.
 pub fn interfaces() -> Vec<Interface> {
     let default_ip = detect_default_route_ipv4();
     let rdma_map = detect_rdma_devices();
@@ -108,7 +107,7 @@ fn is_inventory_ipv4(ip: Ipv4Addr) -> bool {
     !ip.is_loopback() && !ip.is_link_local()
 }
 
-/// Converts current host interface inventory and memlock status into the sync wire shape.
+/// Interfaces and memlock status in sync wire shape.
 pub fn to_net_inventory() -> NetInventory {
     let ifaces = interfaces();
     NetInventory {
@@ -129,8 +128,7 @@ pub fn to_net_inventory() -> NetInventory {
     }
 }
 
-/// Returns true if the process has unlimited locked memory (required for RDMA on Linux).
-/// Always returns true on macOS.
+/// Unlimited locked memory (RDMA needs it). Always true on macOS.
 pub fn memlock_unlimited() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -233,7 +231,7 @@ pub fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
     (u32::from(ip) & mask) == (u32::from(net_ip) & mask)
 }
 
-/// Returns true if `ip` lies inside any local non-loopback interface network with prefix < 32.
+/// True if `ip` is in a local non-loopback subnet (<32).
 pub fn is_ip_in_local_networks(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
     ifaces.iter().any(|iface| {
         iface.addrs.iter().any(|&(net_ip, prefix)| {
@@ -242,8 +240,7 @@ pub fn is_ip_in_local_networks(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
     })
 }
 
-/// Filters a `RouterSpec` so only routes whose `addr` parses as `SocketAddrV4` and whose IP
-/// lies inside a local interface network (or loopback when `allow_loopback` is true) are kept.
+/// Keeps only local-network (or allowed loopback) IPv4 routes.
 pub fn filter_router_spec(
     mut spec: RouterSpec,
     ifaces: &[Interface],
@@ -393,8 +390,7 @@ pub async fn spawn_probe_responder(
     Ok((local_addr, handle))
 }
 
-/// Probes a single `(local_ip, target)` pair with a `KDP1` request and waits up to `timeout`
-/// for a matching, authenticated `KDR1` reply from `target`.
+/// Sends `KDP1`, awaiting an authenticated `KDR1` reply within `timeout`.
 pub async fn probe_peer_once(
     local_ip: Ipv4Addr,
     target: SocketAddrV4,
@@ -487,7 +483,7 @@ async fn run_probe_pass(spec: &LocalNetworkSpec) -> Vec<LinkReport> {
     reports
 }
 
-/// Manages the lifecycle of the UDP probe responder and periodic prober task.
+/// Runs the UDP probe responder and periodic prober.
 #[derive(Default)]
 pub struct LinkProbeManager {
     active_spec: Option<LocalNetworkSpec>,

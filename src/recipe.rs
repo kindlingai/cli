@@ -40,14 +40,12 @@ const ALLOWED_WEIGHTS: &[&str] = &[
     "file",
 ];
 
-/// `[weights.extra]` / `[weights.extra_magnets]` keys: Tessera's `REMOTE_EXTRA`, sourced from the
-/// installed engine's `tesserax --cli-json` at runtime (pinned `cli.json` fallback).
+/// Allowed `[weights.extra]` keys, from the installed engine's `cli.json`.
 fn is_allowed_extra_key(key: &str, keys: &RecipeKeys) -> bool {
     keys.extra.contains(key)
 }
 
-// Safe fields of `tessera_recipe::Profile`.
-// `names`, `module`, and `script` are strictly excluded because they accept local paths/WASM/scripts.
+// Safe `Profile` fields. `names`, `module`, `script` load local code.
 const ALLOWED_PROFILE: &[&str] = &[
     "about", "filter", "weights", "lower", "draft", "serve", "unset", "config",
 ];
@@ -65,27 +63,15 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
     "integrated",
 ];
 
-/// Whether a shared recipe may set `[serve].key`: Tessera's `REMOTE_ALLOW` plus `REMOTE_CHECKED`,
-/// sourced from the installed engine's `tesserax --cli-json` at runtime (pinned `cli.json`
-/// fallback; see [`crate::surface`]).
-///
-/// Value rules, as in Tessera's `safe_serve_entry` (`frontend/recipe/src/lib.rs`):
-/// - `draft` is `false` or `"auto"`.
-/// - `vision_path` is `false`, `"auto"`, `"off"` or `"none"`.
-/// - `kv_store` is `false`, or a string or array of strings that each pass [`is_safe_kv_store`].
-/// - The live knobs (`asr_*`, `tts_*`, `live_tts_ahead_ms`) follow Tessera's `live::knob`.
-///
-/// The cli also type-checks values that Tessera only rejects when `serve` starts: `reads`,
-/// `read_threads`, the boolean flags, `bounded_kv*`, `moe`, `sums`, `sum_wire` and `classes`.
-/// Those bad vectors are listed in `tests/recipe_vectors/managed.txt`.
+/// Whether the engine lets shared recipes set `[serve].key`.
 fn is_allowed_serve_key(key: &str, keys: &RecipeKeys) -> bool {
     keys.serve.contains(key)
 }
 
-/// `[serve]` keys that only mean something for a live server, which always has an ASR model.
+/// Live-only `[serve]` keys. A live server always has ASR.
 const LIVE_ASR_KNOBS: &[&str] = &["asr_manifest", "asr_batch", "asr_priority"];
 
-/// `[serve]` keys that only mean something for a live server with a TTS model.
+/// `[serve]` keys for a live server with TTS.
 const LIVE_TTS_KNOBS: &[&str] = &[
     "tts_manifest",
     "tts_slots",
@@ -130,16 +116,14 @@ impl MagnetHashes {
     }
 }
 
-/// A peer-to-peer magnet weight reference extracted from a recipe's `[weights]` or
-/// `[profile.<name>.weights]` table.
+/// A magnet weight reference from a (profile) `[weights]` table.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PinnedMagnet {
-    /// Hugging Face `owner/name` repository when paired with `[weights].hf` / `[weights.extra]`,
-    /// or `None` for peer-to-peer-only weights.
+    /// HF `owner/name` paired with this magnet. `None`: P2P only.
     pub repo: Option<String>,
     /// Optional model name hint for peer-to-peer-only weights.
     pub name: Option<String>,
-    /// Pinned revision (`hf` commit SHA, explicit `[weights].revision`, or magnet primary hash).
+    /// Pinned `hf` commit, `[weights].revision`, or magnet primary hash.
     pub revision: String,
     /// Validated peer-to-peer magnet URI (`magnet:?...`).
     pub magnet: String,
@@ -149,33 +133,28 @@ pub struct PinnedMagnet {
 pub struct ValidatedRecipe {
     pub name: Option<String>,
     pub served_model_name: Option<String>,
-    /// Unique `owner/name` Hugging Face repositories referenced by `[weights].{hf,extra}`
-    /// and any `[profile.<name>.weights].{hf,extra}`.
+    /// Unique HF repos across base and profile `weights.{hf,extra}`.
     pub repos: Vec<String>,
-    /// Unique `(owner/name, 40-hex revision)` pairs referenced by `[weights].{hf,extra}`
-    /// and any `[profile.<name>.weights].{hf,extra}`.
+    /// Unique `(repo, 40-hex revision)` pairs, base and profile weights.
     pub pinned_repos: Vec<(String, String)>,
     /// Unique peer-to-peer magnet entries referenced by `[weights].{magnet,extra_magnets}`
     /// and any `[profile.<name>.weights].{magnet,extra_magnets}`.
     pub pinned_magnets: Vec<PinnedMagnet>,
     /// Names of the `[profile.<name>]` tables the recipe defines.
     pub profiles: Vec<String>,
-    /// Profiles whose effective config (base overlaid by the profile) runs `task = "live"`.
+    /// Profiles whose overlaid config runs `task = "live"`.
     pub live_profiles: Vec<String>,
-    /// Whether each config that can run when no profile is named is live: the default profile
-    /// when the recipe has one and no profile filters, otherwise the base and every profile.
+    /// Liveness of each config runnable without a named profile.
     unnamed_live: Vec<bool>,
 }
 
 impl ValidatedRecipe {
-    /// Returns true when the recipe references at least one peer-to-peer-only weight source
-    /// (a magnet URI with no Hugging Face repository fallback).
+    /// True when some magnet has no Hugging Face fallback.
     pub fn has_p2p_only_weights(&self) -> bool {
         self.pinned_magnets.iter().any(|m| m.repo.is_none())
     }
 
-    /// Whether `profile`, or with `None` the config tesserax picks unprompted, runs a live
-    /// server. A recipe whose candidates mix live and other tasks needs an explicit profile.
+    /// Whether `profile` (or tesserax's unprompted pick) runs live.
     pub fn live_for(&self, profile: Option<&str>) -> Result<bool, RecipeError> {
         if let Some(p) = profile {
             return Ok(self.live_profiles.iter().any(|n| n == p));
@@ -189,8 +168,7 @@ impl ValidatedRecipe {
         Ok(live != 0)
     }
 
-    /// Checks that the instance's `workload` says what `profile` really runs, and that a live
-    /// recipe is not spread over a cluster. Returns whether the recipe runs live.
+    /// Checks `workload` matches `profile` and live isn't clustered.
     pub fn check_workload(
         &self,
         workload: &str,
@@ -324,8 +302,7 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Parses and validates a peer-to-peer magnet URI (`magnet:?` with at least one valid
-/// `xt=urn:btmh:1220<64-hex>` or `xt=urn:btih:<40-hex|32-base32>`).
+/// Parses a `magnet:?` URI needing a valid btmh or btih.
 pub fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
     if uri.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err("magnet URI must not contain control characters".to_string());
@@ -374,8 +351,7 @@ pub fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
     Ok(out)
 }
 
-/// Checks a `[config]` direct child key: `<seg>` or `<seg>/<seg>`,
-/// where each `<seg>` matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`.
+/// `[config]` child key: `<seg>` or `<seg>/<seg>`, `[A-Za-z0-9._-]`, alnum first.
 pub fn is_valid_config_file_key(key: &str) -> bool {
     match key.split_once('/') {
         None => is_hf_segment(key),
@@ -393,15 +369,14 @@ pub fn is_valid_safe_string(s: &str) -> bool {
     true
 }
 
-/// Checks a `/`-separated path that stays inside its base directory: every segment is
-/// non-empty and starts with neither `.` nor `~`, and the string has no `\\`, NUL or `:`.
+/// In-tree `/` path: no `.`/`~` segment starts, `\`, NUL, `:`.
 pub fn is_valid_relative_path(s: &str) -> bool {
     !s.contains(['\\', '\0', ':'])
         && s.split('/')
             .all(|seg| !seg.is_empty() && !seg.starts_with(['.', '~']))
 }
 
-/// Checks `N`, `N.N` followed by `M`, `G` or `T`, where the number is positive.
+/// Positive `N` or `N.N` suffixed `M`, `G` or `T`.
 fn is_kv_size(s: &str) -> bool {
     let Some(num) = s.strip_suffix(['M', 'G', 'T']) else {
         return false;
@@ -413,13 +388,7 @@ fn is_kv_size(s: &str) -> bool {
         && num.bytes().any(|b| matches!(b, b'1'..=b'9'))
 }
 
-/// One `--kv-store` value that keeps KV in host memory, as Tessera's `safe_kv_store` decides
-/// with `KvConfig::parse` (`engine/ir/kv/src/spec.rs`): `off` or `none` alone, or
-/// `;`-separated entries that are `ram:`/`mem:` tiers with `size` (required), `keep`, `name`,
-/// `persist=off`, `spare_ram_cache=off` and `spare_ram_floor`, or
-/// `cache:<name>,kind=spare_ram[,floor=<size>]` definitions. A RAM tier cannot attach a
-/// spare-RAM cache (`cache=` or `spare_ram_cache=on`). `ssd:`, `remote:` and `@file` are
-/// rejected.
+/// Like Tessera's `safe_kv_store`: only host-memory KV (`ram:`, `mem:`, `cache:`).
 fn is_safe_kv_store(spec: &str) -> bool {
     let entries: Vec<&str> = spec
         .split(';')
@@ -427,6 +396,7 @@ fn is_safe_kv_store(spec: &str) -> bool {
         .filter(|e| !e.is_empty())
         .collect();
     let disabled = entries.iter().any(|e| matches!(*e, "off" | "none"));
+    // `off`/`none` must stand alone.
     if disabled {
         return entries.iter().all(|e| matches!(*e, "off" | "none"));
     }
@@ -447,6 +417,7 @@ fn is_safe_kv_entry(entry: &str) -> bool {
         return false;
     }
     let off = |v: &str| matches!(v, "off" | "false");
+    // RAM tiers need `size` and cannot attach spare-RAM cache.
     let (mut sized, mut spare) = (false, false);
     for opt in parts.filter(|o| !o.is_empty()) {
         let Some((k, v)) = opt.split_once('=') else {
@@ -502,10 +473,7 @@ pub fn is_valid_moe(val: &str) -> bool {
     matches!(first, b'1'..=b'9') && bytes.all(|b| b.is_ascii_digit())
 }
 
-/// Mirrors `tessera/frontend/serve/src/task/bounded/mod.rs::parse`:
-/// `off`, `none`, `full`, `code`, or `merge|streaming|stream` with optional `:S,M,W,H`
-/// where each dimension is a non-negative base-10 integer <= `u32::MAX`, a multiple of 64,
-/// their sum fits in `u32`, `S`, `W`, `H` are non-zero, and `M` is non-zero for `merge`.
+/// Mirrors Tessera's bounded KV parser (`serve/src/task/bounded/mod.rs`).
 fn is_valid_bounded_kv(spec: &str) -> bool {
     let spec = spec.trim();
     if matches!(spec, "off" | "none" | "full") {
@@ -524,6 +492,7 @@ fn is_valid_bounded_kv(spec: &str) -> bool {
         return true;
     };
     let mut parts = dims.split(',').map(str::trim);
+    // `S,M,W,H`: u32 multiples of 64, summing within u32.
     let mut vals = [0u64; 4];
     for slot in &mut vals {
         let Some(raw) = parts.next() else {
@@ -783,6 +752,7 @@ fn validate_serve_table(
     keys: &RecipeKeys,
 ) -> Result<Option<String>, RecipeError> {
     let mut served_model_name = None;
+    // Value rules follow `safe_serve_entry` in `frontend/recipe/src/lib.rs`.
     for (k, v) in serve {
         if !is_allowed_serve_key(k, keys) {
             return Err(RecipeError::new(format!("disallowed key `{ctx}.{k}`")));
@@ -852,6 +822,7 @@ fn validate_serve_table(
                     )));
                 }
             }
+            // Cli-only type checks: `tests/recipe_vectors/managed.txt`.
             "reads" => match v.as_str() {
                 Some("cached" | "direct" | "mmap") => {}
                 _ => {
@@ -951,9 +922,7 @@ fn validate_serve_table(
     Ok(served_model_name)
 }
 
-/// `[serve]` and `[weights.extra]` as tesserax resolves them for `profile`: the profile's extras
-/// override the base per key, then its `unset` keys leave `[serve]`, then its `[serve]` is applied.
-/// Expects a recipe whose tables already passed validation.
+/// `[serve]` and `[weights.extra]` as tesserax resolves `profile`.
 fn effective_tables(root: &toml::Table, profile: Option<&str>) -> (toml::Table, toml::Table) {
     let table = |v: Option<&toml::Value>| v.and_then(|v| v.as_table()).cloned().unwrap_or_default();
     let mut serve = table(root.get("serve"));
@@ -983,15 +952,13 @@ fn effective_tables(root: &toml::Table, profile: Option<&str>) -> (toml::Table, 
     (serve, extra)
 }
 
-/// The `[serve].task` that applies for `profile`, after the profile overlay and `unset`.
+/// `[serve].task` after the profile overlay and `unset`.
 pub fn effective_task(root: &toml::Table, profile: Option<&str>) -> Option<String> {
     let (serve, _) = effective_tables(root, profile);
     serve.get("task")?.as_str().map(str::to_string)
 }
 
-/// Live needs an ASR model and takes TTS knobs only with a TTS model. Live-only models and
-/// knobs on any other task are refused so that a typo cannot silently drop them. Returns
-/// whether the effective config is live.
+/// Rejects live keys on other tasks. Returns whether live.
 fn check_live(serve: &toml::Table, extra: &toml::Table, ctx: &str) -> Result<bool, RecipeError> {
     let live = serve.get("task").and_then(|t| t.as_str()) == Some("live");
     if !live {
@@ -1017,7 +984,7 @@ fn check_live(serve: &toml::Table, extra: &toml::Table, ctx: &str) -> Result<boo
         )));
     }
     if !extra.contains_key("tts") {
-        // `voc_strides` and `codec_path` also serve the `speech` task, so only live ties them to `tts`.
+        // `voc_strides`/`codec_path` also serve `speech`, so only live needs `tts`.
         let serve_knob = LIVE_TTS_KNOBS
             .iter()
             .chain(&["voc_strides"])
@@ -1048,8 +1015,7 @@ fn validate_config_table(config: &toml::Table, ctx: &str) -> Result<(), RecipeEr
     Ok(())
 }
 
-/// `[draft]` and `[profile.<name>.draft]` only carry a `lower` table. Knobs under
-/// `spec:` belong on the target's `[lower]`, so they are rejected here.
+/// Draft tables take `lower`. `spec:` knobs belong on target.
 fn validate_draft_table(draft: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
     for (k, v) in draft {
         if k != "lower" {
@@ -1075,8 +1041,7 @@ fn validate_draft_table(draft: &toml::Table, ctx: &str) -> Result<(), RecipeErro
     Ok(())
 }
 
-/// Mirrors Tessera's `Filter`, which rejects unknown keys and mistyped values at boot, so a
-/// bad profile fails here instead of on a user's machine.
+/// Rejects what Tessera's `Filter` would, before a user boots it.
 fn validate_profile_filter(filter: &toml::Table, ctx: &str) -> Result<(), RecipeError> {
     for (k, v) in filter {
         if !ALLOWED_PROFILE_FILTER.contains(&k.as_str()) {
@@ -1099,7 +1064,7 @@ fn validate_profile_filter(filter: &toml::Table, ctx: &str) -> Result<(), Recipe
             return Err(RecipeError::new(format!("`{ctx}.{k}` must be {want}")));
         }
     }
-    // A bound pair that no host can satisfy would silently never select the profile.
+    // An unsatisfiable bound pair would silently never select.
     let count = |k: &str| filter.get(k).and_then(filter_count);
     let gib = |k: &str| filter.get(k).and_then(filter_gib);
     let inverted = |lo: Option<f64>, hi: Option<f64>| lo.zip(hi).is_some_and(|(lo, hi)| lo > hi);
@@ -1129,8 +1094,7 @@ fn filter_gib(v: &toml::Value) -> Option<f64> {
     (n.is_finite() && n >= 0.0).then_some(n)
 }
 
-/// Case-insensitive match where `*` stands for any run of characters. Tessera applies the same
-/// rule to profile `arch`/`device` filters and to a recipe's `tessera.arch`.
+/// Case-insensitive `*` glob, Tessera's rule for `arch`/`device` filters.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p = pattern.as_bytes();
     let t = text.as_bytes();
@@ -1154,9 +1118,7 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&b| b == b'*')
 }
 
-/// Tessera ranks matching profiles by filter specificity and refuses to pick between ties.
-/// Flags two filtered profiles that rank equally and can match one host, which would make
-/// every such host fail to boot until the user passes `--profile`.
+/// Flags equally ranked filters Tessera would refuse to pick between.
 fn check_filter_ties(profiles: &toml::Table) -> Result<(), RecipeError> {
     let filters: Vec<(&String, &toml::Table)> = profiles
         .iter()
@@ -1175,7 +1137,7 @@ fn check_filter_ties(profiles: &toml::Table) -> Result<(), RecipeError> {
     Ok(())
 }
 
-/// Tessera's tie-break key: constrained fields, required GPU count, minimum VRAM in MiB.
+/// Tessera's tie-break: field count, GPU count, min VRAM MiB.
 fn filter_rank(f: &toml::Table) -> (usize, u32, u64) {
     let get = |k: &str| f.get(k).and_then(filter_count);
     let vram_mib = f
@@ -1196,7 +1158,7 @@ fn filters_overlap(a: &toml::Table, b: &toml::Table) -> bool {
             .map(str::to_ascii_lowercase)
     };
     let num = |f: &toml::Table, k: &str| f.get(k).and_then(filter_gib);
-    // Closed interval a host value must fall in for one filter; `gpus` pins both ends.
+    // Each filter's closed host-value interval, `gpus` pins both ends.
     let span = |f: &toml::Table, exact: Option<&str>, lo: &str, hi: &str| {
         let pin = exact.and_then(|k| num(f, k));
         (
@@ -1228,7 +1190,7 @@ fn filters_overlap(a: &toml::Table, b: &toml::Table) -> bool {
     )
 }
 
-/// With a wildcard on each side, the middle can contain both patterns' interior literals.
+/// Double-wildcard globs overlap: the middle fits both literals.
 fn globs_may_overlap(a: &str, b: &str) -> bool {
     let prefix = |s: &str| s.split('*').next().unwrap_or("").len();
     let (pa, pb) = (&a[..prefix(a)], &b[..prefix(b)]);
@@ -1356,7 +1318,7 @@ fn validate_profiles_table(
     Ok(default_served_model_name)
 }
 
-/// Validates a recipe against the keys of the installed engine ([`RecipeKeys::current`]).
+/// Validates against the installed engine's keys ([`RecipeKeys::current`]).
 pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> {
     let keys = RecipeKeys::current();
     validate_recipe_with_keys(toml_text, &keys).map_err(|mut err| {
@@ -1508,7 +1470,7 @@ pub fn validate_recipe_with_keys(
         .map(|p| p.keys().cloned().collect())
         .unwrap_or_default();
 
-    // Any of these can be the recipe that runs, depending on `--profile` and host filters.
+    // `--profile` and host filters pick which of these runs.
     let live_of = |profile: Option<&str>| {
         let (serve, extra) = effective_tables(&table, profile);
         let ctx = profile.map_or("recipe".to_string(), |p| format!("profile `{p}`"));
@@ -1550,7 +1512,7 @@ pub fn validate_recipe_with_keys(
     })
 }
 
-/// Checks a requested `[profile.<name>]` against the recipe: a valid name that the recipe defines.
+/// Checks a requested `[profile.<name>]` is valid and defined.
 pub fn validate_profile_choice(
     profile: Option<&str>,
     validated: &ValidatedRecipe,
@@ -1576,8 +1538,7 @@ pub fn validate_profile_choice(
     }))
 }
 
-/// Rejects strings that could reach the host filesystem. `allow_paths` (used for `[config]`
-/// values, which are relative to the weights directory) also accepts in-tree relative paths.
+/// Rejects host paths. `allow_paths` accepts in-tree relative ones (`[config]`).
 fn check_strings_recursive(
     val: &toml::Value,
     path: &str,
@@ -1649,8 +1610,7 @@ pub fn validate_knobs(knobs: &InstanceKnobs) -> Result<(), RecipeError> {
             "`served_model_name` must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`",
         ));
     }
-    // The engine checks the level against the model's chat template; this only keeps the
-    // value a single safe argv token.
+    // The engine validates the level, this only ensures safe argv.
     if let Some(effort) = &knobs.default_reasoning_effort
         && (effort.len() > 32 || !is_hf_segment(effort))
     {
@@ -1661,7 +1621,7 @@ pub fn validate_knobs(knobs: &InstanceKnobs) -> Result<(), RecipeError> {
     Ok(())
 }
 
-/// Parses `--knobs key=value` pairs, then lets the explicit per-knob `flags` win, and validates.
+/// Parses `--knobs key=value`, lets explicit `flags` win, validates.
 pub fn parse_knobs(pairs: &[String], flags: InstanceKnobs) -> Result<InstanceKnobs, RecipeError> {
     let mut out = InstanceKnobs::default();
     for raw in pairs {

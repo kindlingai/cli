@@ -277,7 +277,7 @@ fn execute_plan_without_purge_keeps_state_dir_and_runs_commands_in_order() {
     );
     assert!(state_dir.join("token").exists());
 
-    // Pre-remove ran while service file still existed; post-remove ran after it was deleted.
+    // Pre-remove saw the service file; post-remove didn't.
     let calls = runner.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0.args, vec!["disable", "--now", "kindling"]);

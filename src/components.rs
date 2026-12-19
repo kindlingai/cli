@@ -278,7 +278,7 @@ async fn acquire_component_lock(paths: &Paths, name: &str) -> Result<File, Compo
         .map_err(|e| ComponentError::Other(anyhow!("component lock task failed: {e}")))?
 }
 
-/// Resolves the latest signed version for component `name` on `channel` (`stable` or `canary`).
+/// Latest signed version of `name` on `channel`.
 pub async fn resolve_channel_version(
     client: &Client,
     portal_url: &str,
@@ -348,8 +348,7 @@ pub async fn resolve_channel_version(
     Ok(ptr.version)
 }
 
-/// Resolves the latest signed version for component `name` on `channel`, falling back
-/// to `"stable"` if `channel == "canary"` is unavailable.
+/// [`resolve_channel_version`], with `canary` falling back to `stable`.
 pub async fn resolve_channel_version_with_fallback(
     client: &Client,
     portal_url: &str,
@@ -366,8 +365,7 @@ pub async fn resolve_channel_version_with_fallback(
     }
 }
 
-/// Resolves the latest signed component version on `channel` (falling back to `"stable"`
-/// when `channel == "canary"` is absent), returning `fallback` if offline or unreachable.
+/// Channel version with `stable` fallback, or `fallback` if unreachable.
 pub async fn resolve_component_channel_or_fallback(
     client: &Client,
     portal_url: &str,
@@ -382,8 +380,7 @@ pub async fn resolve_component_channel_or_fallback(
     }
 }
 
-/// Ensures signed component `name` at `version` for `backend` is present under
-/// `<state>/components/<name>/<version>/<bin>` (mode 0755) and returns its path.
+/// Ensures the signed component is installed and returns its path.
 pub async fn ensure(
     portal_url: &str,
     paths: &Paths,
@@ -743,8 +740,7 @@ fn validate_tar_entry_path(raw_path: &Path) -> Result<Vec<String>, ComponentErro
     Ok(normals)
 }
 
-/// Extracts `expected_files` from a `.tar.gz` archive into `version_dir` with mode `0755`,
-/// rejecting path traversal, symlinks/hardlinks, duplicate targets, and missing expected files.
+/// Extracts exactly `expected_files`, rejecting traversal, links and duplicates.
 pub fn extract_tarball_binaries(
     tarball_bytes: &[u8],
     version_dir: &Path,
@@ -1128,9 +1124,7 @@ fn check_executable_mode(path: &Path) -> Result<(), ComponentError> {
     Ok(())
 }
 
-/// Exports verified component bundles directly from `portal_url` into a portable `.tar.gz`
-/// archive for offline/airgapped hosts. Each entry is Ed25519- and SHA-256-verified before
-/// being written into the archive.
+/// Exports verified (Ed25519, SHA-256) portal components into an airgap bundle.
 #[allow(clippy::too_many_arguments)]
 pub async fn export_components_from_portal(
     client: &Client,
@@ -1238,8 +1232,7 @@ pub async fn export_components_from_portal(
     Ok(items.len())
 }
 
-/// Exports verified locally-installed raw components from `<state>/components/` into a portable
-/// `.tar.gz` archive. Every manifest signature and asset SHA-256 is verified before bundling.
+/// Bundles installed components after verifying signatures and hashes.
 pub fn export_components_from_cache(
     paths: &Paths,
     names: &[String],
@@ -1408,8 +1401,7 @@ struct BundleComponentParts {
     assets: BTreeMap<String, Vec<u8>>,
 }
 
-/// Imports an offline/airgap component bundle `.tar.gz`, re-verifying every Ed25519 manifest
-/// signature against `pubkey_bytes` and every asset SHA-256 before writing into `<state>/components/`.
+/// Imports an airgap bundle, re-verifying signatures and hashes.
 pub fn import_components(
     bundle_path: &Path,
     paths: &Paths,
@@ -2256,7 +2248,7 @@ mod tests {
             let mut header = Header::new_gnu();
             header.set_size(4);
             header.set_mode(0o755);
-            // Write raw `../tesserax` directly into the GNU name field (bytes 0..100).
+            // Write raw `../tesserax` into the GNU name field.
             let raw_bytes = header.as_mut_bytes();
             let bad = b"../tesserax";
             raw_bytes[..bad.len()].copy_from_slice(bad);
@@ -2809,7 +2801,7 @@ mod tests {
         .unwrap();
         assert_eq!(cached, bin_path);
 
-        // Tampered channel pointer signature must still fail closed even when cached.
+        // Tampered channel signatures fail closed even when cached.
         let mut bad_routes = BTreeMap::new();
         bad_routes.insert(
             "/dl/components/exlr8enc/stable.json".to_string(),

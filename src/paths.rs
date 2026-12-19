@@ -35,10 +35,7 @@ impl Paths {
         Ok(Self { root, install_mode })
     }
 
-    /// Resolves state dir for CLI commands that inspect a running or installed daemon
-    /// (`status`, `auth whoami`, `logs`): respects explicit `--state-dir`, otherwise checks the
-    /// user state dir (`port`, `daemon.log`, or non-empty `instances/`) first and falls
-    /// back to the system state dir when `<system>/port` or `<system>/daemon.log` exists.
+    /// State dir for inspecting daemons: explicit, else user, else system.
     pub fn resolve_cli_state_dir(explicit: Option<PathBuf>) -> Result<Self> {
         let detected_mode = detect_install_mode();
         if let Some(dir) = explicit {
@@ -63,10 +60,7 @@ impl Paths {
         ))
     }
 
-    /// Paths for commands that run `tesserax` as the invoking user (foreground `serve`, `run`).
-    /// A fallback to the daemon's system state dir stays only while this user can write its
-    /// recipe cache; otherwise weights and headers go to the user's own state dir instead of
-    /// failing on files owned by the service user.
+    /// Paths for running tesserax as this user, avoiding unwritable caches.
     pub fn for_local_run(self) -> Result<Self> {
         let user_dir = default_state_dir(InstallMode::User)?;
         Ok(local_run_paths(self, detect_install_mode(), user_dir))
@@ -100,8 +94,7 @@ impl Paths {
         self.root.join("weights_dir")
     }
 
-    /// Returns the configured external Tessera recipes/weights cache directory and its source
-    /// (`"env"` for `KINDLING_WEIGHTS_DIR`, `"config"` for `<state>/weights_dir`), if any.
+    /// External Tessera cache dir and its source (`env`/`config`).
     pub fn configured_weights_dir(&self) -> Option<(PathBuf, &'static str)> {
         if let Ok(env_val) = std::env::var(WEIGHTS_DIR_ENV) {
             let trimmed = env_val.trim();
@@ -240,7 +233,7 @@ impl Paths {
         self.root.join("loader")
     }
 
-    /// Scratch recipes used to fetch pinned downloads. Weights live in `recipes_hf_dir`.
+    /// Scratch recipes for pinned downloads; weights use `recipes_hf_dir`.
     pub fn downloads_dir(&self) -> PathBuf {
         self.root.join("downloads")
     }
@@ -412,7 +405,7 @@ pub fn bin_name(stem: &str) -> String {
     format!("{stem}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// Sets Unix permission bits; Windows has no equivalent, so it is a no-op.
+/// Sets Unix permission bits; no-op on Windows.
 pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -426,7 +419,7 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     }
 }
 
-/// Sets the creation mode on `opts` on Unix; no-op on Windows.
+/// Sets `opts` creation mode; no-op on Windows.
 pub fn create_mode(opts: &mut OpenOptions, mode: u32) {
     #[cfg(unix)]
     {
@@ -439,7 +432,7 @@ pub fn create_mode(opts: &mut OpenOptions, mode: u32) {
     }
 }
 
-/// True for a regular file that can be run: any execute bit on Unix, any file on Windows.
+/// Regular file with an execute bit (any file on Windows).
 pub fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -452,8 +445,7 @@ pub fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// Atomically points directory link `link` at `target` (relative to `link`'s parent):
-/// a symlink swapped by rename on Unix, a junction swapped via a sibling `.old` on Windows.
+/// Atomically retargets `link`: symlink rename, or Windows junction swap.
 pub fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
     let parent = link.parent().unwrap_or_else(|| Path::new("."));
     let name = link
@@ -491,7 +483,7 @@ pub fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Atomically writes `data` to `path` via a sibling `.part` file and rename.
+/// Atomically writes `path` via a sibling `.part` and rename.
 pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -598,21 +590,18 @@ fn dir_writable(dir: &Path) -> bool {
     ok
 }
 
-/// True when a root process writes into a directory owned by someone else (a system state dir
-/// owned by the service user), where the files it creates must be handed to that owner.
+/// True when root writes into another user's (service) dir.
 pub fn root_in_foreign_dir(euid: u32, dir_uid: u32) -> bool {
     euid == 0 && dir_uid != 0
 }
 
-/// Owner `(uid, gid)` for files that `euid` writes into a directory owned by `dir_uid`:
-/// the service user when root writes into that user's state dir, otherwise no change.
+/// New file `(uid, gid)`: dir owner's when root writes.
 #[cfg(unix)]
 fn handoff_owner(euid: u32, dir_uid: u32, svc: Option<(u32, u32)>) -> Option<(u32, u32)> {
     svc.filter(|(uid, _)| root_in_foreign_dir(euid, dir_uid) && *uid == dir_uid)
 }
 
-/// Chowns `part` to the service user when root is writing into the service user's directory,
-/// so the unprivileged daemon can still read the file after the rename.
+/// Chowns `part` so the service daemon can read.
 #[cfg(unix)]
 fn hand_off_to_service_user(part: &fs::File, dest: &Path) -> Result<()> {
     use nix::unistd::{Gid, Uid, User, fchown, geteuid};
@@ -649,17 +638,16 @@ fn hand_off_to_service_user(part: &fs::File, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Why the machine token cannot be used by the daemon even though the file exists.
+/// Why the daemon can't use an existing machine token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenProblem {
-    /// Owned by a different user than the one the daemon runs as.
+    /// Owned by someone other than the daemon's user.
     WrongOwner { owner_uid: u32, expected_uid: u32 },
-    /// Owned by the expected user but not readable by it (bad mode).
+    /// Right owner, but mode denies reading.
     Unreadable,
 }
 
-/// Checks `<state>/token` for the failure that makes the daemon fall back to standalone mode.
-/// A token owned by the service user is healthy even when this process cannot read it.
+/// Finds token faults forcing standalone. Unreadable-by-others is healthy.
 #[cfg(unix)]
 pub fn token_problem(paths: &Paths) -> Option<TokenProblem> {
     use nix::unistd::{User, geteuid};
@@ -691,7 +679,7 @@ fn token_problem_at(path: &Path, euid: u32, expected_uid: u32) -> Option<TokenPr
             expected_uid,
         });
     }
-    // Only the owner's own read says anything: other users are denied by design.
+    // Only the owner's read bit matters; others are denied.
     if metadata.mode() & 0o400 == 0
         || (euid == expected_uid
             && fs::File::open(path)
@@ -764,13 +752,13 @@ mod tests {
 
         let fallback = Paths::with_root(system_dir.clone(), InstallMode::System);
         let resolved = local_run_paths(fallback, InstallMode::User, user_dir.clone());
-        // Root ignores mode bits; the fallback only applies when the cache really is read-only.
+        // Root ignores mode bits, so require truly read-only caches.
         if read_only {
             assert_eq!(resolved.root(), user_dir.as_path());
             assert_eq!(resolved.install_mode(), InstallMode::User);
         }
 
-        // The service user itself and explicit user paths keep their dirs.
+        // Service user and explicit paths keep their dirs.
         let service = Paths::with_root(system_dir.clone(), InstallMode::System);
         assert_eq!(
             local_run_paths(service, InstallMode::System, user_dir.clone()).root(),
@@ -874,7 +862,7 @@ mod tests {
     fn root_hands_files_only_to_the_service_user_owning_the_dir() {
         let svc = Some((300, 301));
         assert_eq!(handoff_owner(0, 300, svc), Some((300, 301)));
-        // Not root, root-owned dir (user-mode root install), or a dir owned by someone else.
+        // No handoff: non-root, root-owned dir, or other owner.
         assert_eq!(handoff_owner(1000, 300, svc), None);
         assert_eq!(handoff_owner(0, 0, svc), None);
         assert_eq!(handoff_owner(0, 1000, svc), None);
@@ -913,12 +901,12 @@ mod tests {
                 expected_uid: me + 1
             })
         );
-        // The service user owns it; an unprivileged caller is denied by mode, which is healthy.
+        // Mode bits deny unprivileged callers, which is healthy.
         assert_eq!(token_problem_at(&token, me + 1, me), None);
 
         fs::set_permissions(&token, fs::Permissions::from_mode(0o000)).unwrap();
         if fs::File::open(&token).is_err() {
-            // Root bypasses mode bits, so this half only runs for unprivileged test users.
+            // Root bypasses mode bits, so only unprivileged users run this.
             assert_eq!(
                 token_problem_at(&token, me, me),
                 Some(TokenProblem::Unreadable)

@@ -1,5 +1,4 @@
-//! A recipe key the installed engine advertises works with no cli release.
-//! Own test binary: it replaces the process-wide engine surface.
+//! New engine recipe keys work. Own binary: replaces surface.
 #![cfg(unix)]
 
 use kindling::machine::use_engine;
@@ -37,10 +36,10 @@ async fn installed_engine_keys_are_the_allowlist() {
     use_engine(&bin, &paths).await;
     validate_recipe(&new_serve).unwrap();
     validate_recipe(&new_extra).unwrap();
-    // The engine is the authority: a key it no longer lists is rejected.
+    // Engine is authoritative: unlisted keys are rejected.
     assert!(validate_recipe(&released_only).is_err());
 
-    // A pre-schema-1 engine has no keys of its own (the tests then read the released file).
+    // Pre-schema-1 engines have no keys (released file is read).
     write(r#"{"env":[]}"#);
     use_engine(&bin, &paths).await;
     assert!(validate_recipe(&new_serve).is_err());

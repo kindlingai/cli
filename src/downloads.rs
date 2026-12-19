@@ -1,10 +1,4 @@
-//! Pinned Hugging Face downloads for a single PC.
-//!
-//! Pins arrive in `desired.downloads`. Each one is fetched with `tesserax fetch` into the same
-//! managed cache (`<state>/recipes/hf/<owner>/<name>/<revision>`) that instance launches use, so a
-//! launch of a downloaded revision reuses the files. Nothing here needs the model-loader, a peer
-//! or a second cache. The Hugging Face token is read from the local `hf_token` file by
-//! `tesserax` and never leaves this machine.
+//! Single-PC pinned HF downloads into the managed launch cache.
 
 use crate::guard::{
     DiskReader, check_live_disk_space, dir_size_bytes, parse_fetch_progress_line,
@@ -36,7 +30,7 @@ const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const MAX_LINE_BYTES: usize = 8192;
 const BACKOFF_SECS: [u64; 5] = [30, 60, 120, 300, 600];
 
-/// A pin from the portal. Unknown or missing fields fail validation, never the whole sync.
+/// A portal pin. Bad fields fail validation, never the sync.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DownloadPin {
     #[serde(default)]
@@ -109,7 +103,7 @@ pub fn is_revision(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// A PC pin is a full repo at an exact commit with no node or file filters.
+/// PC pins: whole repo, exact commit, no node/file filters.
 fn valid_pin(pin: &DownloadPin) -> bool {
     is_pin_id(&pin.id)
         && split_valid_weight_repo(&pin.repo).is_some()
@@ -131,8 +125,7 @@ pub fn in_use_revisions<'a>(
     set
 }
 
-/// Deletes `<root>/<segments...>` only when every component below `root` is a real directory.
-/// Returns whether something was removed. `root` itself may be a symlink (a relocated cache).
+/// Deletes only real directories below `root` (which may symlink).
 fn remove_cache_path(root: &Path, segments: &[&str]) -> Result<bool, &'static str> {
     let mut cur = root.to_path_buf();
     for seg in segments {
@@ -186,13 +179,12 @@ struct DiskRev {
     ready: bool,
 }
 
-/// Single-file, width and manifest markers cover only a subset of the pinned snapshot.
+/// Single-file, width and manifest markers mean partial snapshots.
 fn has_marker(rev_dir: &Path) -> bool {
     rev_dir.join(".complete").is_file() || rev_dir.join(".complete.nodraft").is_file()
 }
 
-/// True when every `(repo, revision)` is complete in the managed cache, so a launch of it can
-/// read the files directly.
+/// True when every `(repo, revision)` is complete for launch.
 pub fn revisions_cached(paths: &Paths, revisions: &[Key]) -> bool {
     revisions.iter().all(|(repo, rev)| {
         let Some((owner, name)) = split_valid_weight_repo(repo) else {
@@ -202,7 +194,7 @@ pub fn revisions_cached(paths: &Paths, revisions: &[Key]) -> bool {
     })
 }
 
-/// Revision directories (40-hex names) under the managed cache. Symlinks are never followed.
+/// Cached 40-hex revision directories, never following symlinks.
 fn scan_disk(paths: &Paths) -> Vec<DiskRev> {
     let root = paths.recipes_hf_dir();
     let mut out = Vec::new();
@@ -297,8 +289,7 @@ impl DownloadManager {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Replaces the pin set (when the portal sent one) and the in-use revisions. Never blocks on
-    /// disk or network; the background loop does the work.
+    /// Updates pins and in-use revisions without blocking; loop works.
     pub fn apply(&self, pins: Option<&[DownloadPin]>, in_use: BTreeSet<Key>) {
         {
             let mut st = self.lock();
@@ -337,7 +328,7 @@ impl DownloadManager {
         self.wake.notify_one();
     }
 
-    /// Repos that a legacy whole-repo delete must leave alone: selected pins and the active job.
+    /// Selected and active repos, spared by legacy whole-repo deletes.
     pub fn protected_repos(&self) -> BTreeSet<String> {
         let st = self.lock();
         let mut set: BTreeSet<String> = st.pins.iter().map(|p| p.repo.clone()).collect();
@@ -347,7 +338,7 @@ impl DownloadManager {
         set
     }
 
-    /// The last computed inventory. The first call computes it off the async threads.
+    /// Last inventory. The first call computes off async threads.
     pub async fn inventory(self: &Arc<Self>) -> DownloadInventory {
         if let Some(snap) = self.lock().snapshot.clone() {
             return snap;
@@ -415,7 +406,7 @@ impl DownloadManager {
         let removals = self.lock().removals.clone();
         for rm in removals {
             let key = (rm.repo.clone(), rm.revision.clone());
-            // A previous deletion may have taken long enough for a new desired state to arrive.
+            // Deletion can be slow: desired state may have changed.
             let manager = Arc::clone(self);
             let request = rm.clone();
             let status = tokio::task::spawn_blocking(move || {
@@ -472,7 +463,7 @@ impl DownloadManager {
         }
     }
 
-    /// Stops a download nobody wants any more and starts the next wanted one.
+    /// Stops unwanted downloads and starts the next wanted.
     fn schedule(self: &Arc<Self>, disk: &[DiskRev]) {
         let mut st = self.lock();
         let wanted: Vec<Key> = {
@@ -583,7 +574,7 @@ impl DownloadManager {
         let p2p = self.lock().p2p;
         let mut cmd = Command::new(&self.tesserax_bin);
         cmd.arg("--recipe").arg(&dir).arg("fetch");
-        // No loader store: the managed cache is the only store, and a token never reaches a loader.
+        // No loader store, so tokens never reach a loader.
         apply_tesserax_env(&mut cmd, &self.paths, None, None, p2p);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -646,7 +637,7 @@ impl DownloadManager {
                 }
             }
         };
-        // Drain before joining: a final burst can fill the bounded channel after child.wait().
+        // Drain before joining: final bursts can fill the channel.
         while let Some(line) = rx.recv().await {
             if tail.len() >= 20 {
                 tail.pop_front();
@@ -749,7 +740,7 @@ fn build_inventory(st: &State, disk: &[DiskRev]) -> DownloadInventory {
         .iter()
         .map(|p| (p.repo.clone(), p.revision.clone()))
         .collect();
-    // Selected and removal rows first so the row cap never hides what the portal asked for.
+    // Selected/removal rows first, so the cap never hides them.
     let mut keys: Vec<Key> = Vec::new();
     let mut seen = BTreeSet::new();
     for k in selected
@@ -816,7 +807,7 @@ fn build_inventory(st: &State, disk: &[DiskRev]) -> DownloadInventory {
             });
         } else {
             for rm in removals {
-                // A removal not evaluated yet reports blocked rather than a guess.
+                // Unevaluated removals report blocked, not a guess.
                 let status = st
                     .removal_status
                     .get(&rm.id)

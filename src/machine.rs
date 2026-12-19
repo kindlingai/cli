@@ -51,15 +51,7 @@ pub fn is_supported_gpu_backend(backend: &str) -> bool {
     matches!(backend, "cuda" | "rocm" | "metal" | "intel")
 }
 
-/// Lightweight native backend auto-detection that works before `tesserax` is installed.
-///
-/// - macOS arm64 -> `"metal"`
-/// - Linux:
-///   - `/dev/nvidia*` or `/usr/bin/nvidia-smi` -> `"cuda"`
-///   - `/dev/kfd` -> `"rocm"`
-///   - `/dev/dri/renderD*` with Intel PCI vendor `0x8086` -> `"intel"`
-///   - fallback -> `"host"`
-/// - Other OS/arch -> `"host"`
+/// Detects `metal`, `cuda`, `rocm`, `intel` or `host` without tesserax.
 pub fn detect_backend_native() -> &'static str {
     detect_backend_from_fs(
         std::env::consts::OS,
@@ -215,7 +207,7 @@ pub const GPU_ENV_PASS_THROUGH: &[&str] = &[
     "SYCL_CACHE_PERSISTENT",
 ];
 
-/// Variables a Windows child needs to start (loader, temp dir, shell lookups); everything else is dropped.
+/// Variables a Windows child needs to start; rest dropped.
 pub const WINDOWS_ENV_PASS_THROUGH: &[&str] = &[
     "SystemRoot",
     "SystemDrive",
@@ -230,8 +222,7 @@ pub const WINDOWS_ENV_PASS_THROUGH: &[&str] = &[
     "ProgramData",
 ];
 
-/// Clears the child's environment and sets the minimum every managed child gets:
-/// `HOME`, a system-only `PATH`, and on Windows the pass-through list plus `USERPROFILE`.
+/// Clears the child env, keeping `HOME` and system `PATH`.
 pub fn apply_base_env(cmd: &mut std::process::Command, home: &Path) {
     cmd.env_clear();
     cmd.env("HOME", home);
@@ -261,14 +252,12 @@ pub fn apply_gpu_env_passthrough(cmd: &mut Command) {
     }
 }
 
-/// Peer-to-peer transfer policy propagated to `tesserax` child processes via environment variables.
+/// P2P policy passed to `tesserax` children via env vars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct P2pEnv {
-    /// Whether peer-to-peer downloads are enabled (default: `true`).
-    /// When `false`, sets `TESSERA_NO_P2P=1`.
+    /// Default `true`; `false` sets `TESSERA_NO_P2P=1`.
     pub p2p: bool,
-    /// Whether seeding verified peer-to-peer files is enabled (default: `false`).
-    /// When `true`, sets `TESSERA_P2P_SEED=1`.
+    /// Default `false`; `true` sets `TESSERA_P2P_SEED=1`.
     pub p2p_seed: bool,
 }
 
@@ -312,8 +301,7 @@ impl P2pEnv {
         }
     }
 
-    /// Reads peer-to-peer policy from persisted state (`desired.json` when Portal-linked,
-    /// `local.toml` in standalone mode), then overlays explicit CLI flags.
+    /// Persisted P2P policy (`desired.json`/`local.toml`), overlaid by CLI flags.
     pub fn from_paths(paths: &Paths, no_p2p_flag: bool, p2p_seed_flag: bool) -> Self {
         let (settings_p2p, settings_p2p_seed) = if crate::local_state::is_linked(paths) {
             crate::sync::load_persisted_desired(paths)
@@ -404,9 +392,7 @@ async fn run_cli_json(bin: &Path, home: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Asks an engine for its routes and allowed recipe keys with one `tesserax --cli-json` call.
-/// An engine older than schema 1, or one that fails to answer, gives
-/// [`EngineSurface::without_engine`](crate::surface::EngineSurface::without_engine).
+/// Engine surface from `--cli-json`; old or failing engines: none.
 pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::EngineSurface {
     use crate::surface::EngineSurface;
 
@@ -426,9 +412,7 @@ pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::E
     }
 }
 
-/// Makes `bin` the engine whose routes the proxy serves and whose recipe keys
-/// [`crate::recipe::validate_recipe`] accepts. Call it before validating or routing: it asks the
-/// engine again only when the binary has changed, so an upgraded engine is picked up.
+/// Adopts `bin` for routes and recipe keys, re-asking if changed.
 pub async fn use_engine(bin: &Path, paths: &Paths) {
     type Stamp = (PathBuf, Option<std::time::SystemTime>, u64);
     static ASKED: std::sync::Mutex<Option<Stamp>> = std::sync::Mutex::new(None);
@@ -456,7 +440,7 @@ async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
         env: Vec<String>,
     }
 
-    // Resolve the current junction once so the probe and launch target the same build.
+    // Resolve the junction once: probe and launch same build.
     let bin = bin
         .canonicalize()
         .context("cannot resolve tesserax; pass its full path")?;
@@ -549,7 +533,7 @@ pub fn disk_free_bytes(path: &Path) -> u64 {
     .unwrap_or(0)
 }
 
-/// Picks the value of the mount point that is the longest prefix of `path`.
+/// Value of the longest mount point prefixing `path`.
 #[cfg(any(windows, test))]
 fn longest_mount<'a, T>(path: &Path, mounts: impl Iterator<Item = (&'a Path, T)>) -> Option<T> {
     mounts
@@ -672,7 +656,7 @@ mod tests {
         );
         assert_eq!(routes.matches("/v1/chat/completions"), None);
 
-        // Pre-schema-1 engines, and engines that fail, have no routes of their own.
+        // Old or failing engines have no routes of their own.
         for body in [r#"echo '{"env":[]}'"#, "exit 1"] {
             write(body);
             let routes = read_workload_routes(&bin, &paths).await;
@@ -869,7 +853,7 @@ mod tests {
                 p2p_seed: true,
             }
         );
-        // CLI --no-p2p overrides seeding from local.toml unless --p2p-seed is also passed.
+        // --no-p2p overrides local.toml seeding unless --p2p-seed also passed.
         assert_eq!(
             P2pEnv::from_paths(&paths, true, false),
             P2pEnv {

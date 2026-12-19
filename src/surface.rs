@@ -1,19 +1,10 @@
-//! Tessera's machine-readable surface, as printed by `tesserax --cli-json`.
-//!
-//! Tessera owns the facts this module exposes: which HTTP routes belong to which workload, which
-//! routes generate text, and which `[serve]` and `[weights.extra]` keys a shared recipe may set.
-//! The cli asks the installed engine with `tesserax --cli-json`
-//! ([`crate::machine::read_engine_surface`]) and ships no copy of the answer. A process with no
-//! engine to ask (the operator, tests) names a `cli.json` file in [`CLI_JSON_ENV`]; without one
-//! there are no routes and no recipe key is allowed.
-//!
-//! Do not copy these lists anywhere else in the cli: read them from here.
+//! Routes and recipe keys from `tesserax --cli-json`. Never copy.
 
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-/// Path of a `cli.json` to use when there is no engine to ask.
+/// `cli.json` path to use without an engine.
 pub const CLI_JSON_ENV: &str = "KINDLING_TESSERA_CLI_JSON";
 
 /// First `cli.json` schema that carries `routes`, `backends` and `recipe`.
@@ -56,12 +47,12 @@ fn parse_surface(bytes: &[u8]) -> Option<RawSurface> {
 /// One engine route that belongs to a workload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkloadRoute {
-    /// Route label used for routing and metrics: the engine path without a trailing `/`.
+    /// Engine path without trailing `/`, for routing and metrics.
     pub route: String,
-    /// The engine path ends in `/`, so it also serves every sub-path of `route`.
+    /// Trailing `/`: also serves every sub-path of `route`.
     pub prefix: bool,
     pub workload: String,
-    /// Text generation whose decode time and time to first token are tracked.
+    /// Text generation, with decode time and TTFT tracked.
     pub generation: bool,
 }
 
@@ -72,8 +63,7 @@ pub struct WorkloadRoutes {
 }
 
 impl WorkloadRoutes {
-    /// Reads `routes` from `tesserax --cli-json` output. `None` when the output is not JSON or
-    /// predates schema 1, so the caller falls back to [`WorkloadRoutes::without_engine`].
+    /// Parses `routes`; `None` if not JSON or pre-schema-1.
     pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
         let raw = parse_surface(bytes)?;
         Some(Self::from_raw(raw.routes?))
@@ -94,7 +84,7 @@ impl WorkloadRoutes {
             } else {
                 r.path
             };
-            // One path can be listed once per method; the proxy routes on the path alone.
+            // Methods repeat paths; the proxy routes on path alone.
             match routes
                 .iter_mut()
                 .find(|e| e.route == route && e.prefix == prefix)
@@ -116,7 +106,7 @@ impl WorkloadRoutes {
         &EngineSurface::without_engine().routes
     }
 
-    /// `(workload, route)` for a request path: an exact route first, else the longest prefix route.
+    /// `(workload, route)`: exact match first, else longest prefix.
     pub fn matches(&self, path: &str) -> Option<(&str, &str)> {
         let exact = self.routes.iter().find(|r| !r.prefix && r.route == path);
         let prefixed = || {
@@ -152,7 +142,7 @@ impl WorkloadRoutes {
     }
 }
 
-/// Keys a shared (remote) recipe may set, from the `recipe` block of `cli.json`.
+/// Keys shared recipes may set (`recipe` block of `cli.json`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeKeys {
     /// `[serve]` keys: Tessera's `REMOTE_ALLOW` plus `REMOTE_CHECKED`, whose values are checked.
@@ -205,9 +195,7 @@ pub struct EngineSurface {
 }
 
 impl EngineSurface {
-    /// Parses `routes` and `recipe` from a single `tesserax --cli-json` output.
-    /// Returns `None` when the output is not valid JSON or predates schema 1 (or carries neither
-    /// `routes` nor `recipe`), so the caller falls back to [`EngineSurface::without_engine`].
+    /// `None` if not JSON, pre-schema-1, or lacking both blocks.
     pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
         let raw = parse_surface(bytes)?;
         if raw.routes.is_none() && raw.recipe.is_none() {
@@ -224,8 +212,7 @@ impl EngineSurface {
         Some(Self { routes, recipe })
     }
 
-    /// Surface of the installed engine once it has been asked,
-    /// [`EngineSurface::without_engine`] before that.
+    /// Installed engine's surface, or [`EngineSurface::without_engine`] before asking.
     pub fn current() -> std::sync::Arc<Self> {
         let current = CURRENT.read().unwrap_or_else(|e| e.into_inner());
         current
@@ -237,7 +224,7 @@ impl EngineSurface {
         *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(surface));
     }
 
-    /// The surface with no engine to ask: the file named in [`CLI_JSON_ENV`], else empty.
+    /// Without an engine: the [`CLI_JSON_ENV`] file, else empty.
     pub fn without_engine() -> &'static Self {
         static SURFACE: LazyLock<EngineSurface> = LazyLock::new(|| {
             let empty = || EngineSurface {

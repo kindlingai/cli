@@ -456,7 +456,7 @@ fn recipe_vectors_ok_and_bad() {
         "expected at least 44 bad recipe vectors, got {bad_count}"
     );
 
-    // managed.txt names bad vectors that only managed readers reject; each must exist.
+    // Managed-only bad vectors in managed.txt must exist.
     let managed = fs::read_to_string(base.join("managed.txt")).expect("read managed.txt");
     let managed: Vec<&str> = managed
         .lines()
@@ -471,7 +471,7 @@ fn recipe_vectors_ok_and_bad() {
         );
     }
 
-    // Verify profile repos are collected into ValidatedRecipe.repos and strict edge cases fail.
+    // Profile repos join `repos`; strict edge cases fail.
     let profile_repos = validate_recipe(
         r#"
 name = "multi-repo-profile"
@@ -608,7 +608,7 @@ fn machine_json_nullable_device_free_and_unsupported() {
     let cpu_probe = parse_machine_json(cpu_json, "cpu-box".to_string()).expect("parse cpu json");
     assert!(!cpu_probe.supported);
 
-    // Canonical Tessera CPU (`host`) backend is supported for serving, not GPU Campfire encoding.
+    // CPU `host` backend serves, but no GPU Campfire encoding.
     let host_json = r#"{"os":"linux","arch":"x86_64","device":"CPU","backend":"host","device_arch":"cpu","driver":"","shares_host_memory":true,"device_memory_gb":32.0,"device_free_gb":16.0,"host_memory_gb":32.0,"host_available_gb":16.0}"#;
     let host_probe =
         parse_machine_json(host_json, "host-box".to_string()).expect("parse host json");
@@ -723,8 +723,7 @@ async fn proxy_sse_dual_routing_single_default_404_and_auth_stripping() {
 
     wait_for_models(&client, proxy_port, &["alpha"]).await;
 
-    // 1. Single instance used WITHOUT a `model` field; client Authorization and x-api-key stripped;
-    //    SSE chunks arrive incrementally.
+    // 1. No `model` field; auth stripped; SSE streams incrementally.
     let mut resp = client
         .post(format!("http://127.0.0.1:{proxy_port}/v1/chat/completions"))
         .header(AUTHORIZATION, "Bearer client-secret-must-be-stripped")
@@ -815,7 +814,7 @@ async fn proxy_sse_dual_routing_single_default_404_and_auth_stripping() {
         .unwrap();
     assert_eq!(status["linked"], true);
 
-    // 3. Add a second LLM instance (`beta`) and verify JSON `model` routing + 404 on unknown model.
+    // 3. Add `beta`: `model` routes, unknown is 404.
     let mut dual = initial;
     dual.instances
         .push(sample_instance("cccc2222dddd", "beta", 1));
@@ -1016,7 +1015,7 @@ async fn offline_restart_recovers_instance_from_desired_json() {
     wait_for_models(&client, proxy_port, &["offline-model"]).await;
     assert!(state_dir.join("desired.json").exists());
 
-    // The portal must see readiness before the next heartbeat, even without a WebSocket.
+    // Readiness must reach portal before next heartbeat, sans WebSocket.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if portal.sync_payloads().await.iter().any(|body| {

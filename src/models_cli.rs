@@ -48,7 +48,7 @@ pub struct WeightsDirStatus {
     pub source: String,
 }
 
-/// Reports the active Tessera weights/recipes cache directory and whether it is customized.
+/// The active Tessera cache directory and whether it's custom.
 pub fn weights_dir_status(paths: &Paths) -> WeightsDirStatus {
     let (custom, source) = match paths.configured_weights_dir() {
         Some((_, src)) => (true, src.to_string()),
@@ -62,10 +62,7 @@ pub fn weights_dir_status(paths: &Paths) -> WeightsDirStatus {
     }
 }
 
-/// Persists an existing Tessera recipes/weights cache directory at `<state>/weights_dir` so
-/// Kindling reuses downloaded weights without duplicating them. If `raw_path` points directly
-/// at the inner `hf/` directory (and has no nested `hf/`), normalizes to its parent directory
-/// and returns `normalized = true`.
+/// Persists an existing cache dir, normalizing inner `hf/` upward.
 pub fn set_weights_dir(paths: &Paths, raw_path: &Path) -> Result<(PathBuf, bool)> {
     if !raw_path.exists() {
         bail!("weights directory does not exist: {}", raw_path.display());
@@ -100,8 +97,7 @@ pub fn clear_weights_dir(paths: &Paths) -> Result<bool> {
     Ok(true)
 }
 
-/// Scans `<state>/weights`, `<state>/recipes/hf`, and `<state>/loader/models` and returns
-/// cached model entries with their disk sizes.
+/// Cached models and sizes from weights, recipes/hf and loader.
 pub fn list_cached_models(paths: &Paths) -> Vec<CachedModel> {
     let mut entries = Vec::new();
 
@@ -200,8 +196,7 @@ fn scan_weights_tree(root: &Path, source: &str, out: &mut Vec<CachedModel>) {
         if top_name.starts_with('.') {
             continue;
         }
-        // Check whether this directory contains nested repo subdirectories (owner/repo)
-        // vs direct weight files (single-level model folder).
+        // Nested `owner/repo` dirs, or a single-level model folder?
         let mut child_dirs = Vec::new();
         let mut has_files = false;
         if let Ok(children) = fs::read_dir(&top_path) {
@@ -242,7 +237,7 @@ fn scan_weights_tree(root: &Path, source: &str, out: &mut Vec<CachedModel>) {
     }
 }
 
-/// Validates a model repo target for deletion (either `owner/name` or a safe single segment).
+/// Accepts `owner/name` or one safe segment for deletion.
 fn parse_removable_repo(repo: &str) -> Result<(Option<&str>, &str)> {
     let trimmed = repo.trim().trim_end_matches('/');
     if trimmed.is_empty() || trimmed.contains("..") || trimmed.starts_with('/') {
@@ -277,8 +272,7 @@ fn in_use_local_repos(paths: &Paths) -> BTreeSet<String> {
     used
 }
 
-/// Removes cached weights for `repo` across `<state>/weights`, `<state>/recipes/hf`,
-/// `<state>/recipes/hf-headers`, and `<state>/loader/models`.
+/// Removes `repo` from weights, recipes/hf, hf-headers and loader.
 pub fn remove_cached_model(paths: &Paths, repo: &str, force: bool) -> Result<RemoveModelReport> {
     let (owner_opt, name) = parse_removable_repo(repo)?;
     let normalized = match owner_opt {
@@ -354,8 +348,7 @@ fn cleanup_empty_dir(dir: &Path) {
     }
 }
 
-/// Returns a clear, friendly error when peer-to-peer downloads are disabled and the recipe
-/// relies on peer-to-peer-only weights (no Hugging Face fallback).
+/// Friendly error when P2P is off but weights require it.
 pub fn check_p2p_required(recipe_toml: &str, p2p_enabled: bool, target: &str) -> Result<()> {
     if p2p_enabled {
         return Ok(());
@@ -437,9 +430,7 @@ async fn run_tesserax_fetch_checked(
     Ok(())
 }
 
-/// Pulls weights using `tesserax fetch`.
-/// Accepts a recipe ID, local recipe `.toml` / directory, pinned HF spec (`owner/name@<sha>`),
-/// or raw HF repo spec (`owner/name[@rev]`).
+/// `tesserax fetch` for a recipe ID/path or HF `repo[@rev]`.
 pub async fn pull_model(
     paths: &Paths,
     tesserax_bin: &Path,
@@ -507,10 +498,7 @@ pub fn set_hf_token(paths: &Paths, token: &str) -> Result<PathBuf> {
     Ok(token_path)
 }
 
-/// Reads a Hugging Face token from stdin. When stdin is a TTY, prompts on stderr
-/// and masks each typed or pasted character with `*`. When piped, reads one line
-/// silently so scripting (`printf '%s\n' "$HF_TOKEN" | kindling models hf-token set`)
-/// works without noise.
+/// Reads HF token: masked on TTY, silent when piped.
 pub fn read_hf_token_from_stdin(replacing: bool) -> Result<String> {
     if io::stdin().is_terminal() {
         let prompt = if replacing {
@@ -530,14 +518,13 @@ pub fn read_hf_token_from_stdin(replacing: bool) -> Result<String> {
     }
 }
 
-/// Reads a Hugging Face token from stdin and writes it to `<state>/hf_token` with mode `0600`.
+/// Reads an HF token into `<state>/hf_token` (mode `0600`).
 pub fn set_hf_token_from_stdin(paths: &Paths) -> Result<PathBuf> {
     let raw = read_hf_token_from_stdin(false)?;
     set_hf_token(paths, &raw)
 }
 
-/// Checks whether direct writes into `paths.root()` are permitted before prompting
-/// interactively, so users are never asked to paste a token only to hit permission denied.
+/// Checked before prompting, so tokens aren't pasted in vain.
 pub fn check_hf_token_writable(paths: &Paths, socket_permission_denied: bool) -> Result<()> {
     let root = paths.root();
     if !root.exists() {
@@ -619,7 +606,7 @@ fn read_hf_token_tty(prompt: &str) -> Result<String> {
     let stdin = io::stdin();
     let handle = stdin.as_raw_handle();
     let mut orig_mode: u32 = 0;
-    // SAFETY: `handle` is the live stdin console handle and `orig_mode` is writable.
+    // SAFETY: live stdin console handle, writable `orig_mode`.
     if unsafe { GetConsoleMode(handle, &mut orig_mode) } == 0 {
         return Err(io::Error::last_os_error()).context("failed to read console mode");
     }
@@ -636,7 +623,7 @@ fn read_hf_token_tty(prompt: &str) -> Result<String> {
     }
     impl Drop for ConsoleModeGuard {
         fn drop(&mut self) {
-            // SAFETY: restores the saved mode on the same stdin console handle.
+            // SAFETY: restores saved mode on the same console handle.
             unsafe {
                 let _ = SetConsoleMode(self.handle, self.orig_mode);
             }
@@ -676,9 +663,7 @@ fn read_byte<R: Read>(reader: &mut R) -> io::Result<Option<u8>> {
     }
 }
 
-/// Pure masked-line reader used in raw terminal mode: displays `prompt`, echoes `*` for
-/// each character typed or pasted, supports Backspace/Ctrl-U/Ctrl-C/Ctrl-D, and ignores
-/// ANSI escape sequences (including bracketed paste markers `\x1b[200~` / `\x1b[201~`).
+/// Raw-mode masked line reader: echoes `*`, ignores ANSI escapes.
 fn read_masked_token<R: Read, W: Write>(
     mut reader: R,
     mut writer: W,
@@ -819,7 +804,7 @@ pub fn hf_token_status(paths: &Paths) -> HfTokenStatus {
             if err.kind() == io::ErrorKind::PermissionDenied
                 && meta.as_ref().is_some_and(|m| m.is_file() && m.len() > 0) =>
         {
-            // Owned by the service user at 0600 and unreadable directly when the daemon is stopped.
+            // Service-owned 0600, unreadable directly when daemon is stopped.
             HfTokenStatus {
                 configured: true,
                 path: token_path,
@@ -845,7 +830,7 @@ fn mask_token(tok: &str) -> String {
     format!("{prefix}... ({} chars)", chars.len())
 }
 
-/// Removes `<state>/hf_token` if present. Returns `true` if a file was removed.
+/// Removes `<state>/hf_token`. `true` if it existed.
 pub fn clear_hf_token(paths: &Paths) -> Result<bool> {
     let token_path = paths.hf_token_file();
     match fs::remove_file(&token_path) {

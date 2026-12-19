@@ -425,7 +425,7 @@ fn bench_recipe_mode_emits_strict_json_writes_artifacts_and_cleans_up_tesserax()
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Stdout must parse as one strict kindling-bench-v1 JSON object (no leaked noisy lines).
+    // Stdout must be one strict kindling-bench-v1 JSON object.
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(
             "stdout was not strict JSON: {e}\nstdout:\n{}",
@@ -492,7 +492,7 @@ fn bench_recipe_mode_emits_strict_json_writes_artifacts_and_cleans_up_tesserax()
     );
     assert_eq!(parsed["artifacts"]["card_path"], card_out.to_str().unwrap());
 
-    // Confirm fake_tesserax actually ran and was cleanly terminated after bench exited.
+    // fake_tesserax must have run and been cleanly terminated.
     let pid: i32 = fs::read_to_string(&pid_file)
         .expect("server pid recorded")
         .trim()
@@ -516,7 +516,7 @@ async fn bench_endpoint_mode_and_recipes_bench_alias_work_without_tesserax() {
     let state_dir = root.join("state");
     let mock_realmark = write_mock_realmark(&root);
 
-    // Lightweight mock OpenAI server so endpoint mode exercises real HTTP without tesserax.
+    // Mock OpenAI server: real HTTP without tesserax.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let srv = tokio::spawn(async move {
@@ -545,8 +545,7 @@ async fn bench_endpoint_mode_and_recipes_bench_alias_work_without_tesserax() {
 
     let endpoint_url = format!("http://127.0.0.1:{port}/v1");
 
-    // Exercise `kindling recipes bench` alias + `KINDLING_REALMARK_BIN` + `KINDLING_OFFLINE=1`
-    // (proving tesserax is never needed or fetched in endpoint mode).
+    // Endpoint mode via `recipes bench` alias never needs tesserax.
     let output = tokio::process::Command::new(kindling_bin())
         .env("KINDLING_OFFLINE", "1")
         .env("KINDLING_REALMARK_BIN", &mock_realmark)

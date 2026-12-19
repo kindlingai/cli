@@ -281,7 +281,7 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         );
         assert!(validate_recipe(&toml).is_err(), "moe={bad_moe} must fail");
     }
-    // `parts` is in Tessera's REMOTE_ALLOW, so a shared recipe may set it; the rest are not.
+    // Shared recipes may set `parts` (Tessera's REMOTE_ALLOW).
     for forbidden in [
         "rank = 0",
         "peers = \"10.0.0.1:29500\"",
@@ -606,7 +606,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
         );
     }
 
-    // 2. Portal sets launch_at (1 second from now) on both daemons -> launch without restarting fetch.
+    // 2. Portal sets launch_at soon; launch without refetching.
     let launch_ts = (now_epoch_ms() / 1000) + 1;
     {
         let mut st = portal_state.lock().await;
@@ -621,7 +621,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
         }
     }
 
-    // Wait for rank 0 -> Running and follower -> Loading (with no RunningEndpoint on follower).
+    // Wait for rank 0 Running, follower Loading (no endpoint).
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let s0 = sup0.statuses().await;
@@ -648,7 +648,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
         "follower rank must never register a RunningEndpoint"
     );
 
-    // 3. Kill follower process -> both ranks fail with rank_exit and NO local restart.
+    // 3. Killing the follower fails both ranks, no restart.
     let follower_pid: u32 = fs::read_to_string(&follower_pid_file)
         .unwrap()
         .trim()
@@ -1041,8 +1041,7 @@ async fn ws_instant_control_wakes_sync_within_one_second_and_tears_down_on_revok
         .expect("WS client must connect when ws=true");
     assert!(sup.link_reports().await.is_some());
 
-    // Record current sync count, poke "sync" over WS, and assert next sync arrives within 1 s
-    // even though interval_s is 10 s!
+    // Poking "sync" must sync within 1s despite 10s interval.
     let before_count = sync_times.lock().await.len();
     let poke_sent = Instant::now();
     poke_tx.send("sync".to_string()).await.unwrap();
@@ -1060,7 +1059,7 @@ async fn ws_instant_control_wakes_sync_within_one_second_and_tears_down_on_revok
     }
     assert!(poke_sent.elapsed() < Duration::from_secs(1));
 
-    // Now simulate 401 machine_revoked and poke sync -> WS disconnects and net probe stops.
+    // A 401 machine_revoked poke disconnects WS and stops probing.
     revoked.store(true, Ordering::SeqCst);
     poke_tx.send("sync".to_string()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), ws_disconnected.notified())
@@ -1196,7 +1195,7 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
         other => panic!("expected HTTP 403, got {other:?}"),
     }
 
-    // 4. Valid subprotocol key + portal Origin -> 101 echo works and records /v1/realtime metric!
+    // 4. Valid key and portal Origin echo, recording metrics.
     let mut ok_req = ws_url.into_client_request().unwrap();
     ok_req.headers_mut().insert(
         SEC_WEBSOCKET_PROTOCOL,
@@ -1223,7 +1222,7 @@ async fn realtime_ws_proxy_echo_subprotocol_auth_origin_and_501() {
     let _ = ws.close(None).await;
     drop(ws);
 
-    // Wait briefly for close handler to record /v1/realtime metric with r2xx == 1.
+    // Wait for the close handler to record the metric.
     tokio::time::sleep(Duration::from_millis(150)).await;
     let pending = ctx.metrics.prepare_sync_buckets(now_epoch_ms()).await;
     let rt_route = pending
@@ -1274,8 +1273,7 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
         })
         .await;
 
-    // Daemon A: loopback mode with 1 local LLM (`local-llm`), a valid route to B,
-    // AND an off-LAN route (`203.0.113.5:8080`) that must be ignored.
+    // A: loopback, one local LLM, routes to B and off-LAN.
     ctx_a
         .status
         .as_ref()
@@ -1351,8 +1349,7 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // 1. GET /v1/models on A includes local card with kindling_workload, remote-llm with
-    //    kindling_machine & kindling_workload, and EXCLUDES off-lan-llm.
+    // 1. A's model list has remote-llm, never off-lan-llm.
     let models_a: Value = client
         .get(format!("http://127.0.0.1:{port_a}/v1/models"))
         .send()
@@ -1394,8 +1391,7 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
             .any(|m| m["id"] == "remote-llm")
     );
 
-    // 3. Stream chat reply for `remote-llm` through A -> B!
-    //    (A also has 1 local LLM, verifying model extraction is NOT skipped when remote routes exist.)
+    // 3. Stream `remote-llm` via A, despite A's local LLM.
     let resp = client
         .post(format!("http://127.0.0.1:{port_a}/v1/chat/completions"))
         .json(&json!({"model": "remote-llm", "messages": [{"role": "user", "content": "hi"}]}))
@@ -1413,7 +1409,7 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
     assert!(body.contains("\"model\":\"remote-llm\""));
     assert!(body.contains("[DONE]"));
 
-    // 4. Verify A recorded NO local metrics for the forwarded request, while B recorded it under `key_fleet`.
+    // 4. Metrics land on B (`key_fleet`), not A.
     tokio::time::sleep(Duration::from_millis(150)).await;
     let buckets_a = ctx_a.metrics.prepare_sync_buckets(now_epoch_ms()).await;
     assert!(
@@ -1456,7 +1452,7 @@ async fn lan_router_forwards_streams_rejects_bad_bearer_prevents_loops_and_ignor
     );
     let _ = loop_resp.text().await;
 
-    // Also test with 0 local candidates on A + X-Kindling-Forwarded -> 503 (never forwarded).
+    // No local candidates + X-Kindling-Forwarded: 503, never forwarded.
     ctx_a
         .status
         .as_ref()
@@ -1517,7 +1513,7 @@ async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
     let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 51234);
     let allowed_origin = portal_origin();
 
-    // 1. playground = true, LAN mode (to verify preflight needs NO key & 401 still gets CORS).
+    // 1. Playground + LAN: keyless preflight, 401 keeps CORS.
     ctx.status
         .as_ref()
         .unwrap()
@@ -1537,7 +1533,7 @@ async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
         })
         .await;
 
-    // Preflight from portal origin -> 204 with all required CORS headers, no key required.
+    // Portal preflight: 204 with CORS headers, no key.
     let preflight = handle_request(
         ctx.clone(),
         peer,
@@ -1628,7 +1624,7 @@ async fn playground_cors_preflight_responses_status_exemption_and_flag_off() {
             .is_none()
     );
 
-    // Foreign origin gets NO CORS headers on preflight or normal requests.
+    // Foreign origins never get CORS headers.
     let foreign_opt = handle_request(
         ctx.clone(),
         peer,

@@ -81,8 +81,7 @@ pub struct DirectMachineLinkResponse {
     pub adopted: Option<serde_json::Value>,
 }
 
-/// Warns when `link` runs as root against a state dir owned by the service user. The files it
-/// writes are handed to that user, but linking as the service user avoids root-owned leftovers.
+/// Root linking service state works but risks root-owned leftovers.
 pub fn warn_if_root_link(paths: &Paths) {
     #[cfg(unix)]
     {
@@ -103,8 +102,7 @@ pub fn warn_if_root_link(paths: &Paths) {
     let _ = paths;
 }
 
-/// Links this machine directly using an authenticated `kdu_*` user CLI token via
-/// `POST {portal_url}/api/v1/machines/link`.
+/// Links directly with a `kdu_*` user CLI token.
 pub async fn link_machine_with_user_token(
     client: &Client,
     portal_url: &str,
@@ -203,7 +201,7 @@ pub fn archive_local_config_adopted(paths: &Paths) -> Result<bool> {
     Ok(true)
 }
 
-/// Clears active instances from `<state>/local.toml` when `--replace` is chosen on link.
+/// Clears `local.toml` instances for `link --replace`.
 pub fn clear_local_config_instances(paths: &Paths) -> Result<usize> {
     let Some(mut cfg) = load_local_config(paths)? else {
         return Ok(0);
@@ -213,8 +211,7 @@ pub fn clear_local_config_instances(paths: &Paths) -> Result<usize> {
     Ok(cleared)
 }
 
-/// Removes machine-level Portal credentials and Portal desired state so the host returns
-/// to standalone mode without deleting cached weights or runtime components.
+/// Back to standalone, keeping cached weights and components.
 pub fn unlink_machine(paths: &Paths) -> Result<bool> {
     let mut removed_any = false;
     for path in [

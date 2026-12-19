@@ -566,7 +566,7 @@ async fn update_idle_wait_tracks_in_flight_and_wakes_on_now_override() {
     assert_eq!(idle.in_flight(), 1);
     assert_eq!(idle.idle_duration(), Duration::ZERO);
 
-    // Dropping the guard starts the idle timer; wait_until_idle completes after the window.
+    // Dropping the guard starts the idle window.
     let release_task = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(60)).await;
         drop(guard);
@@ -589,7 +589,7 @@ async fn update_idle_wait_tracks_in_flight_and_wakes_on_now_override() {
         start.elapsed()
     );
 
-    // Upgrading the directive to `now: true` interrupts a long idle wait immediately.
+    // Upgrading to `now: true` interrupts a long wait.
     let _busy = idle.begin();
     let mut update_rx2 = update_tx.subscribe();
     let wake_task = tokio::spawn(async move {
@@ -711,7 +711,7 @@ async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
 
-    // Spin up a server whose routes reference its own bound address.
+    // The server's routes reference its own address.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
@@ -810,7 +810,7 @@ async fn update_watcher_updates_tesserax_component_for_homebrew_and_npm() {
         .expect("tesserax component update should trigger clean restart");
         watcher.await.unwrap();
 
-        // Daemon binary symlink untouched for Homebrew/npm, while tesserax component updated to 0.7.0.
+        // Homebrew/npm: daemon untouched, tesserax component updated to 0.7.0.
         assert_eq!(
             fs::read_link(paths.current_dir()).unwrap(),
             PathBuf::from("versions/0.2.0")
@@ -929,7 +929,7 @@ async fn update_watcher_updates_tesserax_when_daemon_up_to_date_and_waits_for_id
         shutdown_rx.clone(),
     ));
 
-    // Wait briefly: tesserax downloads while active request is in flight, but restart waits until idle.
+    // tesserax downloads during the request; restart awaits idle.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
         !*shutdown_rx.borrow(),
@@ -1057,14 +1057,14 @@ fn mldsa87_update_cutover_bridge_and_key_rotation() {
         SignatureAlgorithm::MlDsa87
     );
 
-    // 3. ML-DSA-87 signature from rotated key #2 also verifies on the same keyring.
+    // 3. Rotated key #2 also verifies on this keyring.
     let sig2 = sign_manifest_mldsa87(&seed2, &manifest_bytes);
     assert_eq!(
         verify_manifest_signature(&manifest_bytes, &sig2, &bridge_keyring).unwrap(),
         SignatureAlgorithm::MlDsa87
     );
 
-    // 4. Untrusted ML-DSA-87 key and tampered manifest bytes must fail closed.
+    // 4. Untrusted key and tampered bytes fail closed.
     let bad_sig = sign_manifest_mldsa87(&attacker_seed, &manifest_bytes);
     assert!(verify_manifest_signature(&manifest_bytes, &bad_sig, &bridge_keyring).is_err());
 

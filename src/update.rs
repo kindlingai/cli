@@ -1,4 +1,4 @@
-// shortcut: no automatic rollback; staged by canary channel, add boot-health rollback before the fleet is large
+// shortcut: no auto rollback, add boot-health rollback as fleet grows
 
 use crate::components::{self, COMPONENT_TESSERAX, is_supported_component_backend};
 use crate::install_origin::{InstallOrigin, detect_install_origin};
@@ -53,9 +53,7 @@ impl SignatureAlgorithm {
     }
 }
 
-/// Set of trusted verifying keys accepted for release and component manifests.
-/// Accepts multiple ML-DSA-87 keys (for seamless rotation) plus optional legacy Ed25519 keys
-/// during the PQC cutover bridge.
+/// Trusted ML-DSA-87 keys (rotatable) plus optional legacy Ed25519.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseKeyring {
     pub mldsa87: Vec<Box<[u8; ML_DSA_87_PUBKEY_LEN]>>,
@@ -111,7 +109,7 @@ pub fn release_keyring() -> &'static ReleaseKeyring {
     &EMBEDDED_KEYRING
 }
 
-/// Deterministically derives a FIPS 204 ML-DSA-87 public key (2,592 bytes) from a 32-byte seed.
+/// Derives a FIPS 204 ML-DSA-87 public key from a seed.
 pub fn derive_mldsa87_pubkey(seed: &[u8; 32]) -> Box<[u8; ML_DSA_87_PUBKEY_LEN]> {
     let sk = MlDsaSigningKey::<MlDsa87>::from_seed(&Seed::from(*seed));
     let encoded = sk.verifying_key().encode();
@@ -120,8 +118,7 @@ pub fn derive_mldsa87_pubkey(seed: &[u8; 32]) -> Box<[u8; ML_DSA_87_PUBKEY_LEN]>
     out
 }
 
-/// Signs raw `manifest_bytes` deterministically with FIPS 204 ML-DSA-87 and formats as
-/// `ml-dsa-87:<base64>\n`.
+/// Signs deterministically, formatted `ml-dsa-87:<base64>\n`.
 pub fn sign_manifest_mldsa87(seed: &[u8; 32], manifest_bytes: &[u8]) -> String {
     let sk = MlDsaSigningKey::<MlDsa87>::from_seed(&Seed::from(*seed));
     let sig = ml_dsa::Signer::sign(&sk, manifest_bytes);
@@ -182,8 +179,7 @@ pub fn semver_gt(candidate: &str, current: &str) -> Result<bool> {
     Ok(cand > cur)
 }
 
-/// Verifies a manifest signature (`ml-dsa-87:<base64>` or legacy raw 64-byte base64 Ed25519)
-/// over the exact raw `manifest_bytes` against any trusted key in `keyring`.
+/// Verifies ML-DSA-87 or legacy Ed25519 signature with any key.
 pub fn verify_manifest_signature(
     manifest_bytes: &[u8],
     sig_text: &str,
@@ -230,7 +226,7 @@ pub fn verify_manifest_signature(
     bail!("manifest Ed25519 signature verification failed")
 }
 
-/// Verifies signature, parses manifest JSON, checks exact version match and strict semver increase.
+/// Verifies signature, exact version match and strict semver increase.
 pub fn parse_and_validate_manifest(
     manifest_bytes: &[u8],
     sig_b64: &str,
@@ -262,7 +258,7 @@ pub fn parse_and_validate_manifest(
     Ok(manifest)
 }
 
-/// Verifies SHA-256 of `data` against a 64-hex-char string using constant-time comparison.
+/// Constant-time SHA-256 check against 64 hex chars.
 pub fn verify_sha256_hex(data: &[u8], expected_hex: &str) -> Result<()> {
     let expected = decode_hex_32(expected_hex.trim())
         .context("invalid sha256 hex digest in release manifest")?;
@@ -297,10 +293,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Unpacks a verified `.tar.gz` release archive into a temporary staging dir and moves it
-/// into `<state>/versions/<version>/`. Supports both slim (`kindling` only) and legacy bundled
-/// (`kindling` + `tesserax`) archives. Only regular top-level files `kindling` and optional
-/// `tesserax` are allowed.
+/// Stages `kindling` (+ legacy `tesserax`), rejecting anything else.
 pub fn unpack_and_stage_version(
     paths: &Paths,
     version: &str,
@@ -397,8 +390,7 @@ fn extract_safe_top_level_name(path: &Path) -> Result<&'static str> {
     }
 }
 
-/// Atomically repoints `<state>/current` to `versions/<new_version>`, keeps the previous
-/// version directory (if any), and deletes older version directories.
+/// Repoints `current`, keeping only the new and previous versions.
 pub fn repoint_current_and_prune(paths: &Paths, new_version: &str) -> Result<()> {
     if !is_safe_version_name(new_version) {
         bail!("unsafe version name: {new_version}");
@@ -474,8 +466,7 @@ pub fn apply_verified_update(
     Ok(manifest)
 }
 
-/// Waits until `idle` has had zero in-flight requests for `window`.
-/// Returns `true` when ready to update, or `false` if interrupted by `shutdown` or `update_rx` change.
+/// Waits for `window` idle. False if shutdown or update changes.
 pub async fn wait_until_idle(
     idle: &IdleTracker,
     window: Duration,
@@ -495,7 +486,7 @@ pub async fn wait_until_idle(
         tokio::select! {
             _ = tokio::time::sleep(sleep_dur) => {}
             _ = update_rx.changed() => {
-                // Re-evaluate directive in caller (e.g., cancelled or upgraded to `now: true`).
+                // Caller re-reads the directive (cancelled, or `now: true`).
                 return false;
             }
             _ = shutdown.changed() => {
@@ -617,7 +608,7 @@ pub enum CliUpdateOutcome {
     },
 }
 
-/// Fetches and Ed25519-verifies the latest release manifest for `channel` from `portal_url`.
+/// Fetches and verifies the channel's latest release manifest.
 pub async fn fetch_latest_manifest(
     client: &Client,
     portal_url: &str,
@@ -660,8 +651,7 @@ pub async fn fetch_latest_manifest(
     Ok((manifest_bytes, sig_b64, manifest))
 }
 
-/// Origin-aware CLI update handler for `kindling update`.
-/// Never overwrites Homebrew, npm, or externally-managed binaries.
+/// `kindling update`; never overwrites Homebrew, npm or external binaries.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_cli_update(
     client: &Client,
@@ -750,10 +740,7 @@ pub async fn run_cli_update(
     })
 }
 
-/// Watches update directives emitted by the sync loop, waits for idle unless `now`,
-/// applies the verified update, stops running instances, and triggers clean daemon exit 0.
-/// For package-manager or externally-managed installs, binary self-replacement is skipped while
-/// signed `<state>/components/` updates remain active.
+/// Applies updates when idle; package installs only update components.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_update_watcher(
     client: Client,
