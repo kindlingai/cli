@@ -23,14 +23,12 @@ fn listen_per_os() {
         "unix:model-loader.sock"
     };
     assert_eq!(args[i + 1], want);
-    assert!(
-        args.windows(2)
-            .any(|w| w == ["--selection", "selection.toml"])
-    );
-    assert!(
-        args.windows(2)
-            .any(|w| w == ["--min-free", DEFAULT_LOADER_MIN_FREE])
-    );
+    for pair in [
+        ["--selection", "selection.toml"],
+        ["--min-free", DEFAULT_LOADER_MIN_FREE],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
+    }
     assert!(!args.iter().any(|a| a == "--no-p2p"));
     assert!(!args.iter().any(|a| a == "--p2p-seed"));
 }
@@ -106,16 +104,10 @@ fn catalog_matches_schema() {
     assert_eq!(catalog.models.len(), 2);
     assert_eq!(catalog.models[0].name, "Qwen--Qwen3-0.6B");
     assert_eq!(catalog.models[0].revision, rev1);
-    assert_eq!(
-        catalog.models[0].source.kind.as_deref(),
-        Some("huggingface")
-    );
-    assert_eq!(
-        catalog.models[0].source.repo.as_deref(),
-        Some("Qwen/Qwen3-0.6B")
-    );
-    assert_eq!(catalog.models[0].source.magnet, None);
-
+    let source = &catalog.models[0].source;
+    assert_eq!(source.kind.as_deref(), Some("huggingface"));
+    assert_eq!(source.repo.as_deref(), Some("Qwen/Qwen3-0.6B"));
+    assert_eq!(source.magnet, None);
     assert_eq!(catalog.models[1].name, "Qwen--Qwen3-Draft");
     assert_eq!(catalog.models[1].revision, rev2);
 

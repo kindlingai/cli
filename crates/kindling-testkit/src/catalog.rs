@@ -131,3 +131,36 @@ pub fn peer_routes() -> RouterSpec {
         ],
     }
 }
+
+pub fn mentat_network(bind: &str, peers: &[&str]) -> kindling_core::proto::DesiredMentat {
+    kindling_core::proto::DesiredMentat {
+        version: "0.28.0".into(),
+        bind: bind.into(),
+        port: 6379,
+        http_port: None,
+        universe: None,
+        peers: peers.iter().map(|s| s.to_string()).collect(),
+        secret: "test-secret".into(),
+    }
+}
+
+pub async fn spoof_peer(
+    reply: impl FnOnce(&str) -> String + Send + 'static,
+) -> (std::net::SocketAddrV4, tokio::task::JoinHandle<()>) {
+    use tokio::net::UdpSocket;
+    let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let std::net::SocketAddr::V4(addr) = target.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let task = tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        if let Ok((n, src)) = target.recv_from(&mut buf).await
+            && let Ok(msg) = std::str::from_utf8(&buf[..n])
+            && let Some(nonce) = msg.trim().strip_prefix("KDP1 ")
+        {
+            let _ = sender.send_to(reply(nonce).as_bytes(), src).await;
+        }
+    });
+    (addr, task)
+}

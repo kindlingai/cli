@@ -1,5 +1,3 @@
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::Signer;
 use kindling_components::{
     components::*,
     update::{ReleaseKeyring, derive_mldsa87_pubkey},
@@ -20,18 +18,7 @@ async fn installs_any_platform() {
     let path = "/dl/components/realmark/v19/any/ripal.py";
     let asset = ("any", path, "ripal.py");
     let mut routes = binary_routes(&base_url, &key, spec, asset, payload);
-    let ptr_bytes = serde_json::to_vec(&ComponentChannelPointer {
-        name: COMPONENT_REALMARK.to_string(),
-        version: "v19".to_string(),
-    })
-    .unwrap();
-    let ptr_sig = STANDARD.encode(key.sign(&ptr_bytes).to_bytes());
-    routes.insert("/dl/components/realmark/stable.json".to_string(), ptr_bytes);
-    routes.insert(
-        "/dl/components/realmark/stable.json.sig".to_string(),
-        ptr_sig.into_bytes(),
-    );
-
+    sign_channel(&mut routes, &key, spec);
     let server = serve_routes(listener, routes);
 
     let target = ("darwin-arm64", "metal");
@@ -196,7 +183,12 @@ async fn bad_assets_rejected() {
         ("name-mismatch", "model-loader", "v1"),
         ("version-mismatch", "exlr8enc", "v2"),
     ] {
-        reject_mismatch(&client, &key, &ring, label, name, ver).await;
+        let (root, paths) = temp_paths(label);
+        let path = "/dl/components/exlr8enc/v1/manifest.json";
+        let (url, server) = empty_manifest(&key, name, ver, path).await;
+        assert_rejected(&client, &ring, &paths, &url, "cuda", false).await;
+        server.abort();
+        let _ = fs::remove_dir_all(root);
     }
 }
 
@@ -263,7 +255,6 @@ async fn accepts_mldsa87_signatures() {
     let _ = fs::remove_dir_all(root);
 }
 
-use ed25519_dalek::SigningKey;
 use kindling_core::paths::Paths;
 use std::path::Path;
 pub fn assert_binary(path: &Path, expected: &[u8]) {
@@ -349,35 +340,18 @@ pub async fn assert_rejected(
     assert!(!has_any_installed_file(&paths.components_dir()));
 }
 
-pub async fn reject_mismatch(
-    client: &Client,
-    key: &SigningKey,
-    pubkey: &ReleaseKeyring,
-    label: &str,
-    name: &str,
-    version: &str,
-) {
-    let (root, paths) = temp_paths(label);
-    let manifest = ComponentManifest {
-        name: name.to_string(),
-        version: version.to_string(),
-        assets: BTreeMap::new(),
+fn has_any_installed_file(dir: &std::path::Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
     };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-    let sig_b64 = STANDARD.encode(key.sign(&manifest_bytes).to_bytes());
-    let mut routes = BTreeMap::new();
-    routes.insert(
-        "/dl/components/exlr8enc/v1/manifest.json".to_string(),
-        manifest_bytes,
-    );
-    routes.insert(
-        "/dl/components/exlr8enc/v1/manifest.json.sig".to_string(),
-        sig_b64.into_bytes(),
-    );
-    let (base_url, srv) = spawn_mock_server(routes).await;
-    assert_rejected(client, pubkey, &paths, &base_url, "cuda", false).await;
-    srv.abort();
-    let _ = fs::remove_dir_all(&root);
+    for entry in entries.flatten() {
+        if entry.file_name() == ".lock" {
+            continue;
+        }
+        let p = entry.path();
+        if p.is_file() || (p.is_dir() && has_any_installed_file(&p)) {
+            return true;
+        }
+    }
+    false
 }
-
-use std::collections::BTreeMap;

@@ -1,38 +1,8 @@
 use super::*;
 use crate::components::repoint_component_current;
-use crate::paths::{InstallMode, Paths, TESSERAX_BIN};
+use crate::paths::TESSERAX_BIN;
+use kindling_testkit::assets::{binary_paths as temp_paths, engine_file as install, write_exec};
 use std::fs;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn temp_paths(label: &str) -> (PathBuf, Paths) {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-lib-test-{label}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    let paths = Paths::with_root(dir.join("state"), InstallMode::User);
-    paths.ensure_layout().unwrap();
-    (dir, paths)
-}
-
-fn write_exec(path: PathBuf) -> PathBuf {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(&path, b"#!/bin/sh\necho ok\n").unwrap();
-    paths::set_mode(&path, 0o755).unwrap();
-    path
-}
-
-fn install(paths: &Paths, version: &str) -> PathBuf {
-    let bin = paths
-        .component_version_dir("tesserax", version)
-        .join(TESSERAX_BIN);
-    write_exec(bin)
-}
 
 #[test]
 fn bin_precedence_order() {

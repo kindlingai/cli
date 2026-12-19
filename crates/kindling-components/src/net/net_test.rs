@@ -71,37 +71,14 @@ async fn udp_rejects_invalid() {
         let got = probe_peer_once(ip, target, id, secret, Duration::from_millis(ms)).await;
         assert_eq!(got, want, "{id}");
     }
-    // Reply from a different source address/port -> false.
-    let spoof_target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let SocketAddr::V4(spoof_target_v4) = spoof_target.local_addr().unwrap() else {
-        unreachable!()
-    };
-    let other_sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let key_owned = key.to_string();
-    let spoof_task = tokio::spawn(async move {
-        let mut buf = [0u8; 256];
-        if let Ok((n, src)) = spoof_target.recv_from(&mut buf).await
-            && let Ok(msg) = std::str::from_utf8(&buf[..n])
-            && let Some(nonce) = msg.trim().strip_prefix("KDP1 ")
-        {
-            let tag = compute_probe_hmac(&key_owned, nonce, "mach_spoof");
-            let reply = format!("KDR1 {nonce} mach_spoof {tag}");
-            // Send valid HMAC reply from a DIFFERENT source socket!
-            let _ = other_sender.send_to(reply.as_bytes(), src).await;
-        }
-    });
-    assert!(
-        !probe_peer_once(
-            Ipv4Addr::LOCALHOST,
-            spoof_target_v4,
-            "mach_spoof",
-            key,
-            Duration::from_millis(250)
-        )
-        .await
-    );
-    let _ = spoof_task.await;
-
+    let (target, task) = kindling_testkit::catalog::spoof_peer(move |nonce| {
+        let tag = compute_probe_hmac(key, nonce, "mach_spoof");
+        format!("KDR1 {nonce} mach_spoof {tag}")
+    })
+    .await;
+    let timeout = Duration::from_millis(250);
+    assert!(!probe_peer_once(ip, target, "mach_spoof", key, timeout).await);
+    let _ = task.await;
     let _ = stop_tx.send(true);
     let _ = handle_a.await;
     let _ = handle_b.await;

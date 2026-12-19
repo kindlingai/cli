@@ -49,3 +49,14 @@ pub fn windows_env() -> HostEnv {
         effective_user: None,
     }
 }
+
+#[cfg(windows)]
+pub fn idle_shell() -> std::process::Child {
+    use std::process::{Command, Stdio};
+    Command::new("cmd.exe")
+        .args(["/D", "/Q", "/K"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap()
+}

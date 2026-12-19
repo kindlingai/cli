@@ -61,7 +61,7 @@ fn make_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
-pub async fn spawn_mock_server(
+async fn spawn_mock_server(
     routes: BTreeMap<String, Vec<u8>>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -102,22 +102,6 @@ fn make_signed_routes(
     );
     routes.insert(asset_path.to_string(), asset_bytes.to_vec());
     routes
-}
-
-pub fn has_any_installed_file(dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name() == ".lock" {
-            continue;
-        }
-        let p = entry.path();
-        if p.is_file() || (p.is_dir() && has_any_installed_file(&p)) {
-            return true;
-        }
-    }
-    false
 }
 
 pub fn signing_keys(seed: u8) -> (SigningKey, ReleaseKeyring) {
@@ -378,4 +362,64 @@ pub async fn bad_asset(
     let manifest = single_asset("exlr8enc", "v1", target, asset);
     let routes = make_signed_routes("", &key, &manifest, path, payload, label == "bad-sig");
     (paths, url, ring, serve_routes(listener, routes))
+}
+
+pub fn binary_paths(label: &str) -> (PathBuf, Paths) {
+    let dir = crate::temp_state_dir(label);
+    let paths = Paths::with_root(dir.join("state"), InstallMode::User);
+    paths.ensure_layout().unwrap();
+    (dir, paths)
+}
+
+pub fn write_exec(path: PathBuf) -> PathBuf {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&path, b"#!/bin/sh\necho ok\n").unwrap();
+    kindling_core::paths::set_mode(&path, 0o755).unwrap();
+    path
+}
+
+pub fn engine_file(paths: &Paths, version: &str) -> PathBuf {
+    let bin = paths
+        .component_version_dir("tesserax", version)
+        .join(kindling_core::paths::TESSERAX_BIN);
+    write_exec(bin)
+}
+
+pub fn sign_channel(
+    routes: &mut BTreeMap<String, Vec<u8>>,
+    key: &SigningKey,
+    (name, version): (&str, &str),
+) {
+    let path = format!("/dl/components/{name}/stable.json");
+    let bytes = serde_json::to_vec(&ComponentChannelPointer {
+        name: name.into(),
+        version: version.into(),
+    })
+    .unwrap();
+    routes.insert(
+        format!("{path}.sig"),
+        STANDARD.encode(key.sign(&bytes).to_bytes()).into_bytes(),
+    );
+    routes.insert(path, bytes);
+}
+pub async fn empty_manifest(
+    key: &SigningKey,
+    name: &str,
+    version: &str,
+    path: &str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let manifest = ComponentManifest {
+        name: name.into(),
+        version: version.into(),
+        assets: BTreeMap::new(),
+    };
+    let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let sig = STANDARD.encode(key.sign(&bytes).to_bytes());
+    spawn_mock_server(BTreeMap::from([
+        (path.to_owned(), bytes),
+        (format!("{path}.sig"), sig.into_bytes()),
+    ]))
+    .await
 }
