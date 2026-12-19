@@ -49,7 +49,8 @@ mod forwarding;
 use forwarding::*;
 
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
+// The operator gateway shares this default.
+pub const DEFAULT_MAX_MULTIPART_BODY_BYTES: usize = 100 * 1024 * 1024;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Max in-flight skew before a sticky session spills over.
 const STICKY_OVERLOAD_SKEW: usize = 4;

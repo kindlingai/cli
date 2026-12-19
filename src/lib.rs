@@ -18,12 +18,13 @@ pub use kindling_components::{
 };
 use kindling_core::DEFAULT_PORTAL_URL;
 pub use kindling_core::portal_url;
+// The operator gateway reads the engine surface.
 pub use kindling_core::{
-    gpu, install_origin, local_state, machine, metrics, paths, pause, proto, recipe,
+    gpu, install_origin, local_state, machine, metrics, paths, pause, proto, recipe, surface,
 };
 pub use kindling_daemon::{link, proxy, sync};
 use kindling_runtime::campfire_loader;
-pub use kindling_runtime::{donate, guard, lend, supervisor};
+pub use kindling_runtime::{donate, guard, lend, lend_tunnel, supervisor};
 
 use std::path::{Path, PathBuf};
 

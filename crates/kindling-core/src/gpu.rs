@@ -4,6 +4,7 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -24,6 +25,28 @@ impl GpuProbe for SystemGpuProbe {
         backend: &'a str,
     ) -> Pin<Box<dyn Future<Output = Option<u8>> + Send + 'a>> {
         Box::pin(utilization(backend))
+    }
+}
+
+/// The Kubernetes operator supplies its own PID predicate.
+pub struct OwnPidGpuProbe {
+    is_own: Arc<dyn Fn(u32) -> bool + Send + Sync>,
+}
+
+impl OwnPidGpuProbe {
+    pub fn new(is_own: impl Fn(u32) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            is_own: Arc::new(is_own),
+        }
+    }
+}
+
+impl GpuProbe for OwnPidGpuProbe {
+    fn utilization<'a>(
+        &'a self,
+        backend: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<u8>> + Send + 'a>> {
+        Box::pin(utilization_with(backend, &*self.is_own))
     }
 }
 

@@ -20,8 +20,8 @@ use tokio::sync::watch;
 pub const GIB: u64 = 1u64 << 30;
 const DISK_HEADROOM_BYTES: u64 = 5 * GIB;
 const SIZE_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
-#[cfg(target_os = "linux")]
-const CGROUP_EXTRA_BYTES: u64 = 2 * GIB;
+// The operator uses this budget and both argument builders.
+pub const CGROUP_EXTRA_BYTES: u64 = 2 * GIB;
 pub(crate) const INSTANCE_OOM_SCORE_ADJ: i32 = 800;
 pub(crate) const DONATE_OOM_SCORE_ADJ: i32 = 900;
 pub const METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES: u64 = 512 * (1u64 << 20);
@@ -120,7 +120,7 @@ pub(crate) fn append_recipe_args(cmd: &mut Command, dir: &Path, profile: Option<
     }
 }
 
-fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
+pub fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(max_len) = knobs.max_model_len {
         args.extend(["--max-model-len".into(), max_len.to_string()]);
@@ -140,7 +140,7 @@ fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
     args
 }
 
-fn mentat_cluster_args(
+pub fn mentat_cluster_args(
     addr: &str,
     group: &str,
     ranks: u32,
