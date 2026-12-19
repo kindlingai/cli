@@ -37,14 +37,17 @@ pub(super) async fn cmd_run_model(
     };
     let mut cmd = TokioCommand::new(&tesserax_bin);
     let (model_name, tmp_dir) = if let Some(target) = v2 {
+        if profile.is_some() {
+            bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
+        }
         let chosen = pick_v2(
             &tesserax_bin,
             &paths,
             &model,
             &target.recipe,
-            profile.as_deref(),
             variant.as_deref(),
             knobs.slots,
+            None,
         )
         .await?;
         // The engine re-resolves the recipe, so pass only the pick.
@@ -314,14 +317,11 @@ async fn pick_v2(
     paths: &Paths,
     model: &str,
     recipe: &str,
-    profile: Option<&str>,
     variant: Option<&str>,
     slots: Option<u64>,
+    room_bytes: Option<u64>,
 ) -> Result<V2Chosen> {
-    if profile.is_some() {
-        bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
-    }
-    let pick = resolve_v2(tesserax_bin, paths, recipe, variant, slots).await?;
+    let pick = resolve_v2(tesserax_bin, paths, recipe, variant, slots, room_bytes).await?;
     let chosen = pick.choice(model)?.clone();
     let kv = chosen.kv_dtype.as_deref().unwrap_or("-");
     eprintln!(
@@ -336,23 +336,28 @@ async fn resolve_v2_serve(
     tesserax_bin: &Path,
     paths: &Paths,
     model: &str,
-    target: V2Target,
-    profile: Option<&str>,
+    (target, probe): (V2Target, MachineProbe),
+    (profile, budget_gb): (Option<&str>, Option<u64>),
     knobs: &mut InstanceKnobs,
 ) -> Result<(ResolvedRecipe, u64)> {
     if profile.is_some() {
         bail!("`{model}` is a v2 recipe, which has no profiles: drop --profile");
     }
-    let chosen = pick_v2(
-        tesserax_bin,
-        paths,
-        model,
-        &target.recipe,
-        None,
-        None,
-        knobs.slots,
-    )
-    .await?;
+    let model_name = (knobs.served_model_name.clone()).unwrap_or(target.served_name);
+    // Pick within what the daemon's admission checks allow beside the other instances.
+    let mut others = local_config_or_default(paths)?;
+    others
+        .instances
+        .retain(|i| !i.model_name.eq_ignore_ascii_case(&model_name));
+    let inv = &probe.inventory;
+    let desired = others.to_desired_state(inv.device_memory_bytes, inv.shares_host_memory);
+    let active = desired.instances.iter().map(|i| i.budget_bytes).sum();
+    let room = admission_room(&probe, desired.settings.headroom_bytes, active);
+    let room = budget_gb.map_or(room, |g| room.min(g.saturating_mul(GIB)));
+    // At the whole device the engine's own free memory is the tighter, exact bound.
+    let room = (room < inv.device_memory_bytes).then_some(room);
+    let (recipe, slots) = (&target.recipe, knobs.slots);
+    let chosen = pick_v2(tesserax_bin, paths, model, recipe, None, slots, room).await?;
     // One engine call: the stored recipe, knobs and budget come from the same pick.
     let recipe = chosen
         .recipe
@@ -370,10 +375,7 @@ async fn resolve_v2_serve(
     knobs.slots = knobs.slots.or(chosen.slots);
     knobs.kv_cache_tokens = knobs.kv_cache_tokens.or(chosen.kv_cache_tokens);
     let resolved = ResolvedRecipe {
-        model_name: knobs
-            .served_model_name
-            .clone()
-            .unwrap_or(target.served_name),
+        model_name,
         recipe_source: Some(model.to_string()),
         recipe_toml,
         entry: None,
@@ -482,10 +484,20 @@ pub(super) async fn cmd_serve(
         }
         false => None,
     };
+    // shortcut: v2 through the daemon is shared-memory only, as `recipe --vram-gib` also
+    // sets a discrete GPU's class; upgrade once `recipe` takes a room limit alone.
+    let v2 = match v2 {
+        Some(target) => probe_machine(&tesserax_bin, &paths)
+            .await
+            .ok()
+            .filter(|p| p.inventory.shares_host_memory)
+            .map(|p| (target, p)),
+        None => None,
+    };
     let (resolved, v2_need) = match v2 {
-        Some(target) => {
-            let p = profile.as_deref();
-            resolve_v2_serve(&tesserax_bin, &paths, &model, target, p, &mut knobs).await?
+        Some(pick) => {
+            let ask = (profile.as_deref(), budget_gb);
+            resolve_v2_serve(&tesserax_bin, &paths, &model, pick, ask, &mut knobs).await?
         }
         None => {
             let resolved = resolve_recipe_target(

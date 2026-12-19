@@ -34,7 +34,7 @@ async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> Result<V2P
     let target = v2_target(paths, id, None, None, &version)
         .await
         .with_context(|| format!("`{id}` is not a v2 recipe tesserax {version} can resolve"))?;
-    let resolve = resolve_v2(bin, paths, &target.recipe, None, None);
+    let resolve = resolve_v2(bin, paths, &target.recipe, None, None, None);
     tokio::time::timeout(Duration::from_secs(5), resolve)
         .await
         .with_context(|| format!("tesserax timed out resolving `{id}`"))?

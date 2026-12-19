@@ -1124,6 +1124,22 @@ async fn v2_daemon_serve() {
         "{err}"
     );
     assert!(err.contains("upgrade tesserax (have 0.8.5, min_tesserax >=9.0.0)"));
+    // `--budget-gb` caps the room the engine picks in.
+    let budget = ["serve", "demo", "-d", "--budget-gb", "8"];
+    let (_, calls) = run_v2(&base, &no_fit, &budget);
+    assert!(calls.contains(" recipe --json --vram-gib 8\n"), "{calls}");
+    // A discrete GPU keeps today's v1 lookup.
+    let discrete = json!({
+        "os": "linux", "arch": "x86_64", "device": "Fake GPU 32GB", "backend": "cuda",
+        "device_arch": "sm_120", "shares_host_memory": false, "device_memory_gb": 32.0,
+        "device_free_gb": 30.0, "host_memory_gb": 64.0, "host_available_gb": 60.0,
+        "class": "cuda-sm_12x-32g", "ram_step": 32
+    })
+    .to_string();
+    let env = [new[0], ("FAKE_MACHINE", discrete.as_str())];
+    let (out, calls) = run_v2(&base, &env, &["serve", "demo", "-d"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no recipe `demo`"));
+    assert!(!calls.contains(" recipe"), "{calls}");
 
     let daemon_calls = base.join("daemon-calls.log");
     let start_daemon = |env: &[(&str, &str)]| {
@@ -1142,7 +1158,8 @@ async fn v2_daemon_serve() {
             .unwrap();
         ChildGuard(child)
     };
-    let mut daemon = start_daemon(&[]);
+    // `size` needs the whole budget, so admission passes only if the pick left headroom.
+    let mut daemon = start_daemon(&[("FAKE_NEED_FROM_MEMORY", "1")]);
     let sock = state_dir.join("control.sock");
     for _ in 0..200 {
         if is_socket_reachable(&sock).await {
@@ -1159,10 +1176,12 @@ async fn v2_daemon_serve() {
         err.contains("demo: class cuda-sm_12x-128g, variant bit400, KV fp8"),
         "{err}"
     );
-    // One engine call, carrying the user's slots.
+    // One engine call, with the user's slots and the room admission allows:
+    // min(device free, host available) = 100 GiB, less 2 GiB headroom.
     let dir = repo.join("demo").display().to_string();
     let asks: Vec<&str> = calls.lines().filter(|l| l.contains(" recipe")).collect();
-    assert_eq!(asks, [format!("--recipe {dir} --slots 2 recipe --json")]);
+    let ask = format!("--recipe {dir} --slots 2 recipe --json --vram-gib 98");
+    assert_eq!(asks, [ask]);
     assert!(
         !calls.contains(" serve"),
         "the daemon spawns the engine: {calls}"
@@ -1181,7 +1200,7 @@ async fn v2_daemon_serve() {
             .cloned()
             .unwrap_or(toml::Value::from(""))
     };
-    assert_eq!(stored("budget_bytes").as_integer(), Some(2 << 30));
+    assert_eq!(stored("budget_bytes").as_integer(), Some(98 << 30));
     assert_eq!(stored("profile").as_str(), Some(""));
     let recipe: toml::Table = stored("recipe_toml").as_str().unwrap().parse().unwrap();
     let serve = recipe["serve"].as_table().unwrap();
@@ -1210,27 +1229,6 @@ async fn v2_daemon_serve() {
         assert!(serve_line.contains(knob), "{serve_line}");
     }
 
-    // Starting it again with a smaller KV pool replaces it; `size` sets the budget.
-    let again = [
-        "serve",
-        "demo",
-        "-d",
-        "--port",
-        &port,
-        "--kv-cache-tokens",
-        "1000",
-    ];
-    let (out, _) = run_v2(&base, &new, &again);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(stored("id"), id);
-    assert_eq!(stored("budget_bytes").as_integer(), Some(0));
-    assert_eq!(stored("knobs")["kv_cache_tokens"].as_integer(), Some(1000));
-    wait_running(&state_dir).await;
-
     let logs = Command::new(kindling_bin())
         .args(["logs", "demo", "-n", "5", "--state-dir"])
         .arg(&state_dir)
@@ -1258,10 +1256,33 @@ async fn v2_daemon_serve() {
     };
     stop(&["system", "daemon", "stop"]);
     daemon.0.wait().unwrap();
-    fs::remove_dir_all(&repo).unwrap();
+    let offline = base.join("repo-offline");
+    fs::rename(&repo, &offline).unwrap();
     let _daemon = start_daemon(&[("FAKE_RECIPE_FAIL", "1")]);
     let ps = wait_running(&state_dir).await;
     assert_eq!(ps["instances"][0]["model_name"], "demo");
+    fs::rename(&offline, &repo).unwrap();
+
+    // Starting it again with a smaller KV pool replaces it; `size` sets the budget.
+    let again = [
+        "serve",
+        "demo",
+        "-d",
+        "--port",
+        &port,
+        "--kv-cache-tokens",
+        "1000",
+    ];
+    let (out, _) = run_v2(&base, &new, &again);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stored("id"), id);
+    assert_eq!(stored("budget_bytes").as_integer(), Some(0));
+    assert_eq!(stored("knobs")["kv_cache_tokens"].as_integer(), Some(1000));
+    wait_running(&state_dir).await;
 
     stop(&["stop", "demo"]);
     let out = Command::new(kindling_bin())

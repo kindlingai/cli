@@ -572,6 +572,7 @@ pub async fn resolve_v2(
     recipe: &str,
     variant: Option<&str>,
     slots: Option<u64>,
+    room_bytes: Option<u64>,
 ) -> Result<V2Pick> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(recipe);
@@ -581,10 +582,12 @@ pub async fn resolve_v2(
     if let Some(n) = slots {
         cmd.arg("--slots").arg(n.to_string());
     }
-    cmd.arg("recipe")
-        .arg("--json")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
+    cmd.arg("recipe").arg("--json");
+    // Sets device memory too, so only shared-memory callers keep their class.
+    if let Some(bytes) = room_bytes {
+        cmd.arg("--vram-gib").arg((bytes as f64 / GIB).to_string());
+    }
+    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
     let output = cmd
         .output()
