@@ -2,6 +2,16 @@
 
 Rules and specs that do not map to single lines of code. Source comments point here.
 
+## daemon: disk recovery
+
+An uncached `fetch` requires `disk_bytes` plus 5 GiB free. Check before `tesserax size`
+because it downloads headers to the same filesystem. If `disk_bytes` is zero, the size
+is unknown. An `ENOSPC` error from `tesserax size` then means `DiskFull`, not `NoFit`.
+
+Even if writing `desired.json` fails (for example, with `ENOSPC`), the daemon applies the
+desired state. Remote stops, loader teardown and `remove_weights` can free space and
+bring the node back into service.
+
 ## donate: gate
 
 `DonateGate` decides when a donation encoder may run, from the hours window, duty cycle, idleness,
@@ -51,6 +61,10 @@ Check (c) differs by backend:
   headroom beyond macOS's built-in reserve.
 - CUDA/ROCm: strict `need + headroom <= effective free`.
 
+On Metal, check (c) reads free memory from `size`. Until `machine` stops clamping that
+reading to host availability, `admission_room` uses device capacity less active budgets
+as a substitute. Switch to the probe once it reports unclamped free memory.
+
 ### Effective headroom
 
 On Apple Silicon Metal, `device_memory_bytes` (`recommendedMaxWorkingSetSize`) already excludes the
@@ -82,6 +96,12 @@ The threshold applies to `host_available_bytes()`.
 Every 2 s the loop reads available memory. After 3 consecutive samples below the threshold it stops
 the donation encoder if one is running, and only otherwise evicts the most recently started active
 instance.
+
+## loader: on-demand requests
+
+`ensure_empty_selection` writes `wanted = []` to `selection.toml` under `loader_dir`.
+With that empty selection, `model-loader` serves only on-demand requests. Otherwise
+it eagerly mirrors every repository in `catalog.toml`.
 
 ## recipe: serve values
 
@@ -137,3 +157,14 @@ multi-node tiers. The fixture repository follows the published layout (`index.js
 `<model>/<hardware>/<count>x/<variant>/recipe.toml`) and runs offline through a local-directory
 origin. Opt-in corpus check, for a checkout or a generated copy of the public tree:
 `RECIPES_DIR=<tree> cargo test --locked -p kindling-commands --test public_recipes_test -- --ignored`.
+
+## v2 daemon requests
+
+The daemon currently supports v2 only on shared-memory machines. The room limit passed
+to `recipe --vram-gib` also sets device memory. This changes the class of a discrete GPU.
+Extend support to discrete GPUs once `recipe` accepts a room limit alone.
+
+If admission leaves the entire device available, the engine's own free memory gives a
+tighter, exact bound. One engine call supplies the recipe, knobs and budget to store.
+The request omits context and KV knobs, so `size` budgets those itself. When clients
+cannot write the daemon's recipe cache, they resolve recipes into their own cache.

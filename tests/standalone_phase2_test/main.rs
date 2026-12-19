@@ -315,4 +315,5 @@ fn v2_ids(out: &std::process::Output) -> Vec<String> {
         .collect()
 }
 
+mod catalog_test;
 mod standalone_test;

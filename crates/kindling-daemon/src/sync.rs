@@ -370,9 +370,7 @@ pub async fn run_control_with(
                                         jobs_tx.send_replace(Some(persisted));
                                     }
                                     Err(err) => {
-                                        // Apply desired even if desired.json cannot be written
-                                        // (e.g. ENOSPC), so remote stops, loader teardown, and
-                                        // `remove_weights` can free space and recover the node.
+                                        // Apply desired despite write failures. See docs/internals.md#daemon-disk-recovery.
                                         eprintln!(
                                             "kindling: failed to persist desired.json: {err}; applying in memory"
                                         );

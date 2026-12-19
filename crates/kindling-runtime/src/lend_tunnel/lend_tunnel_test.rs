@@ -33,7 +33,7 @@ async fn echo(socket: &mut WebSocketStream<TcpStream>, bytes: &[u8]) {
 }
 
 #[tokio::test]
-async fn relay_reconnect_keeps_data_open() {
+async fn data_survives_reconnect() {
     let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ssh = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = ssh.local_addr().unwrap().port();

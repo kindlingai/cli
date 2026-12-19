@@ -354,8 +354,7 @@ async fn loader_v020_env() {
     .await;
     assert_eq!(loader.state().await, LoaderState::Running);
 
-    // Check started.json from fake_model_loader: no HF_TOKEN, off-network peer dropped,
-    // and empty selection.toml passed so model-loader never mirrors the full catalog eagerly.
+    // Check `fake_model_loader` wrote `started.json` without `HF_TOKEN` or off-network peer.
     let started: Value =
         serde_json::from_str(&fs::read_to_string(paths.loader_dir().join("started.json")).unwrap())
             .unwrap();
@@ -370,6 +369,7 @@ async fn loader_v020_env() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
+    // Passing empty `selection.toml` prevents eager mirroring of the full catalog.
     let sel_idx = args.iter().position(|a| *a == "--selection").unwrap();
     assert_eq!(
         std::path::Path::new(args[sel_idx + 1]),
