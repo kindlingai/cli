@@ -9,3 +9,24 @@ mod standalone_phase2_test;
 mod tune_test;
 mod uninstall_test;
 mod windows_port_test;
+
+#[cfg(unix)]
+mod auth;
+
+#[cfg(unix)]
+mod campfire;
+
+mod cluster;
+
+#[cfg(unix)]
+mod components;
+
+#[cfg(unix)]
+mod mentat;
+
+mod portal_checks;
+
+#[cfg(unix)]
+mod standalone;
+
+mod tune;

@@ -1,5 +1,4 @@
 use kindling_core::{metrics::*, proto::UsageBucket};
-use kindling_testkit::workloads::{active_snapshot, concurrent_request, sealed_snapshot};
 use kindling_testkit_proxy::metrics::*;
 use std::sync::atomic::Ordering;
 
@@ -183,4 +182,136 @@ async fn captures_final_tokens() {
     let p2 = store.prepare_sync_buckets(t_ms + 6_000).await;
     assert_eq!(p2.buckets.len(), 1);
     assert_tokens(&p2.buckets[0], 90, 300);
+}
+
+pub async fn active_snapshot(store: &MetricsStore, bucket0_s: u64) {
+    let t1_ms = (bucket0_s + 10) * 1000;
+
+    // Record 1st request in active bucket0.
+    store.begin_busy("inst00000001", t1_ms).await;
+    store.end_busy("inst00000001", t1_ms + 120).await;
+    store
+        .end_request(
+            "inst00000001",
+            "/v1/chat/completions",
+            200,
+            120,
+            Some(40),
+            Some("key_11223344"),
+            t1_ms + 120,
+        )
+        .await;
+
+    // Live prepare_sync_buckets before rollover returns the in-progress snapshot.
+    let p1 = store.prepare_sync_buckets(t1_ms + 5_000).await;
+    assert_eq!(p1.buckets.len(), 1);
+    assert!(p1.sealed_acks.is_empty());
+    assert_eq!(p1.active_acks.len(), 1);
+    assert_eq!(p1.buckets[0].start, bucket0_s);
+    assert_eq!(p1.buckets[0].routes[0].r2xx, 1);
+    assert_eq!(p1.buckets[0].busy_ms, 120);
+    assert_eq!(p1.buckets[0].by_key.get("key_11223344"), Some(&1));
+
+    // Unacked syncs are re-emitted by the next prepare.
+    let p1_retry = store.prepare_sync_buckets(t1_ms + 10_000).await;
+    assert_eq!(p1_retry.buckets.len(), 1);
+
+    // Acking p1 silences idle syncs inside the same bucket.
+    store.ack_sync_buckets(&p1_retry).await;
+    let p_idle = store.prepare_sync_buckets(t1_ms + 20_000).await;
+    assert!(
+        p_idle.buckets.is_empty(),
+        "idle active bucket must not resend after ack"
+    );
+}
+
+pub async fn concurrent_request(store: &MetricsStore, bucket0_s: u64) {
+    // A third request arrives while sync is in flight.
+    let t2_ms = (bucket0_s + 40) * 1000;
+    store.begin_busy("inst00000001", t2_ms).await;
+    store.end_busy("inst00000001", t2_ms + 200).await;
+    store
+        .end_request(
+            "inst00000001",
+            "/v1/chat/completions",
+            200,
+            200,
+            Some(50),
+            Some("key_11223344"),
+            t2_ms + 200,
+        )
+        .await;
+
+    let p2 = store.prepare_sync_buckets(t2_ms + 1_000).await;
+    assert_eq!(p2.buckets.len(), 1);
+    assert_eq!(p2.buckets[0].routes[0].r2xx, 2);
+    assert_eq!(p2.buckets[0].busy_ms, 320);
+
+    // Request #3 (400) precedes the ack. No busy_ms/ttfb_hist.
+    let t3_ms = (bucket0_s + 50) * 1000;
+    store
+        .end_request(
+            "inst00000001",
+            "/v1/chat/completions",
+            400,
+            30,
+            None,
+            None,
+            t3_ms + 30,
+        )
+        .await;
+    store.ack_sync_buckets(&p2).await;
+
+    // Request #3 bumped the revision, so it's not lost.
+    let p3 = store.prepare_sync_buckets(t3_ms + 1_000).await;
+    assert_eq!(p3.buckets.len(), 1);
+    assert_eq!(p3.buckets[0].routes[0].r2xx, 2);
+    assert_eq!(p3.buckets[0].routes[0].r4xx, 1);
+    assert_eq!(p3.buckets[0].busy_ms, 320);
+    store.ack_sync_buckets(&p3).await;
+}
+
+pub async fn sealed_snapshot(store: &MetricsStore, bucket0_s: u64) {
+    // Past 300s, bucket0 seals with exact cumulative totals.
+    let after_rollover_ms = (bucket0_s + BUCKET_SECS + 5) * 1000;
+    let p_sealed = store.prepare_sync_buckets(after_rollover_ms).await;
+    assert_eq!(p_sealed.buckets.len(), 1);
+    assert_eq!(p_sealed.sealed_acks.len(), 1);
+    assert!(p_sealed.active_acks.is_empty());
+    assert_eq!(p_sealed.buckets[0].start, bucket0_s);
+    assert_eq!(p_sealed.buckets[0].routes[0].r2xx, 2);
+    assert_eq!(p_sealed.buckets[0].routes[0].r4xx, 1);
+    assert_eq!(p_sealed.buckets[0].busy_ms, 320);
+    assert_eq!(p_sealed.buckets[0].by_key.get("key_11223344"), Some(&2));
+
+    // Acking the sealed bucket clears it permanently.
+    store.ack_sync_buckets(&p_sealed).await;
+    let p_final = store.prepare_sync_buckets(after_rollover_ms + 10_000).await;
+    assert!(p_final.buckets.is_empty());
+    assert!(store.pending_buckets().await.is_empty());
+}
+
+pub fn assert_tokens(bucket: &UsageBucket, prompt: u64, generation: u64) {
+    assert_eq!(bucket.prompt_tokens, prompt, "bucket {}", bucket.start);
+    assert_eq!(
+        bucket.generation_tokens, generation,
+        "bucket {}",
+        bucket.start
+    );
+}
+
+pub const REQUESTS: &[(u64, u16, u64, Option<u64>)] = &[
+    (0, 200, 500, Some(45)),
+    (100, 200, 1_200, None),
+    (200, 500, 30, Some(30)),
+    (300, 400, 20, Some(20)),
+];
+
+pub fn voice_samples() -> [String; 4] {
+    [
+        voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2], 10, 1, 3),
+        "tessera:prompt_tokens_total 0\n".into(),
+        voice_text([1, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4], 25, 1, 4),
+        voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4, 0, 1),
+    ]
 }

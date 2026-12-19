@@ -1,5 +1,5 @@
+use crate::workloads::*;
 use kindling_daemon::link::ActiveLink;
-use kindling_testkit::workloads::*;
 
 #[tokio::test]
 async fn six_routes_recorded() {
@@ -61,7 +61,7 @@ async fn usage_before_rollover() {
 }
 
 #[cfg(unix)]
-use kindling_testkit::donate::{check_pause, loader::check_watchdog, with_encoder};
+use crate::donate::{check_pause, check_watchdog, with_encoder};
 
 #[cfg(unix)]
 #[tokio::test]

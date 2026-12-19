@@ -24,55 +24,10 @@ pub fn metal_supervisor(
     (sup, probe, device_mem)
 }
 
-pub async fn check_idle(
-    sup: &Arc<Supervisor>,
+pub fn large_fetch(
+    state_dir: &std::path::Path,
     paths: &Paths,
-    device_mem: u64,
-    inst: &DesiredInstance,
-) {
-    // Default headroom must NOT false-evict at 2.6 GiB.
-    sup.apply_desired(desired_state(
-        default_headroom_bytes(device_mem, true),
-        vec![inst.clone()],
-    ))
-    .await;
-    wait_for_port_file(paths, "aaaa99990010").await;
-
-    // Wait well past 3 watchdog samples at 2.6 GiB.
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let statuses = sup.statuses().await;
-    assert!(
-        matches!(
-            statuses[0].state,
-            InstanceState::Fetching | InstanceState::Loading | InstanceState::Running
-        ),
-        "16 GB Metal must not false-evict at 2.6 GiB available with default headroom, got {:?}",
-        statuses[0]
-    );
-}
-
-pub async fn wait_eviction(sup: &Arc<Supervisor>) {
-    let mut statuses = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            statuses = sup.statuses().await;
-            if statuses[0].state == InstanceState::Stopped {
-                assert_eq!(statuses[0].reason, Some(InstanceReason::LowMemory));
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "timed out waiting for Metal watchdog emergency OOM eviction, got {:?}",
-            statuses[0]
-        )
-    });
-}
-
-pub fn large_fetch(state_dir: &std::path::Path, paths: &Paths) -> (Arc<Supervisor>, Instant) {
+) -> (Arc<Supervisor>, impl Fn() -> Duration + use<>) {
     // disk_bytes = 0 skips pre-fetch refusal. Live total exceeds free.
     let need_str = GIB.to_string();
     let wrapper = fake_tesserax_wrapper(
@@ -87,44 +42,9 @@ pub fn large_fetch(state_dir: &std::path::Path, paths: &Paths) -> (Arc<Superviso
         ],
     );
 
-    (
-        test_supervisor(paths, wrapper, "0.6.7", 128 * GIB, 10 * GIB),
-        Instant::now(),
-    )
-}
-
-pub async fn check_full(sup: &Arc<Supervisor>, paths: &Paths, started: Instant) {
-    let mut st = Vec::new();
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            st = sup.statuses().await;
-            if st[0].state == InstanceState::Failed {
-                assert_eq!(st[0].reason, Some(InstanceReason::DiskFull));
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "timed out waiting for live DiskFull abort, state={:?}",
-            st[0]
-        )
-    });
-
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "fetch should have been terminated immediately, not after 5s delay"
-    );
-    assert!(
-        !paths.instance_port_file("aaaa77770001").exists(),
-        "tesserax serve must not start after live DiskFull abort"
-    );
-
-    let halted_raw = fs::read_to_string(paths.halted_file()).expect("read halted.json");
-    let halted_val: Value = serde_json::from_str(&halted_raw).unwrap();
-    assert_eq!(halted_val["aaaa77770001"]["reason"], "disk_full");
+    let sup = test_supervisor(paths, wrapper, "0.6.7", 128 * GIB, 10 * GIB);
+    let start = Instant::now();
+    (sup, move || start.elapsed())
 }
 
 pub fn small_fetch(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor> {
@@ -143,31 +63,6 @@ pub fn small_fetch(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor
     );
 
     test_supervisor(paths, wrapper, "0.6.7", 128 * GIB, 50 * GIB)
-}
-
-pub async fn wait_total(sup: &Arc<Supervisor>, paths: &Paths) {
-    // Observe FetchProgress.total populated from live stderr before fetch completes.
-    let mut saw_live_total = false;
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let st = sup.statuses().await;
-            if let Some(ref prog) = st[0].progress
-                && prog.total == 2_000_000_000
-            {
-                saw_live_total = true;
-                break;
-            }
-            if paths.instance_port_file("aaaa88880001").exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert!(
-        saw_live_total,
-        "expected FetchProgress.total to reflect live reported 2.0 GB"
-    );
 }
 
 pub fn mac_supervisor(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor> {
@@ -211,24 +106,6 @@ pub async fn apply_refusals(sup: &Arc<Supervisor>) {
         vec![bad_recipe, gated_missing, disk_full],
     ))
     .await;
-}
-
-pub fn check_logs(paths: &Paths) {
-    for (id, expected_reason) in [
-        ("bbbb11110001", "invalid_recipe"),
-        ("bbbb11110002", "hf_token_missing"),
-        ("bbbb11110003", "disk_full"),
-    ] {
-        let log_path = paths.instance_log_file(id);
-        assert!(log_path.exists(), "missing refusal log for {id}");
-        let mode = fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o644, "unexpected log mode for {id}");
-        let text = fs::read_to_string(&log_path).unwrap();
-        assert!(
-            text.contains(expected_reason),
-            "log for {id} did not contain {expected_reason}: {text}"
-        );
-    }
 }
 
 pub fn changing_memory(state_dir: &std::path::Path) -> (PathBuf, PathBuf) {
@@ -299,32 +176,6 @@ exec '{}' \"$@\"\n",
     (sup, need_bytes, capture_path)
 }
 
-pub async fn check_budget(sup: &Arc<Supervisor>, need_bytes: u64, capture_path: &std::path::Path) {
-    let statuses = sup.statuses().await;
-    assert_eq!(statuses.len(), 1);
-    assert!(
-        matches!(
-            statuses[0].state,
-            InstanceState::Loading | InstanceState::Running
-        ),
-        "knob-raised instance should be admitted and running, got {:?}",
-        statuses[0]
-    );
-    assert_eq!(statuses[0].need_bytes, Some(need_bytes));
-    assert_eq!(
-        sup.active_budget_sum().await,
-        need_bytes,
-        "effective active budget must reflect admitted need >= budget_bytes"
-    );
-
-    let captured = fs::read_to_string(capture_path).expect("serve should record TESSERA_MEMORY");
-    assert_eq!(
-        captured.trim(),
-        need_bytes.to_string(),
-        "tesserax serve must receive TESSERA_MEMORY = budget_bytes.max(need)"
-    );
-}
-
 pub async fn admit_metal(sup: &Arc<Supervisor>, paths: &Paths) {
     // Reserve 7: effective 1. 11 fits (a), (c). 14 NoFit.
     let first = make_instance("aaaa99990001", "qwen4-mac", 1, 11 * GIB, GIB, false);
@@ -358,23 +209,4 @@ pub fn long_context() -> DesiredInstance {
         default_reasoning_effort: None,
     };
     inst
-}
-
-pub async fn check_reprobe(
-    free_file: &std::path::Path,
-    script_path: &std::path::Path,
-    paths: &Paths,
-) -> u64 {
-    let first = probe_live_device_free(script_path, paths, None)
-        .await
-        .expect("first live probe");
-    assert_eq!(first, (1.6 * GIB as f64).round() as u64);
-
-    // Next sync probe must reflect 23.4 GiB free VRAM.
-    fs::write(free_file, "23.4").unwrap();
-    let second = probe_live_device_free(script_path, paths, Some(first))
-        .await
-        .expect("second live probe");
-    assert_eq!(second, (23.4 * GIB as f64).round() as u64);
-    second
 }

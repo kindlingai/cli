@@ -114,3 +114,113 @@ fn corpus_consumer_contract() {
     assert!(!index.recipes.is_empty());
     assert_index_consistent(&root, &index);
 }
+
+use kindling_commands::recipes_cli::RecipeIndex;
+use std::path::Path;
+/// Index invariants consumers rely on, on the public format.
+pub fn index_problems(root: &Path, index: &RecipeIndex) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_paths = BTreeSet::new();
+    for e in &index.recipes {
+        if !seen_ids.insert(&e.id) {
+            failures.push(format!("{}: duplicate id", e.id));
+        }
+        if !seen_paths.insert(&e.path) {
+            failures.push(format!("{}: duplicate path {}", e.id, e.path));
+        }
+        if !["stable", "experimental", "wip", "external", "retired"].contains(&e.status.as_str()) {
+            failures.push(format!("{}: unknown status `{}`", e.id, e.status));
+        }
+        match (find_recipe(index, &e.id), find_recipe(index, &e.path)) {
+            (Ok(a), Ok(b)) if a.id == e.id && b.id == e.id => {}
+            _ => failures.push(format!(
+                "{}: id/path do not resolve back to the entry",
+                e.id
+            )),
+        }
+        if e.kindling.as_ref().and_then(|k| k.get("tessera")).is_none() {
+            continue;
+        }
+        let file = root.join(&e.path).join("recipe.toml");
+        match fs::read_to_string(&file) {
+            Ok(text) => {
+                if let Err(err) = validate_recipe(&text) {
+                    failures.push(format!("{}: {}", file.display(), err.message));
+                }
+            }
+            Err(err) => failures.push(format!("{}: {err}", file.display())),
+        }
+    }
+    // Overlapping automatic picks would leave `kindling:<model>` ambiguous.
+    let auto: Vec<&RecipeEntry> = index
+        .recipes
+        .iter()
+        .filter(|e| e.status != "retired" && e.auto_select() && e.backend().is_some())
+        .collect();
+    let bytes = |e: &RecipeEntry| {
+        e.kindling
+            .as_ref()
+            .and_then(|k| k["tessera"]["bytes"].as_u64())
+    };
+    for (i, a) in auto.iter().enumerate() {
+        for b in &auto[i + 1..] {
+            let overlap = a.arch().is_none()
+                || b.arch().is_none()
+                || a.matches_arch(b.arch().unwrap())
+                || b.matches_arch(a.arch().unwrap());
+            if (&a.model, a.backend(), a.count, bytes(a))
+                == (&b.model, b.backend(), b.count, bytes(b))
+                && overlap
+            {
+                failures.push(format!(
+                    "{} and {} are indistinguishable automatic picks",
+                    a.id, b.id
+                ));
+            }
+        }
+    }
+    failures
+}
+
+pub fn assert_index_consistent(root: &Path, index: &RecipeIndex) {
+    let failures = index_problems(root, index);
+    assert!(
+        failures.is_empty(),
+        "{} problems:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+pub const QWEN: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx5090";
+
+pub const MANUAL: &str = "qwen4-35b-a3b-exlr8-small-tessera-1x-rtx5090";
+
+pub const AMPERE: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx3090";
+
+pub const TIERS: [(&str, &str, u32, u32); 2] = [
+    (
+        "kimi-k3.1-pro-exlr8-tessera-3x-spark",
+        "kimi-k3.1-pro/dgx-spark/3x/exlr8-tessera",
+        32768,
+        3,
+    ),
+    (
+        "kimi-k3.1-pro-exlr8-tessera-6x-spark",
+        "kimi-k3.1-pro/dgx-spark/6x/exlr8-tessera",
+        114688,
+        6,
+    ),
+];
+
+pub fn invalid_filters(raw: &str) -> (String, String) {
+    let tied = raw.replace(
+        "filter = { min_host_gib = 56.0, arch = \"sm_120*\" }",
+        "filter = { min_host_gib = 88.0 }",
+    );
+    let stringly = raw.replace("min_host_gib = 56.0,", "min_host_gib = \"56\",");
+    (tied, stringly)
+}
+
+use kindling_commands::recipes_cli::RecipeEntry;

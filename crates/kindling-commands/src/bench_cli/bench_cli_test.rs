@@ -35,7 +35,14 @@ fn rejects_conflicting_targets() {
 }
 #[test]
 fn formats_realmark_args() {
-    use kindling_testkit_commands::{BENCH_INPUT, BENCH_OUTPUT};
+    const BENCH_INPUT: &str = r#"bench --url http://127.0.0.1:8080/v1 --model qwen3 --api-key-env MY_API_KEY
+ --probe --lanes 1,2,4 --tasks 2 --repeats 1 --warmup-tasks 1 --history-words 0 --context-window 32768
+ --max-server-context 65536 --extra-body {"temperature":0.2} --strict --timeout 45 --json --realmark-arg --seed --realmark-arg 99"#;
+
+    const BENCH_OUTPUT: &str = r#"--base-url http://127.0.0.1:8080/v1 --model qwen3 --output /tmp/tel.json --summary-output /tmp/sum.json
+ --api-key-env MY_API_KEY --probe --lanes 1 2 4 --tasks 2 --repeats 1 --warmup-tasks 1 --history-words 0 --context-window 32768
+ --max-server-context 65536 --extra-body {"temperature":0.2} --strict --timeout 45 --ui plain --color never --quiet --seed 99"#;
+
     let parsed = TestBenchCli::try_parse_from(BENCH_INPUT.split_whitespace())
         .unwrap()
         .bench;

@@ -75,3 +75,11 @@ fn old_engines_surfaceless() {
         "no recipe block"
     );
 }
+
+pub const OLD_ENGINES: &[&str] = &[
+    r#"{"commands":[],"env":["TESSERA_RECIPES"]}"#,
+    r#"{"schema":0,"routes":[]}"#,
+    r#"{"schema":1}"#,
+    "not json",
+    "",
+];

@@ -1,6 +1,8 @@
 pub mod recipes;
+
 #[cfg(unix)]
 pub mod update;
+
 use kindling_commands::control::{ControlContext, is_socket_reachable, run_control_server};
 use kindling_core::{
     machine::MachineProbe,
@@ -27,6 +29,7 @@ pub fn temp_paths(label: &str) -> (PathBuf, Paths) {
     paths.ensure_layout().unwrap();
     (dir, paths)
 }
+
 fn dummy_probe() -> MachineProbe {
     MachineProbe {
         inventory: MachineInventory {
@@ -89,6 +92,7 @@ pub async fn start_control(
     }
     (sock, shutdown_tx, server)
 }
+
 fn sample_instance(id: &str, catalog_id: &str, served_name: Option<&str>) -> DesiredInstance {
     DesiredInstance {
         instance_id: id.to_string(),
@@ -114,6 +118,7 @@ fn sample_instance(id: &str, catalog_id: &str, served_name: Option<&str>) -> Des
         cluster: None,
     }
 }
+
 pub fn log_paths() -> (PathBuf, Paths) {
     let (dir, paths) = temp_paths("resolve");
     let persisted = PersistedDesired {
@@ -143,6 +148,7 @@ pub fn log_paths() -> (PathBuf, Paths) {
 
     (dir, paths)
 }
+
 pub fn rotating_log(log_path: &Path) -> (watch::Receiver<bool>, tokio::task::JoinHandle<()>) {
     let (tx, rx) = watch::channel(false);
     let writer_path = log_path.to_owned();
@@ -164,6 +170,7 @@ pub fn rotating_log(log_path: &Path) -> (watch::Receiver<bool>, tokio::task::Joi
 
     (rx, appender)
 }
+
 pub fn long_log() -> String {
     let mut content = String::new();
     for i in 0..800 {
@@ -173,12 +180,7 @@ pub fn long_log() -> String {
     }
     content
 }
-pub const BENCH_INPUT: &str = r#"bench --url http://127.0.0.1:8080/v1 --model qwen3 --api-key-env MY_API_KEY
- --probe --lanes 1,2,4 --tasks 2 --repeats 1 --warmup-tasks 1 --history-words 0 --context-window 32768
- --max-server-context 65536 --extra-body {"temperature":0.2} --strict --timeout 45 --json --realmark-arg --seed --realmark-arg 99"#;
-pub const BENCH_OUTPUT: &str = r#"--base-url http://127.0.0.1:8080/v1 --model qwen3 --output /tmp/tel.json --summary-output /tmp/sum.json
- --api-key-env MY_API_KEY --probe --lanes 1 2 4 --tasks 2 --repeats 1 --warmup-tasks 1 --history-words 0 --context-window 32768
- --max-server-context 65536 --extra-body {"temperature":0.2} --strict --timeout 45 --ui plain --color never --quiet --seed 99"#;
+
 pub fn models(paths: &Paths) -> (PathBuf, PathBuf) {
     // 1. <state>/weights/kindlingai/alpha
     let w_dir = paths.weights_dir().join("kindlingai").join("alpha");
@@ -196,6 +198,7 @@ pub fn models(paths: &Paths) -> (PathBuf, PathBuf) {
     fs::write(loader_dir.join("shard.bin"), vec![3u8; 2048]).unwrap();
     (w_dir, loader_dir)
 }
+
 pub fn magnets() -> (String, String) {
     let v2 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let rev = "1111111111111111111111111111111111111111";
@@ -207,6 +210,7 @@ pub fn magnets() -> (String, String) {
     );
     (p2p_only, dual)
 }
+
 #[cfg(unix)]
 pub fn disabled_engine(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -219,6 +223,7 @@ pub fn disabled_engine(dir: &Path) -> PathBuf {
     fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
     fake_bin
 }
+
 #[cfg(unix)]
 pub fn service_files() -> (PathBuf, [(PathBuf, String); 2]) {
     let dir = temp_state_dir("user's unit");
@@ -239,6 +244,7 @@ pub fn service_files() -> (PathBuf, [(PathBuf, String); 2]) {
     }
     (dir, files)
 }
+
 #[cfg(unix)]
 pub fn backup(dir: &Path, path: &Path) -> String {
     let prefix = format!("{}.bak-", path.display());

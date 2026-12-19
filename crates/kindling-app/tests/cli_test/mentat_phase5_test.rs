@@ -1,14 +1,14 @@
 #![cfg(unix)]
 
-use kindling::PROTOCOL_VERSION;
-use kindling_runtime::guard::tesserax_supports_mentat;
-use kindling_testkit::find_test_binary;
-use kindling_testkit::mentat::{
+use crate::mentat::{
     attach_managers, check_disable, check_discovery_args, check_fallback, check_legacy,
     check_mesh_off, check_native, check_redaction, check_revoke, check_ring, check_secrets,
     init_mesh, mesh_cluster, pick_two_distinct_ports, reject_binds, start_mentat, start_mesh,
     start_mesh_loader, start_static, stop_mesh, switch_discovery, temp_paths, test_manager,
 };
+use kindling::PROTOCOL_VERSION;
+use kindling_runtime::guard::tesserax_supports_mentat;
+use kindling_testkit::find_test_binary;
 use kindling_testkit::pick_free_port;
 use std::fs;
 

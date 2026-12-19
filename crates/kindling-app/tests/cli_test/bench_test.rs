@@ -1,14 +1,15 @@
 #![cfg(unix)]
 
-use kindling_components::components::{
-    COMPONENT_REALMARK, read_component_current_version, verify_components,
-};
-use kindling_core::paths::{InstallMode, Paths};
-use kindling_testkit::bench::{
+mod checks;
+use checks::{
     bench_endpoint, bench_partial, bench_recipe, check_artifacts, check_environment, check_probe,
     check_summary, check_target, check_termination, endpoint_report, install_realmark,
     serve_endpoint, serve_release, write_mock_realmark,
 };
+use kindling_components::components::{
+    COMPONENT_REALMARK, read_component_current_version, verify_components,
+};
+use kindling_core::paths::{InstallMode, Paths};
 use kindling_testkit::temp_state_dir;
 use serde_json::Value;
 use std::fs;

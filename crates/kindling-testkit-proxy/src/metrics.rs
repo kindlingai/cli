@@ -88,15 +88,6 @@ pub async fn chat_request(
         .await;
 }
 
-pub fn assert_tokens(bucket: &UsageBucket, prompt: u64, generation: u64) {
-    assert_eq!(bucket.prompt_tokens, prompt, "bucket {}", bucket.start);
-    assert_eq!(
-        bucket.generation_tokens, generation,
-        "bucket {}",
-        bucket.start
-    );
-}
-
 pub fn empty_bucket() -> UsageBucket {
     UsageBucket {
         instance_id: "i".into(),
@@ -185,29 +176,5 @@ pub async fn completed(requests: &[(&str, u16)]) -> UsageBucket {
 }
 
 pub const REALTIME: &str = "/v1/realtime";
-pub const CHAT: &str = "/v1/chat/completions";
-pub const REQUESTS: &[(u64, u16, u64, Option<u64>)] = &[
-    (0, 200, 500, Some(45)),
-    (100, 200, 1_200, None),
-    (200, 500, 30, Some(30)),
-    (300, 400, 20, Some(20)),
-];
-pub fn voice_samples() -> [String; 4] {
-    [
-        voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2], 10, 1, 3),
-        "tessera:prompt_tokens_total 0\n".into(),
-        voice_text([1, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4], 25, 1, 4),
-        voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4, 0, 1),
-    ]
-}
 
-pub fn invalid_histograms(cum: [u64; 12]) -> [String; 2] {
-    let full = voice_text(cum, 1, 0, 0);
-    let missing: String = full
-        .lines()
-        .filter(|l| !l.contains("le=\"0.8\""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let shrinking = voice_text([1, 3, 2, 6, 6, 7, 7, 8, 8, 10, 12, 15], 1, 0, 0);
-    [missing, shrinking]
-}
+pub const CHAT: &str = "/v1/chat/completions";

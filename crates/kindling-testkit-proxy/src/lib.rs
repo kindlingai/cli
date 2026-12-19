@@ -28,9 +28,10 @@ use tokio::{
     sync::watch,
 };
 
-fn full_body(bytes: Bytes) -> ProxyBody {
+pub fn full_body(bytes: Bytes) -> ProxyBody {
     Full::new(bytes).map_err(|never| match never {}).boxed()
 }
+
 struct StaticRoutes {
     endpoints: Vec<Upstream>,
     settings: watch::Sender<DesiredSettings>,
@@ -78,7 +79,7 @@ fn routed_ctx(endpoints: Vec<Upstream>, bind: &str) -> ProxyContext {
     )
 }
 
-fn model_ep(id: &str, model: &str, workload: &str, card: Option<Value>, port: u16) -> Upstream {
+pub fn model_ep(id: &str, model: &str, workload: &str, card: Option<Value>, port: u16) -> Upstream {
     Upstream {
         instance_id: id.to_string(),
         model_name: model.to_string(),
@@ -289,6 +290,7 @@ pub async fn metrics_server() -> (u16, tokio::task::JoinHandle<()>) {
 
     (port, server)
 }
+
 pub async fn preamble_server() -> (u16, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -364,6 +366,7 @@ pub fn request(method: Method, uri: &str, body: &'static str) -> Request<ProxyBo
         .body(full_body(Bytes::from_static(body.as_bytes())))
         .unwrap()
 }
+
 pub fn get(uri: &str) -> Request<ProxyBody> {
     request(Method::GET, uri, "")
 }
@@ -390,6 +393,7 @@ pub fn audio_upload() -> (usize, Request<ProxyBody>) {
 
     (mp.len(), make_req())
 }
+
 pub async fn speech_pair() -> ProxyContext {
     let (addr, _, _) = spawn_status_server("200 OK", r#"{"text":"ok"}"#).await;
     let eps = ["a", "b"].map(|n| {
@@ -405,7 +409,8 @@ pub async fn speech_pair() -> ProxyContext {
     });
     default_ctx(eps.into())
 }
-fn default_ctx(endpoints: Vec<Upstream>) -> ProxyContext {
+
+pub fn default_ctx(endpoints: Vec<Upstream>) -> ProxyContext {
     let routes = StaticRoutes {
         endpoints,
         settings: watch::channel(DesiredSettings::default()).0,
@@ -417,6 +422,7 @@ fn default_ctx(endpoints: Vec<Upstream>) -> ProxyContext {
         IdleTracker::new(),
     )
 }
+
 fn reranker(port: u16, routes: Value) -> Upstream {
     let mut ep = model_ep(
         "inst-rerank",
@@ -428,10 +434,12 @@ fn reranker(port: u16, routes: Value) -> Upstream {
     ep.bearer = "secret".into();
     ep
 }
+
 pub async fn rerank_ctx() -> ProxyContext {
     let (addr, _, _) = spawn_status_server("200 OK", r#"{"scores":[0.95]}"#).await;
     default_ctx(vec![reranker(addr.port(), json!(["/v1/rerank"]))])
 }
+
 pub struct Failover {
     pub retry: ProxyContext,
     pub disabled: ProxyContext,
@@ -440,6 +448,7 @@ pub struct Failover {
     ok: Arc<AtomicUsize>,
     invalid: Arc<AtomicUsize>,
 }
+
 impl Failover {
     pub fn hits(&self) -> (usize, usize, usize) {
         (
@@ -508,6 +517,7 @@ impl Failover {
         }
     }
 }
+
 pub fn chat() -> Request<ProxyBody> {
     request(
         Method::POST,
@@ -517,11 +527,17 @@ pub fn chat() -> Request<ProxyBody> {
 }
 
 pub const LOCAL: &str = "127.0.0.1";
+
 pub const LAN: &str = "0.0.0.0";
+
 pub const CONV: &str = "/v1/realtime?intent=conversation";
+
 pub const VOICES: &str = "/v1/audio/voices";
+
 pub const TRANSCRIBE: &str = "/v1/audio/transcriptions";
+
 pub const REALTIME: &str = "nemotron-realtime";
+
 pub const DIARIZE: &str = "/v1/diarize";
 
 pub async fn fleet(tags: &[&str], bind: &str) -> ProxyContext {
@@ -573,123 +589,7 @@ pub async fn fleet(tags: &[&str], bind: &str) -> ProxyContext {
     }
     routed_ctx(endpoints, bind)
 }
-pub async fn prefix(ctx: &ProxyContext, req: Request<ProxyBody>, tag: &str) {
-    let (st, body) = call(ctx, req).await;
-    assert_eq!((st, &body[..tag.len()]), (StatusCode::OK, tag));
-}
-pub async fn missing(ctx: &ProxyContext, req: Request<ProxyBody>, models: Value) {
-    let (st, body) = call(ctx, req).await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap()["models"],
-        models
-    );
-}
-pub async fn status(ctx: &ProxyContext, req: Request<ProxyBody>, want: u16) {
-    let uri = req.uri().clone();
-    assert_eq!(call(ctx, req).await.0, want, "{uri}");
-}
-pub async fn echoed(ctx: &ProxyContext, req: Request<ProxyBody>, tag: &str) {
-    let expected = format!("{tag} GET {} HTTP/1.1", req.uri());
-    assert_eq!(call(ctx, req).await, (StatusCode::OK, expected));
-}
-pub fn chat_pairs() -> Vec<(&'static str, [Request<ProxyBody>; 2])> {
-    vec![
-        (
-            "/v1/chat/completions",
-            None,
-            json!({
-                "model": "m",
-                "messages": [
-                    {"role": "system", "content": "You are a concise assistant."},
-                    {"role": "user", "content": "Summarize RFC 9110."}
-                ]
-            }),
-            json!({
-                "model": "m",
-                "messages": [
-                    {"role": "system", "content": "You are a concise assistant."},
-                    {"role": "user", "content": "Summarize RFC 9110."},
-                    {"role": "assistant", "content": "RFC 9110 defines HTTP semantics."},
-                    {"role": "user", "content": "And the caching headers?"}
-                ]
-            }),
-        ),
-        (
-            "/v1/messages",
-            None,
-            json!({
-                "model": "m",
-                "system": "Be brief.",
-                "messages": [{"role": "user", "content": "Explain KV cache."}]
-            }),
-            json!({
-                "model": "m",
-                "system": "Be brief.",
-                "messages": [
-                    {"role": "user", "content": "Explain KV cache."},
-                    {"role": "assistant", "content": "KV cache stores past keys and values."},
-                    {"role": "user", "content": "How does prefix caching work?"}
-                ]
-            }),
-        ),
-        (
-            "/v1/responses",
-            None,
-            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "turn 1"}),
-            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "completely different turn 2"}),
-        ),
-        (
-            "/v1/chat/completions",
-            Some("sess-abc"),
-            json!({"model": "m", "messages": [{"role": "user", "content": "first"}]}),
-            json!({"model": "m", "messages": [{"role": "user", "content": "unrelated"}]}),
-        ),
-    ]
-.into_iter().map(|(path,session,a,b)|{
- let pair=[a,b].map(|body|{
- let mut req=Request::post(path).header(CONTENT_TYPE,"application/json");
- if let Some(id)=session {req=req.header("x-session-id",id);}
- req.body(full_body(body.to_string().into())).unwrap()
- });
- (path,pair)
- }).collect()
-}
+
 pub const CHAT: &str = "/v1/chat/completions";
+
 pub const EMBED: &str = "/v1/embeddings";
-pub async fn metered(
-    port: u16,
-    id: &str,
-    path: &str,
-    cases: &[(&str, u16)],
-) -> kindling_core::proto::UsageBucket {
-    let mut ep = model_ep(
-        id,
-        "m",
-        if path == EMBED { "embed" } else { "llm" },
-        None,
-        port,
-    );
-    ep.bearer = "internal-secret".into();
-    let ctx = default_ctx(vec![ep]);
-    for (suffix, want) in cases {
-        status(
-            &ctx,
-            request(Method::POST, &format!("{path}{suffix}"), "{}"),
-            *want,
-        )
-        .await;
-    }
-    let snapshot = ctx
-        .metrics
-        .prepare_sync_buckets(kindling_core::metrics::now_epoch_ms())
-        .await;
-    assert_eq!(snapshot.buckets.len(), 1);
-    snapshot.buckets.into_iter().next().unwrap()
-}
-pub fn check_stream(b: &kindling_core::proto::UsageBucket, upper: u64) {
-    assert!((40..upper).contains(&b.busy_ms), "busy_ms={}", b.busy_ms);
-    let hist = &b.routes[0].ttfb_hist;
-    assert_eq!(hist[..3].iter().sum::<u64>(), 0);
-    assert_eq!(hist.iter().sum::<u64>(), 1);
-}

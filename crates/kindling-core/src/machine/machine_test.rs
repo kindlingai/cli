@@ -161,3 +161,23 @@ fn env_propagates_p2p() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+const LOADER_CASES: &[(&str, i32, bool)] = &[
+    (r#"{"env":["MODEL_LOADER_LOCAL_TOKEN"]}"#, 0, false),
+    (r#"{"env":["MODEL_LOADER_LOCAL_OWNER"]}"#, 1, false),
+    (
+        r#"{"env":["MODEL_LOADER_LOCAL_TOKEN","MODEL_LOADER_LOCAL_OWNER"]}"#,
+        0,
+        true,
+    ),
+];
+
+pub const GPU_VARS: &[&str] = &[
+    "CUDA_VISIBLE_DEVICES",
+    "NVIDIA_VISIBLE_DEVICES",
+    "NVIDIA_DRIVER_CAPABILITIES",
+    "ROCR_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "HSA_OVERRIDE_GFX_VERSION",
+];

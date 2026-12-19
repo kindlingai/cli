@@ -1,12 +1,11 @@
 use crate::{fake_tesserax_bin, temp_state_dir};
 use kindling_core::paths::{InstallMode, Paths};
-use kindling_runtime::downloads::{DownloadManager, DownloadPin, LocationState};
+use kindling_runtime::downloads::{DownloadManager, DownloadPin};
 use kindling_runtime::guard::DiskReader;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::watch;
 
 pub const REPO: &str = "owner/name";
@@ -23,7 +22,7 @@ impl DiskReader for PlentyOfDisk {
     }
 }
 
-fn wrapper(dir: &Path, envs: &[(&str, &str)]) -> PathBuf {
+pub fn wrapper(dir: &Path, envs: &[(&str, &str)]) -> PathBuf {
     let path = dir.join("fake-tesserax-wrapper.sh");
     let mut script = String::from("#!/bin/sh\n");
     for (k, v) in envs {
@@ -42,8 +41,8 @@ pub struct Rig {
     pub dir: PathBuf,
     pub paths: Paths,
     pub mgr: Arc<DownloadManager>,
-    stop: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+    pub stop: watch::Sender<bool>,
+    pub task: tokio::task::JoinHandle<()>,
 }
 
 impl Rig {
@@ -69,35 +68,6 @@ impl Rig {
     }
 
     /// State and removal id of the `@local` location.
-    pub async fn location(
-        &self,
-        rev: &str,
-    ) -> Option<(LocationState, Option<String>, Option<String>)> {
-        let inv = self.mgr.inventory().await;
-        let e = inv
-            .entries
-            .iter()
-            .find(|e| e.repo == REPO && e.revision == rev)?;
-        assert_eq!(e.locations[0].node, "@local");
-        let l = &e.locations[0];
-        Some((l.state, l.removal_id.clone(), l.error.clone()))
-    }
-
-    pub async fn wait_state(&self, rev: &str, want: LocationState) {
-        let mut got = None;
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                got = self.location(rev).await;
-                if got.as_ref().map(|g| g.0) == Some(want) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {want:?}, last {got:?}"));
-    }
-
     pub async fn finish(self) {
         let _ = self.stop.send(true);
         let _ = self.task.await;

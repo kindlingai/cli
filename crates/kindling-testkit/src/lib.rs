@@ -47,7 +47,7 @@ pub mod windows;
 pub mod workloads;
 
 // Cargo sets the binary path only for integration tests.
-fn kindling_bin() -> &'static str {
+pub fn kindling_bin() -> &'static str {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         std::env::var_os("CARGO_BIN_EXE_kindling")
@@ -141,10 +141,10 @@ pub fn find_test_binary(name: &str) -> PathBuf {
 }
 
 pub struct DaemonProc {
-    child: Child,
-    log_path: PathBuf,
+    pub child: Child,
+    pub log_path: PathBuf,
     #[cfg(not(unix))]
-    kill_on_stop: bool,
+    pub kill_on_stop: bool,
 }
 
 fn spawn_daemon(
@@ -390,8 +390,8 @@ pub async fn wait_for_models(
 
 #[derive(Clone)]
 pub struct PortalSync {
-    generation: u64,
-    desired: DesiredState,
+    pub generation: u64,
+    pub desired: DesiredState,
 }
 
 impl PortalSync {
@@ -480,3 +480,21 @@ async fn accept_portal(
 
 pub mod assets;
 pub mod catalog;
+
+pub async fn timed<T>(operation: impl Future<Output = T>) -> (Duration, T) {
+    let start = std::time::Instant::now();
+    let result = operation.await;
+    (start.elapsed(), result)
+}
+pub async fn read_stream(mut response: reqwest::Response) -> (String, Vec<Duration>) {
+    let start = std::time::Instant::now();
+    let mut chunks = Vec::new();
+    let mut body = String::new();
+    while let Some(bytes) = response.chunk().await.expect("sse chunk") {
+        if !bytes.is_empty() {
+            chunks.push(start.elapsed());
+            body.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    (body, chunks)
+}

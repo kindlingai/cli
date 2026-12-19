@@ -1,12 +1,73 @@
 use super::*;
+pub fn delay_size(paths: &Paths) {
+    // The fake engine sleeps in `size`, inside admission.
+    let inst_dir = paths.instance_dir("slow00000001");
+    fs::create_dir_all(&inst_dir).unwrap();
+    fs::write(inst_dir.join("fake-size-delay-ms"), "4000").unwrap();
+}
 
+pub async fn serve_heartbeat() -> (u16, Arc<Mutex<Vec<u64>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let portal_port = listener.local_addr().unwrap().port();
+    let reported: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let reported_srv = Arc::clone(&reported);
+    let portal_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let reported = Arc::clone(&reported_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let reported = Arc::clone(&reported);
+                    async move {
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        let parsed: SyncRequest = serde_json::from_slice(&body).unwrap();
+                        reported.lock().await.push(parsed.applied_generation);
+                        // Like the portal: resend until reported applied.
+                        let desired = (parsed.applied_generation == 0).then(|| DesiredState {
+                            instances: vec![make_instance("slow00000001", "slow-model", 1, None)],
+                            ..Default::default()
+                        });
+                        let resp = SyncResponse {
+                            generation: 1,
+                            interval_s: 1,
+                            update: None,
+                            desired,
+                            server_time: Some(now_epoch_ms()),
+                            ws: false,
+                        };
+                        Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "application/json")
+                                .body(Full::new(Bytes::from(serde_json::to_vec(&resp).unwrap())))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    (portal_port, reported, portal_task)
+}
+
+use futures_util::{SinkExt, StreamExt};
+use http::header::{CONNECTION, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, UPGRADE};
+use std::sync::atomic::Ordering;
+use tokio::sync::mpsc;
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Message, handshake::derive_accept_key, protocol::Role},
+};
 pub async fn serve_control(
     ws_connected: &Arc<tokio::sync::Notify>,
     ws_disconnected: &Arc<tokio::sync::Notify>,
-    sync_times: &Arc<Mutex<Vec<Instant>>>,
+    sync_times: &Arc<Mutex<usize>>,
     revoked: &Arc<std::sync::atomic::AtomicBool>,
     poke_rx: &Arc<Mutex<Option<mpsc::Receiver<String>>>>,
     probe_port: u16,
+    observe: fn(&http::HeaderMap),
 ) -> (u16, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let portal_port = listener.local_addr().unwrap().port();
@@ -38,14 +99,7 @@ pub async fn serve_control(
                             async move {
                                 let path = req.uri().path().to_string();
                                 if path == "/api/v1/agent/ws" {
-                                    assert_eq!(
-                                        req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok()),
-                                        Some("Bearer kdm_ws_test_token")
-                                    );
-                                    assert_eq!(
-                                        req.headers().get("X-Protocol-Version").and_then(|v| v.to_str().ok()),
-                                        Some("1")
-                                    );
+                                    observe(req.headers());
                                     let ws_key = req
                                         .headers()
                                         .get(SEC_WEBSOCKET_KEY)
@@ -110,7 +164,7 @@ pub async fn serve_control(
 
                                 let body = req.into_body().collect().await.unwrap().to_bytes();
                                 let parsed: SyncRequest = serde_json::from_slice(&body).unwrap();
-                                sync_times.lock().await.push(Instant::now());
+                                *sync_times.lock().await += 1;
 
                                 if revoked.load(Ordering::SeqCst) {
                                     return Ok::<_, Infallible>(
@@ -155,106 +209,4 @@ pub async fn serve_control(
     });
     (portal_port, portal_stop_tx, portal_task)
 }
-
-pub async fn check_poke(sync_times: &Arc<Mutex<Vec<Instant>>>, poke_tx: &mpsc::Sender<String>) {
-    // Poking "sync" must sync within 1s despite 10s interval.
-    let before_count = sync_times.lock().await.len();
-    let poke_sent = Instant::now();
-    poke_tx.send("sync".to_string()).await.unwrap();
-
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if sync_times.lock().await.len() > before_count {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("expected sync within 1 s of WS poke (interval_s=10)"));
-    assert!(poke_sent.elapsed() < Duration::from_secs(1));
-}
-
-pub async fn check_disconnect(
-    revoked: &Arc<std::sync::atomic::AtomicBool>,
-    poke_tx: &mpsc::Sender<String>,
-    ws_disconnected: &Arc<tokio::sync::Notify>,
-    sup: &Supervisor,
-) {
-    // A 401 machine_revoked poke disconnects WS and stops probing.
-    revoked.store(true, Ordering::SeqCst);
-    poke_tx.send("sync".to_string()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), ws_disconnected.notified())
-        .await
-        .expect("WS connection must close on 401 machine_revoked");
-    assert!(
-        sup.link_reports().await.is_none(),
-        "net probe must stop on 401 machine_revoked"
-    );
-}
-
-pub fn delay_size(paths: &Paths) {
-    // The fake engine sleeps in `size`, inside admission.
-    let inst_dir = paths.instance_dir("slow00000001");
-    fs::create_dir_all(&inst_dir).unwrap();
-    fs::write(inst_dir.join("fake-size-delay-ms"), "4000").unwrap();
-}
-
-pub async fn serve_heartbeat() -> (u16, Arc<Mutex<Vec<u64>>>, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let portal_port = listener.local_addr().unwrap().port();
-    let reported: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
-    let reported_srv = Arc::clone(&reported);
-    let portal_task = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let reported = Arc::clone(&reported_srv);
-            tokio::spawn(async move {
-                let svc = service_fn(move |req: Request<Incoming>| {
-                    let reported = Arc::clone(&reported);
-                    async move {
-                        let body = req.into_body().collect().await.unwrap().to_bytes();
-                        let parsed: SyncRequest = serde_json::from_slice(&body).unwrap();
-                        reported.lock().await.push(parsed.applied_generation);
-                        // Like the portal: resend until reported applied.
-                        let desired = (parsed.applied_generation == 0).then(|| DesiredState {
-                            instances: vec![make_instance("slow00000001", "slow-model", 1, None)],
-                            ..Default::default()
-                        });
-                        let resp = SyncResponse {
-                            generation: 1,
-                            interval_s: 1,
-                            update: None,
-                            desired,
-                            server_time: Some(now_epoch_ms()),
-                            ws: false,
-                        };
-                        Ok::<_, Infallible>(
-                            Response::builder()
-                                .status(StatusCode::OK)
-                                .header(CONTENT_TYPE, "application/json")
-                                .body(Full::new(Bytes::from(serde_json::to_vec(&resp).unwrap())))
-                                .unwrap(),
-                        )
-                    }
-                });
-                let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(stream), svc)
-                    .await;
-            });
-        }
-    });
-    (portal_port, reported, portal_task)
-}
-
-pub async fn wait_applied(reported: &Mutex<Vec<u64>>) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while reported.lock().await.last() != Some(&1) {
-        assert!(Instant::now() < deadline, "apply was never reported");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let before_applied = reported.lock().await.iter().filter(|g| **g == 0).count();
-    assert!(
-        before_applied >= 3,
-        "expected heartbeats during the 4 s apply, got {before_applied}"
-    );
-}
+use kindling_core::proto::LocalNetworkSpec;

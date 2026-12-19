@@ -976,6 +976,7 @@ dependencies = [
  "bytes",
  "clap",
  "flate2",
+ "futures-util",
  "http",
  "http-body-util",
  "hyper",
@@ -996,6 +997,7 @@ dependencies = [
  "subtle",
  "tar",
  "tokio",
+ "tokio-tungstenite",
  "toml",
 ]
 
@@ -1133,6 +1135,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "toml",
 ]
 
 [[package]]

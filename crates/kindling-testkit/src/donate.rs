@@ -8,48 +8,42 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use kindling_components::components::{ComponentError, ManagerDeps};
-use kindling_components::loader::{LoaderCatalog, LoaderManager, loader_model_name};
+use kindling_components::loader::LoaderManager;
 use kindling_components::net::Interface;
 use kindling_core::gpu::GpuProbe;
-use kindling_core::machine::{MachineProbe, P2pEnv, apply_tesserax_env, is_supported_backend};
+use kindling_core::machine::{MachineProbe, is_supported_backend};
 use kindling_core::metrics::MetricsStore;
 use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::{
-    DesiredDonate, DesiredInstance, DesiredModelLoader, DesiredSettings, DesiredState, DonateHours,
-    DonateState, InstanceKnobs, LoaderState, MachineInventory,
+    DesiredDonate, DesiredInstance, DesiredModelLoader, InstanceKnobs, MachineInventory,
 };
 use kindling_daemon::link::ActiveLink;
 use kindling_daemon::proxy::{IdleTracker, ProxyContext, run_proxy};
 use kindling_runtime::donate::{
     ComponentResolver, DonateClock, DonateGate, DonateIdle, DonateManager,
-    DonateSupervisorSnapshot, DonateSupervisorView, DonateTimings, GateSpec,
+    DonateSupervisorSnapshot, DonateSupervisorView, DonateTimings,
 };
-use kindling_runtime::guard::{
-    MemoryReader, process_remove_weights, run_watchdog_with_donate, scan_weights_dir,
-};
+use kindling_runtime::guard::MemoryReader;
 use kindling_runtime::supervisor::Supervisor;
 use reqwest::Client;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::convert::Infallible;
 use std::fs;
 use std::future::Future;
-use std::io::{Read, Write};
 use std::net::Ipv4Addr;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
 
-pub mod encoding;
 pub mod loader;
-const GIB: u64 = 1u64 << 30;
 
-const REV_A: &str = "0123456789abcdef0123456789abcdef01234567";
+pub const GIB: u64 = 1u64 << 30;
+
+pub const REV_A: &str = "0123456789abcdef0123456789abcdef01234567";
 
 const REV_B: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
@@ -70,7 +64,7 @@ pub fn temp_paths(prefix: &str) -> (PathBuf, Paths) {
     (root, paths)
 }
 
-fn make_probe(backend: &str, total_gb: u64) -> MachineProbe {
+pub fn make_probe(backend: &str, total_gb: u64) -> MachineProbe {
     MachineProbe {
         inventory: MachineInventory {
             hostname: "test-host".to_string(),
@@ -93,9 +87,9 @@ fn make_probe(backend: &str, total_gb: u64) -> MachineProbe {
 }
 
 pub struct FakeClock {
-    unix_s: AtomicI64,
-    minute_of_day: AtomicU16,
-    hour_key: AtomicI64,
+    pub unix_s: AtomicI64,
+    pub minute_of_day: AtomicU16,
+    pub hour_key: AtomicI64,
 }
 
 impl FakeClock {
@@ -107,14 +101,14 @@ impl FakeClock {
         })
     }
 
-    fn advance(&self, secs: i64) {
+    pub fn advance(&self, secs: i64) {
         let next = self.unix_s.fetch_add(secs, Ordering::SeqCst) + secs;
         let total_min = (next.div_euclid(60)).rem_euclid(1440) as u16;
         self.minute_of_day.store(total_min, Ordering::SeqCst);
         self.hour_key.store(next.div_euclid(3600), Ordering::SeqCst);
     }
 
-    fn set_minute(&self, minute: u16) {
+    pub fn set_minute(&self, minute: u16) {
         self.minute_of_day.store(minute % 1440, Ordering::SeqCst);
     }
 }
@@ -134,7 +128,7 @@ impl DonateClock for FakeClock {
 }
 
 pub struct FakeIdle {
-    idle: AtomicBool,
+    pub idle: AtomicBool,
 }
 
 impl FakeIdle {
@@ -144,7 +138,7 @@ impl FakeIdle {
         })
     }
 
-    fn set(&self, v: bool) {
+    pub fn set(&self, v: bool) {
         self.idle.store(v, Ordering::SeqCst);
     }
 }
@@ -156,7 +150,7 @@ impl DonateIdle for FakeIdle {
 }
 
 pub struct FakeGpuProbe {
-    value: Mutex<Option<u8>>,
+    pub value: Mutex<Option<u8>>,
 }
 
 impl FakeGpuProbe {
@@ -166,7 +160,7 @@ impl FakeGpuProbe {
         })
     }
 
-    fn set(&self, val: Option<u8>) {
+    pub fn set(&self, val: Option<u8>) {
         *self.value.lock().unwrap() = val;
     }
 }
@@ -182,7 +176,7 @@ impl GpuProbe for FakeGpuProbe {
 }
 
 pub struct FakeSupervisorView {
-    snapshot: Mutex<DonateSupervisorSnapshot>,
+    pub snapshot: Mutex<DonateSupervisorSnapshot>,
 }
 
 impl FakeSupervisorView {
@@ -197,11 +191,11 @@ impl FakeSupervisorView {
         })
     }
 
-    fn set_blocking(&self, blocking: bool) {
+    pub fn set_blocking(&self, blocking: bool) {
         self.snapshot.lock().unwrap().has_blocking_instance = blocking;
     }
 
-    fn set_active_budget(&self, bytes: u64) {
+    pub fn set_active_budget(&self, bytes: u64) {
         self.snapshot.lock().unwrap().active_budget_sum = bytes;
     }
 }
@@ -215,18 +209,18 @@ impl DonateSupervisorView for FakeSupervisorView {
     }
 }
 
-struct StaticComponentResolver {
-    result: Mutex<Result<PathBuf, String>>,
+pub struct StaticComponentResolver {
+    pub result: Mutex<Result<PathBuf, String>>,
 }
 
 impl StaticComponentResolver {
-    fn ok(path: PathBuf) -> Arc<Self> {
+    pub fn ok(path: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             result: Mutex::new(Ok(path)),
         })
     }
 
-    fn unsupported(msg: &str) -> Arc<Self> {
+    pub fn unsupported(msg: &str) -> Arc<Self> {
         Arc::new(Self {
             result: Mutex::new(Err(msg.to_string())),
         })
@@ -253,15 +247,16 @@ impl ComponentResolver for StaticComponentResolver {
 
 #[derive(Default)]
 pub struct MockSiteState {
-    key_status: u16,
-    issued_key: String,
-    key_calls: usize,
-    claims_delete_calls: usize,
-    claims_delete_auth: Option<String>,
-    claims_delete_proto: Option<String>,
+    pub key_status: u16,
+    pub issued_key: String,
+    pub key_calls: usize,
+    pub claims_delete_calls: usize,
+    pub claims_delete_auth: Option<String>,
+    pub claims_delete_proto: Option<String>,
 }
 
 pub async fn spawn_mock_site(
+    observe_jobs: fn(Option<&str>),
     state: Arc<Mutex<MockSiteState>>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -307,7 +302,7 @@ pub async fn spawn_mock_site(
                                     .unwrap()
                             }
                         } else if method == Method::GET && path == "/api/jobs" {
-                            assert!(auth.is_none());
+                            observe_jobs(auth.as_deref());
                             let jobs = json!([
                                 {"job":"first","weights":{"hf":"org/model","revision":REV_A}},
                                 {"job":"second","weights":{"hf":"org/model","revision":REV_A}},
@@ -342,7 +337,7 @@ pub async fn spawn_mock_site(
     (format!("http://127.0.0.1:{port}"), handle)
 }
 
-fn fast_timings() -> DonateTimings {
+pub fn fast_timings() -> DonateTimings {
     DonateTimings {
         loop_interval: Duration::from_millis(20),
         idle_window: Duration::from_secs(600),
@@ -356,13 +351,13 @@ fn fast_timings() -> DonateTimings {
     }
 }
 
-fn work_line_count(paths: &Paths) -> usize {
+pub fn work_line_count(paths: &Paths) -> usize {
     fs::read_to_string(paths.donate_dir().join("work/work.log"))
         .map(|s| s.lines().count())
         .unwrap_or(0)
 }
 
-fn donate_spec(version: &str, pct: u8) -> DesiredDonate {
+pub fn donate_spec(version: &str, pct: u8) -> DesiredDonate {
     DesiredDonate {
         encoder_version: version.repeat(40),
         pct,
@@ -379,7 +374,7 @@ pub fn mock_site(status: u16, key: &str) -> Arc<Mutex<MockSiteState>> {
     }))
 }
 
-fn idle_manager(
+pub fn idle_manager(
     paths: &Paths,
     url: &str,
     client: &Client,
@@ -404,13 +399,7 @@ fn idle_manager(
     )
 }
 
-async fn expect_waiting(mgr: &DonateManager, shutdown: &mut watch::Receiver<bool>) {
-    mgr.step(shutdown).await;
-    assert_eq!(mgr.current_state().await, DonateState::Waiting);
-    assert!(!mgr.is_encoder_running().await);
-}
-
-fn loader_instance(
+pub fn loader_instance(
     id: &str,
     catalog: &str,
     gated: bool,
@@ -452,58 +441,6 @@ pub fn test_loader(paths: &Paths, backend: &str) -> Arc<LoaderManager> {
     ))
 }
 
-pub async fn running_loader(loader: &LoaderManager, paths: &Paths) -> Value {
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        while loader.state().await != LoaderState::Running {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert_eq!(loader.state().await, LoaderState::Running);
-
-    let started: Value =
-        serde_json::from_str(&fs::read_to_string(paths.loader_dir().join("started.json")).unwrap())
-            .unwrap();
-    started
-}
-
-pub fn check_store(paths: &Paths) {
-    let mut cmd_with = tokio::process::Command::new("/usr/bin/env");
-    let store = paths.loader_dir();
-    apply_tesserax_env(
-        &mut cmd_with,
-        paths,
-        Some(4 * GIB),
-        Some(&store),
-        P2pEnv::default(),
-    );
-    let std_with = cmd_with.as_std();
-    let envs_with: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> =
-        std_with.get_envs().collect();
-    assert!(
-        envs_with
-            .iter()
-            .any(|(k, v)| *k == "MODEL_LOADER_STORE" && *v == Some(store.as_os_str()))
-    );
-}
-
-pub fn check_no_store(paths: &Paths) {
-    let mut cmd_without = tokio::process::Command::new("/usr/bin/env");
-    apply_tesserax_env(
-        &mut cmd_without,
-        paths,
-        Some(4 * GIB),
-        None,
-        P2pEnv::default(),
-    );
-    let std_without = cmd_without.as_std();
-    assert!(
-        !std_without
-            .get_envs()
-            .any(|(k, _)| k == "MODEL_LOADER_STORE")
-    );
-}
-
 pub fn duty_manager(
     paths: &Paths,
     site_url: &str,
@@ -533,227 +470,7 @@ pub fn duty_manager(
     )
 }
 
-pub async fn check_waiting(
-    mgr: &Arc<DonateManager>,
-    paths: &Paths,
-    idle: &FakeIdle,
-    sup_view: &FakeSupervisorView,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) -> DesiredDonate {
-    // No work before 10 idle minutes.
-    let spec = donate_spec("a", 50);
-    mgr.apply_desired(Some(spec.clone())).await;
-    expect_waiting(mgr, shutdown_rx).await;
-    assert_eq!(work_line_count(paths), 0);
-
-    // A blocking instance stops donation even when idle.
-    idle.set(true);
-    sup_view.set_blocking(true);
-    expect_waiting(mgr, shutdown_rx).await;
-    sup_view.set_blocking(false);
-
-    // Outside 22:00..07:00 (wraps midnight) blocks at 10:00.
-    let hours_spec = DesiredDonate {
-        encoder_version: "a".repeat(40),
-        pct: 50,
-        hours: Some(DonateHours {
-            start_min: 1320,
-            end_min: 420,
-        }),
-        cache_gb: 20,
-    };
-    mgr.apply_desired(Some(hours_spec.clone())).await;
-    expect_waiting(mgr, shutdown_rx).await;
-    spec
-}
-
-pub async fn start_encoding(
-    mgr: &Arc<DonateManager>,
-    paths: &Paths,
-    clock: &FakeClock,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    // 23:00 is inside the window, so encoding starts.
-    clock.set_minute(1380);
-    mgr.step(shutdown_rx).await;
-    assert_eq!(mgr.current_state().await, DonateState::Encoding);
-    assert!(mgr.is_encoder_running().await);
-    assert!(!mgr.busy_file().exists());
-    assert!(mgr.key_file().is_file());
-    let key_mode = fs::metadata(mgr.key_file()).unwrap().permissions().mode() & 0o777;
-    assert_eq!(key_mode, 0o600);
-
-    // Wait for fake_exlr8enc to append a "work" line.
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        while work_line_count(paths) == 0 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(
-        work_line_count(paths) > 0,
-        "fake_exlr8enc should append work"
-    );
-}
-
-pub fn check_encoder(mgr: &Arc<DonateManager>, root: &Path, site_url: &str) -> (PathBuf, String) {
-    let loader_dir = mgr.donate_dir().join("loader");
-    let loader: Value =
-        serde_json::from_slice(&fs::read(loader_dir.join("started.json")).unwrap()).unwrap();
-    let encoder: Value =
-        serde_json::from_slice(&fs::read(mgr.work_dir().join("started.json")).unwrap()).unwrap();
-    assert_eq!(loader["models_count"], 1);
-    assert_eq!(loader["has_hf_token"], false);
-    assert_eq!(encoder["has_hf_token"], false);
-    assert_eq!(encoder["url"], site_url);
-    let listen = loader["listen"].as_str().unwrap();
-    assert!(listen.starts_with("127.0.0.1:"));
-    assert_eq!(encoder["hf_endpoint"], format!("http://{listen}/hf"));
-    assert_eq!(encoder["cache_gb"], "10");
-    assert!(
-        encoder["args"]
-            .as_array()
-            .unwrap()
-            .windows(2)
-            .any(|pair| pair[0] == "--shared-hess-cache"
-                && pair[1] == root.join("campfire/shared-hess").to_str().unwrap())
-    );
-    let listen = listen.to_string();
-    (loader_dir, listen)
-}
-
-pub async fn check_rest(
-    mgr: &Arc<DonateManager>,
-    clock: &FakeClock,
-    spec: DesiredDonate,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    // 50% duty cycle: stop at 1800s/hour, resume next hour.
-    mgr.apply_desired(Some(spec.clone())).await;
-    // 3x500s (under 600s listen) + 300s = 1800s.
-    for _ in 0..3 {
-        clock.advance(500);
-        mgr.step(shutdown_rx).await;
-    }
-    clock.advance(300);
-    mgr.step(shutdown_rx).await;
-    assert_eq!(mgr.current_state().await, DonateState::Resting);
-    assert!(mgr.busy_file().exists());
-    assert_eq!(mgr.status().await.unwrap().active_s_total, 1800);
-    // Persisted total file should have been written.
-    let persisted: u64 = fs::read_to_string(mgr.total_file())
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert!(persisted >= 1000);
-
-    // Advance into the next clock hour.
-    clock.advance(1850);
-    mgr.step(shutdown_rx).await;
-    assert_eq!(mgr.current_state().await, DonateState::Encoding);
-    assert!(!mgr.busy_file().exists());
-}
-
-pub async fn check_gpu(
-    mgr: &Arc<DonateManager>,
-    clock: &FakeClock,
-    gpu: &FakeGpuProbe,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    // GPU at 40% blocks on next listen (600s).
-    gpu.set(Some(40));
-    clock.advance(600);
-    mgr.step(shutdown_rx).await;
-    assert_eq!(mgr.current_state().await, DonateState::Paused);
-    assert!(mgr.busy_file().exists());
-
-    // Still blocked at 2% until IDLE_WINDOW (600s) passes.
-    gpu.set(Some(2));
-    clock.advance(300);
-    mgr.step(shutdown_rx).await;
-    assert_eq!(mgr.current_state().await, DonateState::Paused);
-
-    // After 600s block expires, resumes encoding!
-    clock.advance(305);
-    mgr.step(shutdown_rx).await;
-    assert_eq!(mgr.current_state().await, DonateState::Encoding);
-}
-
-pub async fn disable_donate(
-    mgr: &Arc<DonateManager>,
-    loader_dir: &Path,
-    listen: &str,
-    site_state: &Mutex<MockSiteState>,
-) {
-    // `donate = null` kills, deletes claims, removes key/hf/work.
-    mgr.apply_desired(None).await;
-    assert_eq!(mgr.current_state().await, DonateState::Off);
-    assert!(!mgr.is_encoder_running().await);
-    assert!(!mgr.key_file().exists(), "donate key must be removed");
-    assert!(!mgr.hf_dir().exists(), "donate hf/ must be removed");
-    assert!(!loader_dir.exists(), "donation must remove its root store");
-    assert!(std::net::TcpStream::connect(listen).is_err());
-    assert!(!mgr.work_dir().exists(), "donate work/ must be removed");
-    {
-        let st = site_state.lock().unwrap();
-        assert_eq!(st.claims_delete_calls, 1);
-        assert_eq!(
-            st.claims_delete_auth.as_deref(),
-            Some("Bearer eq_test_donate_key_xyz")
-        );
-        assert_eq!(st.claims_delete_proto.as_deref(), Some("1"));
-    }
-}
-
-async fn serve_mini(paths: &Paths) -> (Arc<Supervisor>, Arc<MetricsStore>, MachineProbe, u16) {
-    let tesserax_bin = find_test_binary("fake_tesserax");
-    let metrics = MetricsStore::new();
-    let probe = make_probe("cuda", 64);
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        tesserax_bin,
-        "0.6.11".to_string(),
-        true,
-        64 * GIB,
-        false,
-        Arc::clone(&metrics),
-    );
-
-    // A running fake instance so proxy forwards a real request.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_port = listener.local_addr().unwrap().port();
-    drop(listener);
-
-    supervisor
-        .apply_desired(DesiredState {
-            settings: DesiredSettings {
-                bind: "127.0.0.1".to_string(),
-                port: proxy_port,
-                headroom_bytes: 0,
-                auto_update: false,
-                realtime: false,
-                playground: false,
-                ..Default::default()
-            },
-            instances: vec![loader_instance("inst00000001","cat1",false,16 * GIB,format!(
-                    "name = \"mini\"\n[weights]\nhf = \"org/mini@{REV_A}\"\n[serve]\ntask = \"generate\"\n"
-                ))],
-            ..DesiredState::default()
-        })
-        .await;
-
-    let _ = tokio::time::timeout(Duration::from_secs(10), async {
-        while supervisor.running_endpoints().await.is_empty() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(!supervisor.running_endpoints().await.is_empty());
-    (supervisor, metrics, probe, proxy_port)
-}
-
-async fn attach_donate(
+pub async fn attach_donate(
     paths: &Paths,
     site_url: &str,
     probe: &MachineProbe,
@@ -785,27 +502,7 @@ async fn attach_donate(
     (donate, idle_real, client)
 }
 
-async fn wait_encoding(
-    donate: &Arc<DonateManager>,
-    paths: &Paths,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    donate.apply_desired(Some(donate_spec("e", 100))).await;
-    donate.step(shutdown_rx).await;
-    assert_eq!(donate.current_state().await, DonateState::Encoding);
-    assert!(!donate.busy_file().exists());
-
-    // Wait for fake_exlr8enc to start producing work lines.
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        while work_line_count(paths) < 2 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(work_line_count(paths) >= 2);
-}
-
-async fn start_proxy(
+pub async fn start_proxy(
     paths: &Paths,
     probe: MachineProbe,
     supervisor: &Arc<Supervisor>,
@@ -836,120 +533,11 @@ async fn start_proxy(
     proxy_task
 }
 
-pub async fn check_pause(
-    client: &Client,
-    proxy_port: u16,
-    donate: &Arc<DonateManager>,
-    paths: &Paths,
-) {
-    // A proxied chat must write the busy file within 100ms.
-    let t0 = Instant::now();
-    let resp = client
-        .post(format!("http://127.0.0.1:{proxy_port}/v1/chat/completions"))
-        .json(&json!({"model": "mini", "messages": [{"role": "user", "content": "hi"}]}))
-        .send()
-        .await
-        .unwrap();
-    assert!(resp.status().is_success());
-    let elapsed = t0.elapsed();
-    assert!(
-        donate.busy_file().exists(),
-        "busy file must be created immediately on proxied request"
-    );
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "proxied request should return promptly"
-    );
-
-    // Confirm fake_exlr8enc stopped writing work lines after busy appeared.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let count_after_pause = work_line_count(paths);
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    assert_eq!(
-        work_line_count(paths),
-        count_after_pause,
-        "encoder must not produce work while busy file exists"
-    );
-}
-
-pub async fn enable_gate(gate: &DonateGate, shutdown: &mut watch::Receiver<bool>) {
-    assert_eq!(gate.tick(shutdown).await, DonateState::Off);
-    gate.set_spec(Some(GateSpec {
-        pct: 50,
-        hours: None,
-    }))
-    .await;
-    assert_eq!(gate.tick(shutdown).await, DonateState::Encoding);
-    assert!(!gate.busy_file().exists());
-}
-
-pub async fn gate_rest(gate: &DonateGate, shutdown: &mut watch::Receiver<bool>, clock: &FakeClock) {
-    // 1800 active seconds, then rest with busy file written.
-    for secs in [500, 500, 500, 300] {
-        clock.advance(secs);
-        gate.tick(shutdown).await;
-    }
-    assert_eq!(gate.state().await, DonateState::Resting);
-    assert!(gate.busy_file().exists());
-    assert_eq!(gate.active_s_total().await, 1800);
-}
-
-pub async fn gate_resume(
-    gate: &DonateGate,
-    shutdown: &mut watch::Receiver<bool>,
-    clock: &FakeClock,
-    gpu: &FakeGpuProbe,
-) {
-    // Next hour encodes again until another GPU workload appears.
-    clock.advance(1850);
-    assert_eq!(gate.tick(shutdown).await, DonateState::Encoding);
-    gpu.set(Some(40));
-    clock.advance(600);
-    assert_eq!(gate.tick(shutdown).await, DonateState::Paused);
-    assert!(gate.busy_file().exists());
-}
-
-pub async fn with_encoder(
-    test: impl AsyncFnOnce(
-        &Client,
-        u16,
-        &Arc<DonateManager>,
-        &Paths,
-        &mut watch::Receiver<bool>,
-        &Arc<Supervisor>,
-    ),
-) {
-    let (root, paths) = temp_paths("donate-proxy");
-    kindling_core::paths::write_atomic(&paths.token_file(), b"machine-tok-proxy\n", true).unwrap();
-    let site_state = mock_site(200, "eq_proxy_key");
-    let (site_url, site_srv) = spawn_mock_site(Arc::clone(&site_state)).await;
-    let (supervisor, metrics, probe, proxy_port) = serve_mini(&paths).await;
-    let (donate, idle_real, client): (_, Arc<IdleTracker>, _) =
-        attach_donate(&paths, &site_url, &probe, &supervisor).await;
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-    wait_encoding(&donate, &paths, &mut shutdown_rx).await;
-    let proxy_task = start_proxy(
-        &paths,
-        probe,
-        &supervisor,
-        &metrics,
-        &idle_real,
-        &donate,
-        &shutdown_rx,
-    )
-    .await;
-    test(
-        &client,
-        proxy_port,
-        &donate,
-        &paths,
-        &mut shutdown_rx,
-        &supervisor,
-    )
-    .await;
-    let _ = shutdown_tx.send(true);
-    let _ = proxy_task.await;
-    supervisor.stop_all().await;
-    site_srv.abort();
-    let _ = fs::remove_dir_all(&root);
+pub fn root_requests(paths: &Paths) -> Vec<[String; 3]> {
+    let file = paths.donate_dir().join("root-requests.jsonl");
+    fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }

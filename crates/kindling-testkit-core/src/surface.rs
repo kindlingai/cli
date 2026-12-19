@@ -5,17 +5,12 @@ pub const ENGINE_JSON: &[u8] = br#"{"schema":2,"routes":[
             {"method":"POST","path":"/v1/bad","workload":"Bad Name","generation":false},
             {"method":"POST","path":"relative","workload":"llm","generation":false}
         ],"unknown_block":{"ignored":true}}"#;
-pub const OLD_ENGINES: &[&str] = &[
-    r#"{"commands":[],"env":["TESSERA_RECIPES"]}"#,
-    r#"{"schema":0,"routes":[]}"#,
-    r#"{"schema":1}"#,
-    "not json",
-    "",
-];
+
 pub const LEND_STATUS: &str = r#"{
 "lend": {"enabled": true,
          "sessions": [{"id": "ls_…", "state": "running", "reason": null, "host_key": "ssh-ed25519 AAAA…"}]}
         }"#;
+
 pub const LEND_DESIRED: &str = r#"{
 "lend": {"relay_url": "wss://lend.kindlingai.dev/agent",
          "relay_public_key": "ssh-ed25519 AAAA…",

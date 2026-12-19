@@ -1,7 +1,7 @@
+use crate::keys_lan::*;
 use http::header::{HeaderMap, HeaderValue};
 use kindling_daemon::proxy::authenticate_key;
 use kindling_runtime::supervisor::decode_api_keys;
-use kindling_testkit::keys_lan::*;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;

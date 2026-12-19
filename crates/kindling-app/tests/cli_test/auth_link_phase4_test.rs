@@ -1,12 +1,12 @@
 #![cfg(unix)]
 
-use kindling_core::paths::{InstallMode, Paths};
-use kindling_testkit::auth::{
+use crate::auth::{
     adopt_instance, check_callback, check_credentials, check_identity, check_logout, forward_serve,
     forward_stop, link_legacy, login_device, login_token, replace_instance, require_choice,
     require_login, seed_credentials, seed_instance, start_mock_campfire, start_mock_portal,
     temp_dir, unlink_machine,
 };
+use kindling_core::paths::{InstallMode, Paths};
 use std::fs;
 use std::sync::atomic::Ordering;
 

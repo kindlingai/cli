@@ -25,7 +25,7 @@ fn rejects_tampered_manifest() {
     let mut p = Package::linux("tampered", 7);
     p.manifest.push(b' ');
     assert!(p.apply("0.2.0").is_err());
-    p.unchanged();
+    unchanged(&p);
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn rejects_wrong_signature() {
     assert!(p.apply("0.2.0").is_err());
     p.signature = STANDARD.encode([0u8; 64]);
     assert!(p.apply("0.2.0").is_err());
-    p.unchanged();
+    unchanged(&p);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn rejects_sha256_mismatch() {
     let mut p = Package::new("sha-bad", 44, &["0.1.0"], "0.2.0", "linux-arm64", files);
     p.tar[0] ^= 0xff;
     assert!(p.apply("0.2.0").is_err());
-    p.unchanged();
+    unchanged(&p);
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn requires_kindling_binary() {
     let files: &[(&str, &[u8])] = &[("tesserax", b"only-tesserax")];
     let mut p = Package::new("slim-unpack", 66, &["0.1.0"], "0.2.0", "linux-x64", files);
     assert!(p.apply("0.2.0").is_err());
-    p.unchanged();
+    unchanged(&p);
     let bin = b"#!/bin/sh\necho kindling-0.3.0\n";
     p.tar = make_tarball(&[("kindling", bin)]);
     p.sign(66, "0.3.0");

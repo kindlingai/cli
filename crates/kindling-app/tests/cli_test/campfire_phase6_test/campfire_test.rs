@@ -109,7 +109,10 @@ async fn volunteer_loop_lifecycle() {
     let dir = temp_dir("volunteer-loop");
     let (fast_bundle, slow_bundle, busy_file) = volunteer_bundles(&dir);
     let state = Arc::new(Mutex::new(MockCampfireState::default()));
-    let (hw_client, srv) = serve_jobs(&state, fast_bundle, slow_bundle).await;
+    let (hw_client, srv) = serve_jobs(&state, fast_bundle, slow_bundle, |auth| {
+        assert_eq!(auth, Some("Bearer eq_test_key"))
+    })
+    .await;
     let (device, device_id) = register_device(&hw_client).await;
     let (args, mut gate, work_root, cache_dir) = volunteer_gate(&dir, &busy_file);
     let (c1, _) = run_cycle(

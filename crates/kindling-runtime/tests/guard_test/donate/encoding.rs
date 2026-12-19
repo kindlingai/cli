@@ -1,5 +1,4 @@
 use super::*;
-
 pub async fn missing_probe(
     paths: &Paths,
     site_url: &str,

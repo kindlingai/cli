@@ -77,7 +77,7 @@ async fn ws_control_wakes() {
     let poke_rx = Arc::new(Mutex::new(Some(poke_rx)));
     let ws_connected = Arc::new(tokio::sync::Notify::new());
     let ws_disconnected = Arc::new(tokio::sync::Notify::new());
-    let sync_times = Arc::new(Mutex::new(Vec::new()));
+    let sync_times = Arc::new(Mutex::new(0));
     let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let probe_port = pick_free_port();
     let (portal_port, portal_stop_tx, portal_task) = serve_control(
@@ -87,6 +87,18 @@ async fn ws_control_wakes() {
         &revoked,
         &poke_rx,
         probe_port,
+        |headers| {
+            assert_eq!(
+                headers.get("authorization").and_then(|v| v.to_str().ok()),
+                Some("Bearer kdm_ws_test_token")
+            );
+            assert_eq!(
+                headers
+                    .get("X-Protocol-Version")
+                    .and_then(|v| v.to_str().ok()),
+                Some("1")
+            );
+        },
     )
     .await;
     let (stop_tx, stop_rx) = watch::channel(false);

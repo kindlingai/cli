@@ -12,24 +12,8 @@ pub fn write_engine(bin: &std::path::Path, body: &str) {
     kindling_core::paths::set_mode(bin, 0o700).unwrap();
 }
 
-pub const LOADER_CASES: &[(&str, i32, bool)] = &[
-    (r#"{"env":["MODEL_LOADER_LOCAL_TOKEN"]}"#, 0, false),
-    (r#"{"env":["MODEL_LOADER_LOCAL_OWNER"]}"#, 1, false),
-    (
-        r#"{"env":["MODEL_LOADER_LOCAL_TOKEN","MODEL_LOADER_LOCAL_OWNER"]}"#,
-        0,
-        true,
-    ),
-];
 pub const ROUTES: &str = r#"echo '{"schema":1,"routes":[{"method":"POST","path":"/v1/brand-new","workload":"novel","generation":false}]}'"#;
-pub const GPU_VARS: &[&str] = &[
-    "CUDA_VISIBLE_DEVICES",
-    "NVIDIA_VISIBLE_DEVICES",
-    "NVIDIA_DRIVER_CAPABILITIES",
-    "ROCR_VISIBLE_DEVICES",
-    "HIP_VISIBLE_DEVICES",
-    "HSA_OVERRIDE_GFX_VERSION",
-];
+
 pub fn environment(
     cmd: &std::process::Command,
 ) -> std::collections::BTreeMap<String, std::ffi::OsString> {
@@ -37,12 +21,14 @@ pub fn environment(
         .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v?.to_owned())))
         .collect()
 }
+
 pub struct Devices {
     pub dev: PathBuf,
     pub sys: PathBuf,
     pub smi: PathBuf,
     root: PathBuf,
 }
+
 impl Devices {
     pub fn new(os: &str) -> Self {
         let root = temp_state_dir(os);
@@ -68,20 +54,24 @@ impl Devices {
         fs::write(device.join("vendor"), vendor).unwrap();
     }
 }
+
 impl Drop for Devices {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+
 pub const IOREG: &str = r#"
           "PerformanceStatistics" = {"Device Utilization %"=7,"Renderer Utilization %"=2}
           "PerformanceStatistics" = {"Device Utilization %" = 23, "Tiler Utilization %"=1}
         "#;
+
 pub const XPU_DUMP: &str = "\
 IGSC warning on /dev/mei0
 Timestamp, DeviceId, GPU Utilization (%)
 14:23:01.123, 0, 14.60
 ";
+
 pub const XPU_STATS: &str = r#"
 Permission denied on /dev/mei0
 {
@@ -103,6 +93,7 @@ pub fn smi_files() -> (PathBuf, String, String) {
 
     (dir, missing_s, local_s)
 }
+
 #[cfg(unix)]
 pub fn smi_unavailable() -> (PathBuf, String) {
     use std::os::unix::fs::PermissionsExt;
@@ -119,6 +110,7 @@ pub fn smi_unavailable() -> (PathBuf, String) {
 
     (dir, smi)
 }
+
 pub fn rocm_cards() -> PathBuf {
     let dir = temp_state_dir("rocm");
     for (card, usage) in [("card0", "8\n"), ("card1", "37\n"), ("card0-DP-1", "99\n")] {

@@ -1,9 +1,9 @@
 #![cfg(unix)]
 
-use kindling::install_origin::{HOMEBREW_UPGRADE_CMD, NPM_UPGRADE_CMD};
-use kindling_testkit::components::{
+use crate::components::{
     check_active, check_empty, reject_unsigned, stage_unsigned, temp_state_dir, update_output,
 };
+use kindling::install_origin::{HOMEBREW_UPGRADE_CMD, NPM_UPGRADE_CMD};
 use std::fs;
 
 #[test]

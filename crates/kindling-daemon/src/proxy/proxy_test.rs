@@ -1,5 +1,6 @@
 use super::*;
-use kindling_testkit_proxy::chat_pairs;
+use kindling_testkit_proxy::full_body;
+use serde_json::json;
 use std::sync::atomic::Ordering::SeqCst;
 fn ep(id: &str, model: &str, load: usize) -> Upstream {
     Upstream {
@@ -183,4 +184,67 @@ fn sse_content_type_detection() {
         h.insert(CONTENT_TYPE, HeaderValue::from_static(mime));
         assert_eq!(is_sse_content_type(&h), want);
     }
+}
+
+pub fn chat_pairs() -> Vec<(&'static str, [Request<ProxyBody>; 2])> {
+    vec![
+        (
+            "/v1/chat/completions",
+            None,
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "You are a concise assistant."},
+                    {"role": "user", "content": "Summarize RFC 9110."}
+                ]
+            }),
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "You are a concise assistant."},
+                    {"role": "user", "content": "Summarize RFC 9110."},
+                    {"role": "assistant", "content": "RFC 9110 defines HTTP semantics."},
+                    {"role": "user", "content": "And the caching headers?"}
+                ]
+            }),
+        ),
+        (
+            "/v1/messages",
+            None,
+            json!({
+                "model": "m",
+                "system": "Be brief.",
+                "messages": [{"role": "user", "content": "Explain KV cache."}]
+            }),
+            json!({
+                "model": "m",
+                "system": "Be brief.",
+                "messages": [
+                    {"role": "user", "content": "Explain KV cache."},
+                    {"role": "assistant", "content": "KV cache stores past keys and values."},
+                    {"role": "user", "content": "How does prefix caching work?"}
+                ]
+            }),
+        ),
+        (
+            "/v1/responses",
+            None,
+            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "turn 1"}),
+            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "completely different turn 2"}),
+        ),
+        (
+            "/v1/chat/completions",
+            Some("sess-abc"),
+            json!({"model": "m", "messages": [{"role": "user", "content": "first"}]}),
+            json!({"model": "m", "messages": [{"role": "user", "content": "unrelated"}]}),
+        ),
+    ]
+.into_iter().map(|(path,session,a,b)|{
+ let pair=[a,b].map(|body|{
+ let mut req=Request::post(path).header(CONTENT_TYPE,"application/json");
+ if let Some(id)=session {req=req.header("x-session-id",id);}
+ req.body(full_body(body.to_string().into())).unwrap()
+ });
+ (path,pair)
+ }).collect()
 }

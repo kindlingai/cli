@@ -211,3 +211,68 @@ async fn voices_require_key() {
     status(&ctx, ws(CONV), 401).await;
     status(&ctx, get(VOICES), 401).await;
 }
+
+use http::{Request, StatusCode};
+use kindling_daemon::proxy::{ProxyBody, ProxyContext};
+use serde_json::Value;
+pub async fn prefix(ctx: &ProxyContext, req: Request<ProxyBody>, tag: &str) {
+    let (st, body) = call(ctx, req).await;
+    assert_eq!((st, &body[..tag.len()]), (StatusCode::OK, tag));
+}
+
+pub async fn missing(ctx: &ProxyContext, req: Request<ProxyBody>, models: Value) {
+    let (st, body) = call(ctx, req).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["models"],
+        models
+    );
+}
+
+pub async fn status(ctx: &ProxyContext, req: Request<ProxyBody>, want: u16) {
+    let uri = req.uri().clone();
+    assert_eq!(call(ctx, req).await.0, want, "{uri}");
+}
+
+pub async fn echoed(ctx: &ProxyContext, req: Request<ProxyBody>, tag: &str) {
+    let expected = format!("{tag} GET {} HTTP/1.1", req.uri());
+    assert_eq!(call(ctx, req).await, (StatusCode::OK, expected));
+}
+
+pub async fn metered(
+    port: u16,
+    id: &str,
+    path: &str,
+    cases: &[(&str, u16)],
+) -> kindling_core::proto::UsageBucket {
+    let mut ep = model_ep(
+        id,
+        "m",
+        if path == EMBED { "embed" } else { "llm" },
+        None,
+        port,
+    );
+    ep.bearer = "internal-secret".into();
+    let ctx = default_ctx(vec![ep]);
+    for (suffix, want) in cases {
+        status(
+            &ctx,
+            request(Method::POST, &format!("{path}{suffix}"), "{}"),
+            *want,
+        )
+        .await;
+    }
+    let snapshot = ctx
+        .metrics
+        .prepare_sync_buckets(kindling_core::metrics::now_epoch_ms())
+        .await;
+    assert_eq!(snapshot.buckets.len(), 1);
+    snapshot.buckets.into_iter().next().unwrap()
+}
+
+pub fn check_stream(b: &kindling_core::proto::UsageBucket, upper: u64) {
+    assert!((40..upper).contains(&b.busy_ms), "busy_ms={}", b.busy_ms);
+    let hist = &b.routes[0].ttfb_hist;
+    assert_eq!(hist[..3].iter().sum::<u64>(), 0);
+    assert_eq!(hist.iter().sum::<u64>(), 1);
+}

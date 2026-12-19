@@ -45,7 +45,7 @@ fn asset_fallback_order() {
 fn tarball_rejects_traversal() {
     let (root, paths) = temp_paths("traversal");
     let dest = paths.component_version_dir("tesserax", "0.6.12");
-    for (archive, message) in unsafe_archives() {
+    for (archive, message) in unsafe_archives().into_iter().zip(["traversal", "non-file"]) {
         let err = extract_tarball_binaries(&archive, &dest, &["tesserax"]).unwrap_err();
         assert!(err.to_string().contains(message), "got: {err}");
         assert!(!dest.exists());

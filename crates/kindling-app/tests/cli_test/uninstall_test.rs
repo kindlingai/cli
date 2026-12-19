@@ -1,15 +1,16 @@
 #![cfg(unix)]
 
+mod checks;
+use checks::{
+    RecordingRunner, check_agent, check_daemon, check_order, check_preserved, check_service_users,
+    check_systemd, check_user_paths, check_user_units, check_xdg, installed_service, mac_host,
+    repeat_removal, system_host, temp_dir, uninstalled_host, unrelated_link, user_host,
+};
 use kindling_commands::uninstall::{
     HostEnv, LINUX_SYSTEM_SERVICE_PATH, LINUX_SYSTEM_STATE_DIR, SYSTEM_BIN_LINK, build_plan,
     execute_plan, resolve_mode,
 };
 use kindling_core::paths::InstallMode;
-use kindling_testkit::uninstall::{
-    RecordingRunner, check_agent, check_daemon, check_order, check_preserved, check_service_users,
-    check_systemd, check_user_paths, check_user_units, check_xdg, installed_service, mac_host,
-    repeat_removal, system_host, temp_dir, uninstalled_host, unrelated_link, user_host,
-};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;

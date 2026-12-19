@@ -61,7 +61,7 @@ fn make_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
-async fn spawn_mock_server(
+pub async fn spawn_mock_server(
     routes: BTreeMap<String, Vec<u8>>,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -141,49 +141,6 @@ fn single_asset(name: &str, version: &str, key: &str, asset: ComponentAsset) -> 
     }
 }
 
-pub fn assert_binary(path: &Path, expected: &[u8]) {
-    assert_eq!(fs::read(path).unwrap(), expected, "{path:?}");
-    #[cfg(unix)]
-    assert_eq!(mode_of(path), 0o755, "{path:?}");
-}
-
-pub fn assert_verified(paths: &Paths, ring: &ReleaseKeyring) {
-    let checks = verify_components(paths, ring);
-    assert_eq!(checks.len(), 1);
-    assert!(checks[0].ok, "verify failed: {:?}", checks[0]);
-}
-
-pub fn import_one(
-    bundle: &Path,
-    paths: &Paths,
-    ring: &ReleaseKeyring,
-    (name, version): (&str, &str),
-    payload: &[u8],
-) -> ImportedComponent {
-    let mut imported = import_components(bundle, paths, ring).unwrap();
-    assert_eq!(imported.len(), 1);
-    let item = imported.remove(0);
-    assert_eq!(item.name, name);
-    assert_eq!(item.version, version);
-    assert_eq!(fs::read(&item.bin_path).unwrap(), payload);
-    item
-}
-
-pub async fn export_one(
-    client: &Client,
-    url: &str,
-    spec: (&str, &str),
-    (platform, backend): (&str, &str),
-    bundle: &Path,
-    ring: &ReleaseKeyring,
-) {
-    let specs = [(spec.0.to_owned(), spec.1.to_owned())];
-    let count = export_components_from_portal(client, url, &specs, platform, backend, bundle, ring)
-        .await
-        .unwrap();
-    assert_eq!(count, 1);
-}
-
 pub fn binary_routes(
     url: &str,
     key: &SigningKey,
@@ -209,11 +166,6 @@ pub async fn install(
         .unwrap()
 }
 
-pub fn export_cache(paths: &Paths, name: &str, bundle: &Path, ring: &ReleaseKeyring) {
-    let count = export_components_from_cache(paths, &[name.into()], bundle, ring).unwrap();
-    assert_eq!(count, 1);
-}
-
 pub fn write_cached(paths: &Paths, name: &str, version: &str, bin: &str, bytes: &[u8]) -> PathBuf {
     let dir = paths.component_version_dir(name, version);
     fs::create_dir_all(&dir).unwrap();
@@ -221,76 +173,12 @@ pub fn write_cached(paths: &Paths, name: &str, version: &str, bin: &str, bytes: 
     dir
 }
 
-pub fn assert_current(paths: &Paths, (name, version): (&str, &str)) {
-    assert_eq!(
-        read_component_current_version(paths, name).as_deref(),
-        Some(version)
-    );
-}
-pub async fn assert_rejected(
-    client: &Client,
-    pubkey: &ReleaseKeyring,
-    paths: &Paths,
-    base_url: &str,
-    backend: &str,
-    unsupported: bool,
-) {
-    let err = ensure_with_config(
-        client,
-        base_url,
-        paths,
-        "exlr8enc",
-        "v1",
-        backend,
-        "linux-x64",
-        pubkey,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        err.is_unsupported(),
-        unsupported,
-        "unexpected component error: {err}"
-    );
-    assert!(!has_any_installed_file(&paths.components_dir()));
-}
-
-pub async fn reject_mismatch(
-    client: &Client,
-    key: &SigningKey,
-    pubkey: &ReleaseKeyring,
-    label: &str,
-    name: &str,
-    version: &str,
-) {
-    let (root, paths) = temp_paths(label);
-    let manifest = ComponentManifest {
-        name: name.to_string(),
-        version: version.to_string(),
-        assets: BTreeMap::new(),
-    };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-    let sig_b64 = STANDARD.encode(key.sign(&manifest_bytes).to_bytes());
-    let mut routes = BTreeMap::new();
-    routes.insert(
-        "/dl/components/exlr8enc/v1/manifest.json".to_string(),
-        manifest_bytes,
-    );
-    routes.insert(
-        "/dl/components/exlr8enc/v1/manifest.json.sig".to_string(),
-        sig_b64.into_bytes(),
-    );
-    let (base_url, srv) = spawn_mock_server(routes).await;
-    assert_rejected(client, pubkey, &paths, &base_url, "cuda", false).await;
-    srv.abort();
-    let _ = fs::remove_dir_all(&root);
-}
-
-fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_hex(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(data))
 }
-pub fn unsafe_archives() -> [(Vec<u8>, &'static str); 2] {
+
+pub fn unsafe_archives() -> [Vec<u8>; 2] {
     // 1. Path traversal with `..` in header bytes.
     let mut raw_tar = Vec::new();
     {
@@ -322,8 +210,9 @@ pub fn unsafe_archives() -> [(Vec<u8>, &'static str); 2] {
         .unwrap();
     let symlink_gz = tar.into_inner().unwrap().finish().unwrap();
 
-    [(traversal_gz, "traversal"), (symlink_gz, "non-file")]
+    [traversal_gz, symlink_gz]
 }
+
 pub async fn stable_channel(
     key: &SigningKey,
     payload: &[u8],
@@ -363,6 +252,7 @@ pub async fn stable_channel(
 
     (base_url, server)
 }
+
 pub async fn bad_channel() -> (String, tokio::task::JoinHandle<()>) {
     let mut bad_routes = BTreeMap::new();
     bad_routes.insert(
@@ -379,6 +269,7 @@ pub async fn bad_channel() -> (String, tokio::task::JoinHandle<()>) {
     );
     spawn_mock_server(bad_routes).await
 }
+
 pub async fn pq_channel(seed: &[u8; 32], payload: &[u8]) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -426,6 +317,7 @@ pub async fn pq_channel(seed: &[u8; 32], payload: &[u8]) -> (String, tokio::task
 
     (base_url, server)
 }
+
 pub fn mentat_routes(
     base_url: &str,
     key: &SigningKey,

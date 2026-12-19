@@ -8,9 +8,7 @@ use hyper::body::Bytes;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use kindling_commands::update::{
-    ReleaseAsset, ReleaseKeyring, ReleaseManifest, run_update_watcher_full,
-};
+use kindling_commands::update::{ReleaseAsset, ReleaseKeyring, ReleaseManifest};
 use kindling_components::components::{COMPONENT_TESSERAX, ComponentAsset, ComponentManifest};
 use kindling_core::install_origin::InstallOrigin;
 use kindling_core::metrics::MetricsStore;
@@ -188,83 +186,11 @@ fn build_tesserax_routes(
     routes
 }
 
-pub async fn watch_tesserax(
-    paths: &Paths,
-    base_url: &str,
-    pubkey: ReleaseKeyring,
-    origin: InstallOrigin,
-    (platform, backend): (&str, &str),
-    (version, now): (&str, bool),
-    (window_ms, poll_ms): (u64, u64),
-) {
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let metrics = MetricsStore::new();
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        paths.tesserax_bin(),
-        "0.6.11".to_string(),
-        true,
-        0,
-        false,
-        metrics,
-    );
-    let idle = IdleTracker::new();
-    let busy_guard = (!now).then(|| idle.begin());
-    let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
-        version: version.to_string(),
-        now,
-        channel: Some("stable".to_string()),
-        tesserax_version: Some("0.7.0".to_string()),
-    }));
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-    let watcher = tokio::spawn(run_update_watcher_full(
-        client,
-        base_url.to_string(),
-        paths.clone(),
-        origin,
-        backend.to_string(),
-        "0.6.11".to_string(),
-        Some(platform.to_string()),
-        Arc::clone(&supervisor),
-        idle,
-        pubkey,
-        "0.2.0".to_string(),
-        Duration::from_millis(window_ms),
-        Duration::from_millis(poll_ms),
-        update_rx,
-        shutdown_tx,
-        shutdown_rx.clone(),
-    ));
-
-    if let Some(busy_guard) = busy_guard {
-        // tesserax downloads during the request. Restart awaits idle.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(
-            !*shutdown_rx.borrow(),
-            "must not restart while request is in flight"
-        );
-
-        drop(busy_guard);
-    }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !*shutdown_rx.borrow() {
-            shutdown_rx.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect(if now {
-        "tesserax component update should trigger clean restart"
-    } else {
-        "should restart once idle window elapses"
-    });
-    watcher.await.unwrap();
-}
-
 use kindling_commands::update::{
     CliUpdateOutcome, apply_verified_update, release_keyring, run_cli_update, watch_with_origin,
 };
 use kindling_components::components::ComponentChannelPointer;
+
 pub struct Package {
     pub paths: Paths,
     pub manifest: Vec<u8>,
@@ -272,9 +198,10 @@ pub struct Package {
     pub tar: Vec<u8>,
     pub ring: ReleaseKeyring,
     platform: &'static str,
-    current: &'static str,
+    pub current: &'static str,
     root: PathBuf,
 }
+
 impl Package {
     pub fn new(
         label: &str,
@@ -329,22 +256,14 @@ impl Package {
             &self.tar,
         )
     }
-    pub fn unchanged(&self) {
-        current_link(&self.paths, self.current);
-        assert!(!self.paths.versions_dir().join("0.2.0").exists());
-    }
 }
+
 impl Drop for Package {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
-pub fn current_link(paths: &Paths, want: &str) {
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions").join(want)
-    );
-}
+
 pub async fn package_update(
     paths: &Paths,
     origin: InstallOrigin,
@@ -370,6 +289,7 @@ pub async fn package_update(
     .await
     .unwrap()
 }
+
 pub fn brew_watcher(
     paths: &Paths,
 ) -> (
@@ -416,6 +336,7 @@ pub fn brew_watcher(
 
     (_update_tx, shutdown_tx, shutdown_rx, watcher)
 }
+
 pub async fn stable_server() -> (String, ReleaseKeyring, tokio::task::JoinHandle<()>) {
     let key = SigningKey::from_bytes(&[93u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
@@ -440,7 +361,9 @@ pub async fn stable_server() -> (String, ReleaseKeyring, tokio::task::JoinHandle
     let (base_url, server) = spawn_mock_http(routes).await;
     (base_url, pubkey, server)
 }
+
 pub const FAKE_BIN: &[u8] = b"#!/bin/sh\necho tesserax-0.7.0\n";
+
 pub async fn engine_server(
     seed: u8,
     (platform, backend): (&str, &str),
@@ -452,6 +375,7 @@ pub async fn engine_server(
     let routes = build_tesserax_routes(&url, &key, "0.7.0", platform, backend, FAKE_BIN);
     (url, ring, serve_updates(listener, routes))
 }
+
 pub fn directive(now: bool) -> Option<UpdateSpec> {
     Some(UpdateSpec {
         version: "0.2.0".into(),

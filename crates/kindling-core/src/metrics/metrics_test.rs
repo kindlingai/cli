@@ -1,5 +1,5 @@
 use super::*;
-use kindling_testkit_proxy::metrics::{invalid_histograms, voice_text};
+use kindling_testkit_proxy::metrics::voice_text;
 
 #[test]
 fn voice_parse_merges() {
@@ -19,4 +19,15 @@ fn voice_parse_merges() {
         parse_prometheus_voice("tessera:prompt_tokens_total 3\n"),
         VoiceReading::default()
     );
+}
+
+pub fn invalid_histograms(cum: [u64; 12]) -> [String; 2] {
+    let full = voice_text(cum, 1, 0, 0);
+    let missing: String = full
+        .lines()
+        .filter(|l| !l.contains("le=\"0.8\""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let shrinking = voice_text([1, 3, 2, 6, 6, 7, 7, 8, 8, 10, 12, 15], 1, 0, 0);
+    [missing, shrinking]
 }
