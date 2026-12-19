@@ -1,19 +1,9 @@
 //! Windows uninstall plan. Pure `build_plan` runs everywhere.
-use kindling_commands::uninstall::{CommandSpec, HostEnv, Platform, build_plan};
-use kindling_core::paths::InstallMode;
-use std::path::PathBuf;
 
-fn windows_env() -> HostEnv {
-    HostEnv {
-        platform: Platform::Windows,
-        home: Some(PathBuf::from("home")),
-        xdg_data_home: None,
-        xdg_config_home: None,
-        uid: 1,
-        euid: 1,
-        effective_user: None,
-    }
-}
+use kindling_commands::uninstall::{CommandSpec, build_plan};
+use kindling_core::paths::InstallMode;
+use kindling_testkit::windows::windows_env;
+use std::path::PathBuf;
 
 #[test]
 fn plan_removes_task() {
@@ -47,20 +37,13 @@ fn plan_removes_task() {
 
 #[test]
 fn plan_escapes_quotes() {
-    let plan = build_plan(
-        &windows_env(),
-        InstallMode::User,
-        Some(PathBuf::from("it's")),
-        false,
-    )
-    .unwrap();
-    assert!(plan.post_remove_commands[0].args[2].contains("$d='it''s\\current';"));
-    let plan = build_plan(
-        &windows_env(),
-        InstallMode::User,
-        Some(PathBuf::from("O\u{2019}Brien")),
-        false,
-    )
-    .unwrap();
-    assert!(plan.post_remove_commands[0].args[2].contains("$d='O\u{2019}\u{2019}Brien\\current';"));
+    for (input, escaped) in [
+        ("it's", "it''s"),
+        ("O\u{2019}Brien", "O\u{2019}\u{2019}Brien"),
+    ] {
+        let dir = Some(PathBuf::from(input));
+        let plan = build_plan(&windows_env(), InstallMode::User, dir, false).unwrap();
+        let script = &plan.post_remove_commands[0].args[2];
+        assert!(script.contains(&format!("$d='{escaped}\\current';")));
+    }
 }

@@ -109,7 +109,7 @@ Requirements: Rust stable toolchain (edition 2024).
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build --release
+cargo build --release --locked -p kindling-app --bin kindling
 ```
 
 ## License
@@ -127,4 +127,6 @@ Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your 
 <tr><td>&emsp;<a href="crates/kindling-daemon">kindling-daemon/</a></td><td>kindling-daemon</td><td>Portal linking, state synchronization and request routing for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-runtime">kindling-runtime/</a></td><td>kindling-runtime</td><td>Workload scheduling, supervision and resource management for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-testkit">kindling-testkit/</a></td><td>kindling-testkit</td><td>Shared helpers for Kindling integration tests</td></tr>
+<tr><td>&emsp;<a href="crates/kindling-testkit-processes">kindling-testkit-processes/</a></td><td>kindling-testkit-processes</td><td>Stand-in executables for Kindling process tests</td></tr>
+<tr><td>&emsp;<a href="crates/kindling-testkit-proxy">kindling-testkit-proxy/</a></td><td>kindling-testkit-proxy</td><td>Fake upstreams for Kindling proxy and metrics tests</td></tr>
 </table>

@@ -959,33 +959,12 @@ dependencies = [
 name = "kindling"
 version = "0.7.8"
 dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bytes",
- "clap",
- "ed25519-dalek",
- "flate2",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "kindling-app",
  "kindling-commands",
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
  "kindling-runtime",
- "kindling-testkit",
- "nix",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tokio",
- "tokio-tungstenite",
- "toml",
 ]
 
 [[package]]
@@ -997,15 +976,18 @@ dependencies = [
  "bytes",
  "clap",
  "flate2",
+ "futures-util",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "kindling",
  "kindling-commands",
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
  "kindling-runtime",
+ "kindling-testkit",
  "rand 0.9.5",
  "reqwest",
  "semver",
@@ -1059,15 +1041,11 @@ version = "0.7.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "bytes",
  "ed25519-dalek",
  "flate2",
  "futures-util",
  "hmac",
  "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "kindling-core",
  "kindling-testkit",
  "ml-dsa",
@@ -1095,6 +1073,8 @@ dependencies = [
  "anyhow",
  "chrono",
  "junction",
+ "kindling-testkit",
+ "kindling-testkit-proxy",
  "nix",
  "rand 0.9.5",
  "reqwest",
@@ -1120,6 +1100,7 @@ dependencies = [
  "kindling-core",
  "kindling-runtime",
  "kindling-testkit",
+ "kindling-testkit-proxy",
  "multer",
  "nix",
  "rand 0.9.5",
@@ -1130,6 +1111,7 @@ dependencies = [
  "subtle",
  "sysinfo",
  "tokio",
+ "tokio-tungstenite",
  "toml",
 ]
 
@@ -1151,18 +1133,68 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "toml",
 ]
 
 [[package]]
 name = "kindling-testkit"
 version = "0.7.8"
 dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "ed25519-dalek",
+ "flate2",
+ "futures-util",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "kindling",
+ "kindling-commands",
+ "kindling-components",
  "kindling-core",
+ "kindling-daemon",
+ "kindling-runtime",
  "nix",
  "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "kindling-testkit-processes"
+version = "0.7.8"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kindling-components",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+]
+
+[[package]]
+name = "kindling-testkit-proxy"
+version = "0.7.8"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "kindling-core",
+ "kindling-daemon",
+ "kindling-runtime",
  "serde_json",
  "tokio",
 ]

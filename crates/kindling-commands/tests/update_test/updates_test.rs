@@ -22,783 +22,229 @@ fn release_keyring_valid() {
 
 #[test]
 fn rejects_tampered_manifest() {
-    let (root, paths) = state_with_versions("tampered", &["0.1.0"], "0.1.0");
-    let key = SigningKey::from_bytes(&[7u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-
-    let tarball = make_tarball(&[("kindling", b"new-k"), ("tesserax", b"new-t")]);
-    let manifest = make_manifest("0.2.0", "linux-x64", &sha256_hex(&tarball));
-    let (mut manifest_bytes, sig_b64) = sign_manifest(&key, &manifest);
-
-    // Tamper 1 byte of the manifest after signing.
-    manifest_bytes.push(b' ');
-
-    let res = apply_verified_update(
-        &paths,
-        &manifest_bytes,
-        &sig_b64,
-        &pubkey,
-        "0.2.0",
-        "0.1.0",
-        "linux-x64",
-        &tarball,
-    );
-    assert!(res.is_err(), "tampered manifest must fail verification");
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.1.0")
-    );
-    assert!(!paths.versions_dir().join("0.2.0").exists());
-
-    let _ = fs::remove_dir_all(&root);
+    let mut p = Package::linux("tampered", 7);
+    p.manifest.push(b' ');
+    assert!(p.apply("0.2.0").is_err());
+    unchanged(&p);
 }
 
 #[test]
 fn rejects_wrong_signature() {
-    let (root, paths) = state_with_versions("wrong-sig", &["0.1.0"], "0.1.0");
-    let trusted_key = SigningKey::from_bytes(&[11u8; 32]);
-    let trusted_pub = ReleaseKeyring::from_ed25519(trusted_key.verifying_key().to_bytes());
-    let attacker_key = SigningKey::from_bytes(&[22u8; 32]);
-
-    let tarball = make_tarball(&[("kindling", b"new-k"), ("tesserax", b"new-t")]);
-    let manifest = make_manifest("0.2.0", "linux-x64", &sha256_hex(&tarball));
-
-    // 1. Valid signature from the wrong key.
-    let (manifest_bytes, wrong_key_sig) = sign_manifest(&attacker_key, &manifest);
-    let res_key = apply_verified_update(
-        &paths,
-        &manifest_bytes,
-        &wrong_key_sig,
-        &trusted_pub,
-        "0.2.0",
-        "0.1.0",
-        "linux-x64",
-        &tarball,
-    );
-    assert!(res_key.is_err(), "signature from wrong key must fail");
-
-    // 2. Corrupted signature bytes.
-    let bad_sig = STANDARD.encode([0u8; 64]);
-    let res_sig = apply_verified_update(
-        &paths,
-        &manifest_bytes,
-        &bad_sig,
-        &trusted_pub,
-        "0.2.0",
-        "0.1.0",
-        "linux-x64",
-        &tarball,
-    );
-    assert!(res_sig.is_err(), "corrupted signature must fail");
-
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.1.0")
-    );
-    assert!(!paths.versions_dir().join("0.2.0").exists());
-
-    let _ = fs::remove_dir_all(&root);
+    let mut p = Package::linux("wrong-sig", 11);
+    p.sign(22, "0.2.0");
+    assert!(p.apply("0.2.0").is_err());
+    p.signature = STANDARD.encode([0u8; 64]);
+    assert!(p.apply("0.2.0").is_err());
+    unchanged(&p);
 }
 
 #[test]
 fn rejects_old_version() {
-    let (root, paths) = state_with_versions("lower-ver", &["0.2.0"], "0.2.0");
-    let key = SigningKey::from_bytes(&[33u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-    let tarball = make_tarball(&[("kindling", b"k"), ("tesserax", b"t")]);
-    let sha = sha256_hex(&tarball);
-
-    // Lower version (0.1.9 < 0.2.0).
-    let m_lower = make_manifest("0.1.9", "darwin-arm64", &sha);
-    let (b_lower, s_lower) = sign_manifest(&key, &m_lower);
-    assert!(
-        apply_verified_update(
-            &paths,
-            &b_lower,
-            &s_lower,
-            &pubkey,
-            "0.1.9",
-            "0.2.0",
-            "darwin-arm64",
-            &tarball,
-        )
-        .is_err()
-    );
-
-    // Equal version (0.2.0 == 0.2.0).
-    let m_eq = make_manifest("0.2.0", "darwin-arm64", &sha);
-    let (b_eq, s_eq) = sign_manifest(&key, &m_eq);
-    assert!(
-        apply_verified_update(
-            &paths,
-            &b_eq,
-            &s_eq,
-            &pubkey,
-            "0.2.0",
-            "0.2.0",
-            "darwin-arm64",
-            &tarball,
-        )
-        .is_err()
-    );
-
-    // Version mismatch between update directive and signed manifest.
-    let m_other = make_manifest("0.3.0", "darwin-arm64", &sha);
-    let (b_other, s_other) = sign_manifest(&key, &m_other);
-    assert!(
-        apply_verified_update(
-            &paths,
-            &b_other,
-            &s_other,
-            &pubkey,
-            "0.4.0",
-            "0.2.0",
-            "darwin-arm64",
-            &tarball,
-        )
-        .is_err()
-    );
-
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.2.0")
-    );
-
-    let _ = fs::remove_dir_all(&root);
+    let files: &[(&str, &[u8])] = &[("kindling", b"k"), ("tesserax", b"t")];
+    let mut p = Package::new("lower-ver", 33, &["0.2.0"], "0.1.9", "darwin-arm64", files);
+    for (signed, want) in [("0.1.9", "0.1.9"), ("0.2.0", "0.2.0"), ("0.3.0", "0.4.0")] {
+        p.sign(33, signed);
+        assert!(p.apply(want).is_err(), "{signed} -> {want}");
+    }
+    current_link(&p.paths, "0.2.0");
 }
 
 #[test]
 fn rejects_sha256_mismatch() {
-    let (root, paths) = state_with_versions("sha-bad", &["0.1.0"], "0.1.0");
-    let key = SigningKey::from_bytes(&[44u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-
-    let good_tarball = make_tarball(&[("kindling", b"good-k"), ("tesserax", b"good-t")]);
-    let manifest = make_manifest("0.2.0", "linux-arm64", &sha256_hex(&good_tarball));
-    let (manifest_bytes, sig_b64) = sign_manifest(&key, &manifest);
-
-    let mut bad_tarball = good_tarball;
-    bad_tarball[0] ^= 0xff;
-
-    let res = apply_verified_update(
-        &paths,
-        &manifest_bytes,
-        &sig_b64,
-        &pubkey,
-        "0.2.0",
-        "0.1.0",
-        "linux-arm64",
-        &bad_tarball,
-    );
-    assert!(res.is_err(), "sha256 mismatch must fail");
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.1.0")
-    );
-    assert!(!paths.versions_dir().join("0.2.0").exists());
-
-    let _ = fs::remove_dir_all(&root);
+    let files: &[(&str, &[u8])] = &[("kindling", b"good-k"), ("tesserax", b"good-t")];
+    let mut p = Package::new("sha-bad", 44, &["0.1.0"], "0.2.0", "linux-arm64", files);
+    p.tar[0] ^= 0xff;
+    assert!(p.apply("0.2.0").is_err());
+    unchanged(&p);
 }
 
 #[test]
 fn update_repoints_current() {
-    let (root, paths) = state_with_versions("happy", &["0.0.8", "0.0.9", "0.1.0"], "0.1.0");
-    let key = SigningKey::from_bytes(&[55u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-
-    let tarball = make_tarball(&[
+    let files: &[(&str, &[u8])] = &[
         ("kindling", b"#!/bin/sh\necho kindling-0.2.0\n"),
         ("tesserax", b"#!/bin/sh\necho tesserax-0.6.7\n"),
-    ]);
-    let manifest = make_manifest("0.2.0", "darwin-arm64", &sha256_hex(&tarball));
-    let (manifest_bytes, sig_b64) = sign_manifest(&key, &manifest);
-
-    let applied = apply_verified_update(
-        &paths,
-        &manifest_bytes,
-        &sig_b64,
-        &pubkey,
-        "0.2.0",
-        "0.1.0",
-        "darwin-arm64",
-        &tarball,
-    )
-    .expect("valid signed update must succeed");
-    assert_eq!(applied.version, "0.2.0");
-
-    // `current` symlink now atomically points to `versions/0.2.0`.
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.2.0")
-    );
-
-    let new_k = paths.versions_dir().join("0.2.0/kindling");
-    let new_t = paths.versions_dir().join("0.2.0/tesserax");
-    assert_eq!(
-        fs::read(&new_k).unwrap(),
-        b"#!/bin/sh\necho kindling-0.2.0\n"
-    );
-    assert_eq!(
-        fs::read(&new_t).unwrap(),
-        b"#!/bin/sh\necho tesserax-0.6.7\n"
-    );
-    assert_ne!(
-        fs::metadata(&new_k).unwrap().permissions().mode() & 0o111,
-        0
-    );
-    assert_ne!(
-        fs::metadata(&new_t).unwrap().permissions().mode() & 0o111,
-        0
-    );
-
-    // Previous version (0.1.0) kept. Older versions (0.0.8, 0.0.9) pruned!
-    assert!(paths.versions_dir().join("0.1.0").exists());
-    assert!(!paths.versions_dir().join("0.0.9").exists());
-    assert!(!paths.versions_dir().join("0.0.8").exists());
-
-    let _ = fs::remove_dir_all(&root);
+    ];
+    let old = ["0.0.8", "0.0.9", "0.1.0"];
+    let p = Package::new("happy", 55, &old, "0.2.0", "darwin-arm64", files);
+    assert_eq!(p.apply("0.2.0").unwrap().version, "0.2.0");
+    current_link(&p.paths, "0.2.0");
+    let dir = p.paths.versions_dir();
+    for (name, data) in files {
+        let bin = dir.join("0.2.0").join(name);
+        assert_eq!(fs::read(&bin).unwrap(), *data);
+        assert_ne!(fs::metadata(bin).unwrap().permissions().mode() & 0o111, 0);
+    }
+    for ver in old {
+        assert_eq!(dir.join(ver).exists(), ver == "0.1.0");
+    }
 }
 
 #[test]
 fn requires_kindling_binary() {
-    let (root, paths) = state_with_versions("slim-unpack", &["0.1.0"], "0.1.0");
-    let key = SigningKey::from_bytes(&[66u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-
-    // 1. Archive missing `kindling` (only `tesserax`) must be rejected.
-    let no_kindling = make_tarball(&[("tesserax", b"only-tesserax")]);
-    let manifest_bad = make_manifest("0.2.0", "linux-x64", &sha256_hex(&no_kindling));
-    let (manifest_bad_bytes, sig_bad) = sign_manifest(&key, &manifest_bad);
-    let res_bad = apply_verified_update(
-        &paths,
-        &manifest_bad_bytes,
-        &sig_bad,
-        &pubkey,
-        "0.2.0",
-        "0.1.0",
-        "linux-x64",
-        &no_kindling,
-    );
-    assert!(res_bad.is_err(), "archive missing kindling must fail");
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.1.0")
-    );
-    assert!(!paths.versions_dir().join("0.2.0").exists());
-
-    // 2. Slim archive containing only `kindling` succeeds cleanly.
-    let slim_tarball = make_tarball(&[("kindling", b"#!/bin/sh\necho kindling-0.3.0\n")]);
-    let manifest_slim = make_manifest("0.3.0", "linux-x64", &sha256_hex(&slim_tarball));
-    let (manifest_slim_bytes, sig_slim) = sign_manifest(&key, &manifest_slim);
-    let applied = apply_verified_update(
-        &paths,
-        &manifest_slim_bytes,
-        &sig_slim,
-        &pubkey,
-        "0.3.0",
-        "0.1.0",
-        "linux-x64",
-        &slim_tarball,
-    )
-    .expect("slim kindling-only tarball must succeed");
-    assert_eq!(applied.version, "0.3.0");
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.3.0")
-    );
-    assert_eq!(
-        fs::read(paths.versions_dir().join("0.3.0/kindling")).unwrap(),
-        b"#!/bin/sh\necho kindling-0.3.0\n"
-    );
-    assert!(!paths.versions_dir().join("0.3.0/tesserax").exists());
-
-    let _ = fs::remove_dir_all(&root);
+    let files: &[(&str, &[u8])] = &[("tesserax", b"only-tesserax")];
+    let mut p = Package::new("slim-unpack", 66, &["0.1.0"], "0.2.0", "linux-x64", files);
+    assert!(p.apply("0.2.0").is_err());
+    unchanged(&p);
+    let bin = b"#!/bin/sh\necho kindling-0.3.0\n";
+    p.tar = make_tarball(&[("kindling", bin)]);
+    p.sign(66, "0.3.0");
+    assert_eq!(p.apply("0.3.0").unwrap().version, "0.3.0");
+    current_link(&p.paths, "0.3.0");
+    let dir = p.paths.versions_dir().join("0.3.0");
+    assert_eq!(fs::read(dir.join("kindling")).unwrap(), bin);
+    assert!(!dir.join("tesserax").exists());
 }
 
 #[tokio::test]
 async fn prints_without_mutating() {
     let (root, paths) = state_with_versions("origin-update", &["0.2.0"], "0.2.0");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(200))
-        .build()
-        .unwrap();
-
-    let brew_outcome = run_cli_update(
-        &client,
-        "http://127.0.0.1:9",
-        &paths,
-        InstallOrigin::Homebrew,
-        Some("stable"),
-        false,
-        release_keyring(),
-        "0.2.0",
-        "darwin-arm64",
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        brew_outcome,
-        CliUpdateOutcome::PackageManager {
-            origin: InstallOrigin::Homebrew,
-            upgrade_command: HOMEBREW_UPGRADE_CMD,
-            current_version: "0.2.0".to_string(),
+    use InstallOrigin::{Homebrew, Npm};
+    for (origin, platform, upgrade_command) in [
+        (Homebrew, "darwin-arm64", HOMEBREW_UPGRADE_CMD),
+        (Npm, "linux-x64", NPM_UPGRADE_CMD),
+    ] {
+        let outcome = package_update(&paths, origin, platform).await;
+        let expected = CliUpdateOutcome::PackageManager {
+            origin,
+            upgrade_command,
+            current_version: "0.2.0".into(),
             latest_version: None,
-        }
-    );
-
-    let npm_outcome = run_cli_update(
-        &client,
-        "http://127.0.0.1:9",
-        &paths,
-        InstallOrigin::Npm,
-        Some("stable"),
-        false,
-        release_keyring(),
-        "0.2.0",
-        "linux-x64",
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        npm_outcome,
-        CliUpdateOutcome::PackageManager {
-            origin: InstallOrigin::Npm,
-            upgrade_command: NPM_UPGRADE_CMD,
-            current_version: "0.2.0".to_string(),
-            latest_version: None,
-        }
-    );
-
-    // Current symlink was never modified.
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.2.0")
-    );
-
-    let _ = fs::remove_dir_all(&root);
+        };
+        assert_eq!(outcome, expected);
+    }
+    current_link(&paths, "0.2.0");
+    let _ = fs::remove_dir_all(root);
 }
 
 #[tokio::test]
 async fn watcher_skips_replace() {
     let (root, paths) = state_with_versions("watcher-brew", &["0.2.0"], "0.2.0");
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let metrics = MetricsStore::new();
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        paths.tesserax_bin(),
-        "0.6.11".to_string(),
-        true,
-        0,
-        false,
-        metrics,
-    );
-    let idle = IdleTracker::new();
-    let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
-        version: "0.3.0".to_string(),
-        now: true,
-        channel: Some("stable".to_string()),
-        tesserax_version: None,
-    }));
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
-    let watcher = tokio::spawn(watch_with_origin(
-        client,
-        "http://127.0.0.1:9".to_string(),
-        paths.clone(),
-        InstallOrigin::Homebrew,
-        Arc::clone(&supervisor),
-        idle,
-        release_keyring().clone(),
-        "0.2.0".to_string(),
-        Duration::from_millis(10),
-        Duration::from_millis(5),
-        update_rx,
-        shutdown_tx.clone(),
-        shutdown_rx.clone(),
-    ));
-
+    let (_updates, tx, rx, task) = brew_watcher(&paths);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    // Watcher must NOT have triggered shutdown or mutated current symlink.
-    assert!(!*shutdown_rx.borrow());
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.2.0")
-    );
-
-    let _ = shutdown_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), watcher)
-        .await
-        .expect("watcher should exit promptly on shutdown");
-
-    let _ = fs::remove_dir_all(&root);
+    assert!(!*rx.borrow());
+    current_link(&paths, "0.2.0");
+    let _ = tx.send(true);
+    let timeout = Duration::from_secs(2);
+    let _ = tokio::time::timeout(timeout, task).await.unwrap();
+    let _ = fs::remove_dir_all(root);
 }
-
 #[tokio::test]
 async fn idle_wait_wakes() {
     let idle = IdleTracker::new();
-    let (update_tx, mut update_rx) = watch::channel(Some(UpdateSpec {
-        version: "0.2.0".to_string(),
-        now: false,
-        channel: Some("stable".to_string()),
-        tesserax_version: None,
-    }));
+    let (update_tx, mut update_rx) = watch::channel(directive(false));
     let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-    // Hold an active in-flight guard. Idle duration must stay zero.
     let guard = idle.begin();
     assert_eq!(idle.in_flight(), 1);
     assert_eq!(idle.idle_duration(), Duration::ZERO);
 
-    // Dropping the guard starts the idle window.
     let release_task = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(60)).await;
         drop(guard);
     });
 
     let start = Instant::now();
-    let ready = wait_until_idle(
-        &idle,
-        Duration::from_millis(80),
-        Duration::from_millis(20),
-        &mut update_rx,
-        &mut shutdown_rx,
-    )
-    .await;
+    let ms = Duration::from_millis;
+    let ready = wait_until_idle(&idle, ms(80), ms(20), &mut update_rx, &mut shutdown_rx).await;
     let _ = release_task.await;
     assert!(ready);
     assert!(
-        start.elapsed() >= Duration::from_millis(120),
-        "expected wait_until_idle to wait past active request + idle window, elapsed {:?}",
+        start.elapsed() >= ms(120),
+        "idle wait took {:?}",
         start.elapsed()
     );
 
-    // Upgrading to `now: true` interrupts a long wait.
     let _busy = idle.begin();
     let mut update_rx2 = update_tx.subscribe();
     let wake_task = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(40)).await;
-        let _ = update_tx.send(Some(UpdateSpec {
-            version: "0.2.0".to_string(),
-            now: true,
-            channel: Some("stable".to_string()),
-            tesserax_version: None,
-        }));
+        let _ = update_tx.send(directive(true));
     });
     let t0 = Instant::now();
-    let ready2 = wait_until_idle(
-        &idle,
-        Duration::from_secs(600),
-        Duration::from_secs(5),
-        &mut update_rx2,
-        &mut shutdown_rx,
-    )
-    .await;
+    let secs = Duration::from_secs;
+    let ready2 =
+        wait_until_idle(&idle, secs(600), secs(5), &mut update_rx2, &mut shutdown_rx).await;
     let _ = wake_task.await;
     assert!(!ready2, "directive change should interrupt long idle wait");
     assert!(t0.elapsed() < Duration::from_secs(1));
     assert!(update_rx2.borrow().as_ref().is_some_and(|u| u.now));
 }
 
-async fn watch_tesserax(
-    paths: &Paths,
-    base_url: &str,
-    pubkey: ReleaseKeyring,
-    origin: InstallOrigin,
-    (platform, backend): (&str, &str),
-    (version, now): (&str, bool),
-    (window_ms, poll_ms): (u64, u64),
-) {
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let metrics = MetricsStore::new();
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        paths.tesserax_bin(),
-        "0.6.11".to_string(),
-        true,
-        0,
-        false,
-        metrics,
-    );
-    let idle = IdleTracker::new();
-    let busy_guard = (!now).then(|| idle.begin());
-    let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
-        version: version.to_string(),
-        now,
-        channel: Some("stable".to_string()),
-        tesserax_version: Some("0.7.0".to_string()),
-    }));
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-    let watcher = tokio::spawn(run_update_watcher_full(
-        client,
-        base_url.to_string(),
-        paths.clone(),
-        origin,
-        backend.to_string(),
-        "0.6.11".to_string(),
-        Some(platform.to_string()),
-        Arc::clone(&supervisor),
-        idle,
-        pubkey,
-        "0.2.0".to_string(),
-        Duration::from_millis(window_ms),
-        Duration::from_millis(poll_ms),
-        update_rx,
-        shutdown_tx,
-        shutdown_rx.clone(),
-    ));
-
-    if let Some(busy_guard) = busy_guard {
-        // tesserax downloads during the request. Restart awaits idle.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(
-            !*shutdown_rx.borrow(),
-            "must not restart while request is in flight"
-        );
-
-        drop(busy_guard);
-    }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !*shutdown_rx.borrow() {
-            shutdown_rx.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect(if now {
-        "tesserax component update should trigger clean restart"
-    } else {
-        "should restart once idle window elapses"
-    });
-    watcher.await.unwrap();
-}
-
 #[tokio::test]
 async fn updates_managed_tesserax() {
-    let key = SigningKey::from_bytes(&[91u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-    let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
-
-    // The server's routes reference its own address.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{addr}");
-    let routes = build_tesserax_routes(&base_url, &key, "0.7.0", "darwin-arm64", "metal", fake_bin);
-    let server = serve_updates(listener, routes);
-
+    let target = ("darwin-arm64", "metal");
+    let (url, ring, server) = engine_server(91, target).await;
     for (label, origin) in [
         ("tesserax-brew", InstallOrigin::Homebrew),
         ("tesserax-npm", InstallOrigin::Npm),
     ] {
-        let (root, paths) = state_with_versions(label, &["0.2.0"], "0.2.0");
-        watch_tesserax(
-            &paths,
-            &base_url,
-            pubkey.clone(),
-            origin,
-            ("darwin-arm64", "metal"),
-            ("0.3.0", true),
-            (10, 5),
-        )
-        .await;
-
-        // Homebrew/npm: daemon untouched, tesserax component updated to 0.7.0.
-        assert_eq!(
-            fs::read_link(paths.current_dir()).unwrap(),
-            PathBuf::from("versions/0.2.0")
-        );
-        assert_eq!(
-            read_component_current_version(&paths, COMPONENT_TESSERAX).as_deref(),
-            Some("0.7.0")
-        );
-        assert_eq!(resolve_installed_tesserax_version(&paths, None), "0.7.0");
-        assert_eq!(
-            fs::read(
-                paths
-                    .component_current_link(COMPONENT_TESSERAX)
-                    .join("tesserax")
-            )
-            .unwrap(),
-            fake_bin
-        );
-
-        let _ = fs::remove_dir_all(&root);
+        let (root, p) = state_with_versions(label, &["0.2.0"], "0.2.0");
+        let update = ("0.3.0", true);
+        let watcher = engine_watcher(&p, &url, ring.clone(), origin, target, update, (10, 5));
+        expect_restart(watcher).await;
+        current_link(&p, "0.2.0");
+        let current = read_component_current_version(&p, COMPONENT_TESSERAX);
+        assert_eq!(current.as_deref(), Some("0.7.0"));
+        assert_eq!(resolve_installed_tesserax_version(&p, None), "0.7.0");
+        let link = p.component_current_link(COMPONENT_TESSERAX);
+        assert_eq!(fs::read(link.join("tesserax")).unwrap(), FAKE_BIN);
+        let _ = fs::remove_dir_all(root);
     }
-
     server.abort();
 }
 
 #[tokio::test]
 async fn tesserax_waits_idle() {
-    let key = SigningKey::from_bytes(&[92u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-    let fake_bin = b"#!/bin/sh\necho tesserax-0.7.0\n";
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{addr}");
-    let routes = build_tesserax_routes(&base_url, &key, "0.7.0", "linux-x64", "cuda", fake_bin);
-    let server = serve_updates(listener, routes);
-
-    let (root, paths) = state_with_versions("tesserax-self", &["0.2.0"], "0.2.0");
-    watch_tesserax(
-        &paths,
-        &base_url,
-        pubkey,
-        InstallOrigin::SelfManaged,
-        ("linux-x64", "cuda"),
-        ("0.2.0", false),
-        (60, 15),
-    )
-    .await;
-
-    assert_eq!(
-        read_component_current_version(&paths, COMPONENT_TESSERAX).as_deref(),
-        Some("0.7.0")
-    );
-    let _ = fs::remove_dir_all(&root);
-    server.abort();
-}
-
-#[tokio::test]
-async fn channel_offline_fallback() {
-    let key = SigningKey::from_bytes(&[93u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-
-    let stable_ptr = serde_json::to_vec(&ComponentChannelPointer {
-        name: COMPONENT_TESSERAX.to_string(),
-        version: "0.7.0".to_string(),
-    })
-    .unwrap();
-    let stable_sig = sign_bytes(&key, &stable_ptr);
-
-    let mut routes = BTreeMap::new();
-    routes.insert(
-        "/dl/components/tesserax/stable.json".to_string(),
-        stable_ptr,
-    );
-    routes.insert(
-        "/dl/components/tesserax/stable.json.sig".to_string(),
-        stable_sig.into_bytes(),
-    );
-
-    let (base_url, server) = spawn_mock_http(routes).await;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap();
-
-    // Online stable channel resolves to 0.7.0.
-    let resolved = component_channel_fallback(
-        &client,
-        &base_url,
-        COMPONENT_TESSERAX,
-        "stable",
-        tesserax_version(),
-        &pubkey,
-    )
-    .await;
-    assert_eq!(resolved, "0.7.0");
-
-    // Absent canary channel falls back to stable.json (0.7.0).
-    let canary_fallback = component_channel_fallback(
-        &client,
-        &base_url,
-        COMPONENT_TESSERAX,
-        "canary",
-        tesserax_version(),
-        &pubkey,
-    )
-    .await;
-    assert_eq!(canary_fallback, "0.7.0");
-
-    // Unreachable/offline server falls back to compiled-in tesserax_version().
-    let offline = component_channel_fallback(
-        &client,
-        "http://127.0.0.1:9",
-        COMPONENT_TESSERAX,
-        "stable",
-        tesserax_version(),
-        &pubkey,
-    )
-    .await;
-    assert_eq!(offline, tesserax_version());
-
+    let target = ("linux-x64", "cuda");
+    let (url, ring, server) = engine_server(92, target).await;
+    let (root, p) = state_with_versions("tesserax-self", &["0.2.0"], "0.2.0");
+    let origin = InstallOrigin::SelfManaged;
+    let watcher = engine_watcher(&p, &url, ring, origin, target, ("0.2.0", false), (60, 15));
+    expect_restart(watcher).await;
+    let current = read_component_current_version(&p, COMPONENT_TESSERAX);
+    assert_eq!(current.as_deref(), Some("0.7.0"));
+    let _ = fs::remove_dir_all(root);
     server.abort();
 }
 
 #[test]
 fn mldsa87_key_rotation() {
     let (root, paths) = state_with_versions("mldsa87", &["0.3.3"], "0.3.3");
-    let ed_key = SigningKey::from_bytes(&[10u8; 32]);
-    let seed1 = [0x11u8; 32];
-    let seed2 = [0x22u8; 32];
-    let attacker_seed = [0x99u8; 32];
-
+    let (seed1, seed2, attacker_seed) = ([0x11; 32], [0x22; 32], [0x99; 32]);
+    let ed_key = SigningKey::from_bytes(&[10; 32]);
     let pub1 = derive_mldsa87_pubkey(&seed1);
-    let pub2 = derive_mldsa87_pubkey(&seed2);
-
-    // Bridge keyring trusts both legacy Ed25519 and rotated ML-DSA-87 keys.
     let bridge_keyring = ReleaseKeyring {
-        mldsa87: vec![pub1.clone(), pub2],
+        mldsa87: vec![pub1.clone(), derive_mldsa87_pubkey(&seed2)],
         ed25519: vec![ed_key.verifying_key().to_bytes()],
     };
-
     let tarball = make_tarball(&[("kindling", b"#!/bin/sh\necho kindling-0.4.0\n")]);
     let manifest = make_manifest("0.4.0", "linux-x64", &sha256_hex(&tarball));
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-
-    // 1. Legacy Ed25519 signature still verifies on the bridge keyring.
+    let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
     let (ed_bytes, ed_sig) = sign_manifest(&ed_key, &manifest);
-    assert_eq!(
-        verify_manifest_signature(&ed_bytes, &ed_sig, &bridge_keyring).unwrap(),
-        SignatureAlgorithm::Ed25519
-    );
-
-    // 2. ML-DSA-87 signature from key #1 verifies and applies update.
-    let sig1 = sign_manifest_mldsa87(&seed1, &manifest_bytes);
-    assert_eq!(
-        verify_manifest_signature(&manifest_bytes, &sig1, &bridge_keyring).unwrap(),
-        SignatureAlgorithm::MlDsa87
-    );
-
-    // 3. Rotated key #2 also verifies on this keyring.
-    let sig2 = sign_manifest_mldsa87(&seed2, &manifest_bytes);
-    assert_eq!(
-        verify_manifest_signature(&manifest_bytes, &sig2, &bridge_keyring).unwrap(),
-        SignatureAlgorithm::MlDsa87
-    );
-
-    // 4. Untrusted key and tampered bytes fail closed.
-    let bad_sig = sign_manifest_mldsa87(&attacker_seed, &manifest_bytes);
-    assert!(verify_manifest_signature(&manifest_bytes, &bad_sig, &bridge_keyring).is_err());
-
-    let mut tampered = manifest_bytes.clone();
+    let sig1 = sign_manifest_mldsa87(&seed1, &bytes);
+    let sig2 = sign_manifest_mldsa87(&seed2, &bytes);
+    use SignatureAlgorithm::{Ed25519, MlDsa87};
+    for (data, sig, algorithm) in [
+        (&ed_bytes, &ed_sig, Ed25519),
+        (&bytes, &sig1, MlDsa87),
+        (&bytes, &sig2, MlDsa87),
+    ] {
+        let verified = verify_manifest_signature(data, sig, &bridge_keyring).unwrap();
+        assert_eq!(verified, algorithm);
+    }
+    let bad_sig = sign_manifest_mldsa87(&attacker_seed, &bytes);
+    assert!(verify_manifest_signature(&bytes, &bad_sig, &bridge_keyring).is_err());
+    let mut tampered = bytes.clone();
     tampered.push(b' ');
     assert!(verify_manifest_signature(&tampered, &sig1, &bridge_keyring).is_err());
 
-    // 5. Post-cutover ML-DSA-87-only keyring rejects legacy Ed25519 signatures.
     let pqc_only = ReleaseKeyring::from_mldsa87(vec![pub1]);
     assert!(verify_manifest_signature(&ed_bytes, &ed_sig, &pqc_only).is_err());
 
-    // 6. Full apply_verified_update succeeds with ML-DSA-87 signature.
-    let applied = apply_verified_update(
-        &paths,
-        &manifest_bytes,
-        &sig1,
-        &pqc_only,
-        "0.4.0",
-        "0.3.3",
-        "linux-x64",
-        &tarball,
-    )
-    .expect("ML-DSA-87 signed update must succeed");
+    let (next, old, os) = ("0.4.0", "0.3.3", "linux-x64");
+    let applied = apply_verified_update(&paths, &bytes, &sig1, &pqc_only, next, old, os, &tarball)
+        .expect("ML-DSA-87 signed update must succeed");
     assert_eq!(applied.version, "0.4.0");
-    assert_eq!(
-        fs::read_link(paths.current_dir()).unwrap(),
-        PathBuf::from("versions/0.4.0")
-    );
-
-    let _ = fs::remove_dir_all(&root);
+    current_link(&paths, "0.4.0");
+    let _ = fs::remove_dir_all(root);
 }

@@ -6,21 +6,6 @@ description = "Engine components, networking and service processes for Kindling"
 license = "MIT OR Apache-2.0"
 publish = false
 
-[[test]]
-name = "fake_tesserax"
-path = "tests/fake_tesserax/main.rs"
-harness = false
-
-[[test]]
-name = "fake_model_loader"
-path = "tests/fake_model_loader.rs"
-harness = false
-
-[[test]]
-name = "fake_mentatd"
-path = "tests/fake_mentatd.rs"
-harness = false
-
 [dependencies]
 kindling-core = { path = "../kindling-core" }
 anyhow = "1"
@@ -46,10 +31,6 @@ toml = "0.8"
 
 [dev-dependencies]
 kindling-testkit = { path = "../kindling-testkit" }
-bytes = "1"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["server", "client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "client", "client-legacy", "http1"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "user", "fs", "hostname", "net", "term"] }

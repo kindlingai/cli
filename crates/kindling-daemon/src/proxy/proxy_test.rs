@@ -1,279 +1,250 @@
 use super::*;
-use crate::paths::InstallMode;
-use crate::proto::MachineInventory;
-use std::path::PathBuf;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::RwLock;
-
-fn test_proxy_context(metrics: Arc<MetricsStore>) -> ProxyContext {
-    let paths = Paths::with_root(PathBuf::from("/tmp/kindling-proxy-unit"), InstallMode::User);
-    let probe = MachineProbe {
-        inventory: MachineInventory {
-            hostname: "test-host".to_string(),
-            os: "linux".to_string(),
-            arch: "x86_64".to_string(),
-            device: "RTX 3090".to_string(),
-            backend: "cuda".to_string(),
-            device_arch: "sm_86".to_string(),
-            driver: "550.0".to_string(),
-            shares_host_memory: false,
-            device_memory_bytes: 24 * (1u64 << 30),
-            host_memory_bytes: 64 * (1u64 << 30),
-        },
-        device_free_bytes: Some(22 * (1u64 << 30)),
-        host_available_bytes: 50 * (1u64 << 30),
-        supported: true,
-        class: String::new(),
-        ram_step: 0,
-    };
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        PathBuf::from("/bin/true"),
-        "0.6.11".to_string(),
-        true,
-        probe.inventory.device_memory_bytes,
-        false,
-        Arc::clone(&metrics),
-    );
-    ProxyContext::new(
-        paths,
-        probe,
-        "0.6.11".to_string(),
-        supervisor,
-        metrics,
-        Arc::new(RwLock::new(None)),
-        IdleTracker::new(),
-    )
-}
-
-async fn drain_response(resp: Response<ProxyBody>) -> (StatusCode, Bytes) {
-    let status = resp.status();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, body)
-}
-
-async fn send_forwarded(
-    ctx: &ProxyContext,
-    port: u16,
-    instance_id: &str,
-    path: &str,
-    route_pattern: &'static str,
-) -> StatusCode {
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(CONTENT_TYPE, "application/json")
-        .body(full_body(Bytes::from_static(b"{}")))
-        .unwrap();
-    let (parts, body) = req.into_parts();
-    let target = Target {
-        authority: format!("127.0.0.1:{port}"),
-        bearer: "internal-secret".to_string(),
-        instance_id: Some(instance_id.to_string()),
-        in_flight: None,
-        meter: true,
-    };
-    let resp = forward_to_upstream(
-        ctx.clone(),
-        SelectedTarget {
-            target,
-            local_model: None,
-            affinity_key: None,
-            body: ForwardBody::Streaming(Some(body)),
-        },
-        &[],
-        route_pattern.to_string(),
-        None,
-        parts,
-    )
-    .await;
-    let (status, _) = drain_response(resp).await;
-    status
-}
-
-fn upstream(id: &str, in_flight: usize) -> Upstream {
+use kindling_testkit_proxy::full_body;
+use serde_json::json;
+use std::sync::atomic::Ordering::SeqCst;
+fn ep(id: &str, model: &str, load: usize) -> Upstream {
     Upstream {
-        instance_id: id.to_string(),
-        model_name: "m".to_string(),
-        workload: "llm".to_string(),
+        instance_id: id.into(),
+        model_name: model.into(),
+        workload: "llm".into(),
         authority: format!("{id}:8080"),
         bearer: String::new(),
         model_card: None,
-        in_flight: Arc::new(AtomicUsize::new(in_flight)),
+        in_flight: Arc::new(AtomicUsize::new(load)),
         meter: true,
         sticky: false,
     }
 }
-
-struct StaticRoutes {
-    endpoints: Vec<Upstream>,
-    settings: watch::Sender<DesiredSettings>,
-}
-
-impl RouteTable for StaticRoutes {
-    fn settings(&self) -> BoxFuture<'_, DesiredSettings> {
-        Box::pin(async { self.settings.borrow().clone() })
+#[test]
+fn advertised_route_matching() {
+    let invalid = ["/health", "/v1/models", "/v1/realtime", "/bad/../path"];
+    let mut u = ep("inst-rerank", "bge-reranker", 0);
+    u.workload = "rerank".into();
+    u.authority = "127.0.0.1:9999".into();
+    u.bearer = "tok".into();
+    let mut routes = vec!["/v1/rerank"];
+    routes.extend(invalid);
+    u.model_card = Some(json!({"routes":routes}));
+    for path in ["/v1/rerank", "/v1/rerank/batch"] {
+        assert_eq!(advertised_route(&u, path).as_deref(), Some("/v1/rerank"));
     }
-    fn subscribe_settings(&self) -> watch::Receiver<DesiredSettings> {
-        self.settings.subscribe()
-    }
-    fn decoded_api_keys(&self) -> BoxFuture<'_, Vec<DecodedApiKey>> {
-        Box::pin(async { vec![] })
-    }
-    fn endpoints(&self) -> BoxFuture<'_, Vec<Upstream>> {
-        Box::pin(async { self.endpoints.clone() })
-    }
-    fn router(&self) -> BoxFuture<'_, Option<RouterSpec>> {
-        Box::pin(async { None })
-    }
-    fn health_instances(&self) -> BoxFuture<'_, Vec<HealthInstance>> {
-        Box::pin(async { vec![] })
-    }
-    fn set_proxy_error(&self, _: Option<String>) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
+    for path in invalid.into_iter().chain(["/v1/reranker"]) {
+        assert_eq!(advertised_route(&u, path), None);
     }
 }
 
-fn routed_ctx(endpoints: Vec<Upstream>, bind: &str) -> ProxyContext {
-    let settings = DesiredSettings {
-        bind: bind.to_string(),
-        realtime: true,
+#[test]
+fn cooldown_fails_open() {
+    let h = UpstreamHealth::default();
+    let policy = RetryPolicy {
+        unhealthy_threshold: 2,
+        cooldown: Duration::from_secs(30),
         ..Default::default()
     };
-    let routes = StaticRoutes {
-        endpoints,
-        settings: watch::channel(settings).0,
+    let start = Instant::now();
+    let pair = [ep("r0", "m", 0), ep("r1", "m", 5)];
+    let pick = |t| {
+        pick_upstream_with_health(&pair, "m", &h, &[], None, t)
+            .unwrap()
+            .instance_id
+            .as_str()
     };
-    ProxyContext::with_route_table(
-        Arc::new(routes),
-        None,
-        MetricsStore::new(),
-        IdleTracker::new(),
-    )
+    for (healthy, id) in [(true, "r0"), (false, "r1")] {
+        h.record_failure("r0", &policy, start);
+        assert_eq!(h.is_healthy("r0", start), healthy);
+        assert_eq!(pick(start), id);
+    }
+    let later = start + Duration::from_secs(5);
+    for _ in 0..2 {
+        h.record_failure("r1", &policy, later);
+    }
+    assert_eq!(pick(later), "r0");
+    assert!(h.is_healthy("r0", start + Duration::from_secs(31)));
+    h.record_success("r1");
+    assert!(h.is_healthy("r1", later));
 }
 
-fn model_ep(id: &str, model: &str, workload: &str, card: Option<Value>, port: u16) -> Upstream {
+fn sticky(id: &str) -> Upstream {
     Upstream {
-        instance_id: id.to_string(),
-        model_name: model.to_string(),
-        workload: workload.to_string(),
-        authority: format!("127.0.0.1:{port}"),
-        bearer: "internal".to_string(),
-        model_card: card,
-        in_flight: Arc::new(AtomicUsize::new(0)),
-        meter: true,
-        sticky: false,
+        sticky: true,
+        ..ep(id, "m", 0)
+    }
+}
+#[test]
+fn sticky_rendezvous_pins() {
+    let h = UpstreamHealth::default();
+    let now = Instant::now();
+    let replicas = ["rep-0", "rep-1", "rep-2"].map(sticky);
+    let reversed = ["rep-2", "rep-1", "rep-0"].map(sticky);
+    let pick = |eps: &[Upstream], key: &str| {
+        pick_upstream_with_health(eps, "m", &h, &[], Some(key), now)
+            .unwrap()
+            .instance_id
+            .clone()
+    };
+    let key = "hdr:sess-42";
+    let pinned = || pick(&replicas, key);
+    let primary = pinned();
+    for _ in 0..25 {
+        assert_eq!(pinned(), primary);
+        assert_eq!(pick(&reversed, key), primary);
+    }
+    let seen: std::collections::HashSet<_> = (0..40)
+        .map(|i| pick(&replicas, &format!("hdr:session-{i}")))
+        .collect();
+    assert_eq!(seen.len(), 3);
+    let warm = replicas.iter().find(|u| u.instance_id == primary).unwrap();
+    warm.in_flight.store(STICKY_OVERLOAD_SKEW, SeqCst);
+    assert_eq!(pinned(), primary);
+    warm.in_flight.store(STICKY_OVERLOAD_SKEW + 1, SeqCst);
+    let spilled = pinned();
+    assert_ne!(spilled, primary);
+    for _ in 0..10 {
+        assert_eq!(pinned(), spilled);
+    }
+    warm.in_flight.store(0, SeqCst);
+    let policy = RetryPolicy {
+        unhealthy_threshold: 1,
+        cooldown: Duration::from_secs(60),
+        ..Default::default()
+    };
+    h.record_failure(&primary, &policy, now);
+    assert_eq!(pinned(), spilled);
+}
+
+async fn selected(
+    eps: &[Upstream],
+    h: &UpstreamHealth,
+    path: &str,
+    req: Request<ProxyBody>,
+) -> String {
+    let (parts, body) = req.into_parts();
+    let limit = DEFAULT_MAX_MULTIPART_BODY_BYTES;
+    let target = select_target(&parts, body, path, eps, &[], None, h, limit)
+        .await
+        .ok()
+        .unwrap();
+    target.target.instance_id.unwrap()
+}
+
+#[tokio::test]
+async fn sticky_keeps_replica() {
+    let eps = ["r0", "r1", "r2"].map(sticky);
+    let h = UpstreamHealth::default();
+    for (path, [a, b]) in chat_pairs() {
+        let pick = |req| selected(&eps, &h, path, req);
+        assert_eq!(pick(a).await, pick(b).await);
     }
 }
 
-/// Echoes the GET line, or `<tag>:<bytes>` for uploads.
-async fn echo_server(tag: &'static str) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        while let Ok((mut s, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 4096];
-                let (head_end, want) = loop {
-                    let n = s.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                    let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-                        continue;
-                    };
-                    let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
-                    let len = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length:"))
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    break (pos + 4, len);
-                };
-                while buf.len() < head_end + want {
-                    let n = s.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                }
-                let body = if buf.starts_with(b"GET ") {
-                    format!(
-                        "{tag} {}",
-                        String::from_utf8_lossy(&buf[..head_end])
-                            .lines()
-                            .next()
-                            .unwrap()
-                    )
-                } else {
-                    format!("{tag}:{}", buf.len() - head_end)
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = s.write_all(resp.as_bytes()).await;
-                let _ = s.shutdown().await;
-            });
-        }
-    });
-    port
-}
-
-const MP_BOUNDARY: &str = "kdl";
-
-fn multipart_request(path: &str, model: Option<&str>, file_len: usize) -> Request<ProxyBody> {
-    let mut body = Vec::new();
-    if let Some(m) = model {
-        body.extend_from_slice(
-            format!(
-                "--{MP_BOUNDARY}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{m}\r\n"
-            )
-            .as_bytes(),
+#[tokio::test]
+async fn prefers_least_busy() {
+    let eps = [ep("busy", "m", 3), ep("idle", "m", 1)];
+    let h = UpstreamHealth::default();
+    for _ in 0..20 {
+        let body = full_body(Bytes::from_static(br#"{"model":"m"}"#));
+        let req = Request::builder().method(Method::POST).body(body).unwrap();
+        assert_eq!(
+            selected(&eps, &h, "/v1/chat/completions", req).await,
+            "idle"
         );
     }
-    body.extend_from_slice(
-        format!(
-            "--{MP_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend(std::iter::repeat_n(7u8, file_len));
-    body.extend_from_slice(format!("\r\n--{MP_BOUNDARY}--\r\n").as_bytes());
-    Request::builder()
-        .method(Method::POST)
-        .uri(path)
-        .header(
-            CONTENT_TYPE,
-            format!("multipart/form-data; boundary={MP_BOUNDARY}"),
-        )
-        .header(http::header::CONTENT_LENGTH, body.len())
-        .body(full_body(Bytes::from(body)))
-        .unwrap()
 }
 
-async fn call(ctx: &ProxyContext, req: Request<ProxyBody>) -> (StatusCode, String) {
-    let settings = ctx.route.settings().await;
-    let (status, body) =
-        drain_response(handle_non_status_request(ctx.clone(), settings, req).await).await;
-    (status, String::from_utf8_lossy(&body).into_owned())
+#[test]
+fn resolves_replica_names() {
+    let h = UpstreamHealth::default();
+    let now = Instant::now();
+    let pair = [ep("busy", "a", 3), ep("idle", "a", 0)];
+    let names = [ep("x", "a", 0), ep("y", "b", 0)];
+    let a = Some("a");
+    let b = Some("b");
+    for (eps, model, id) in [
+        (&pair[..], None, Some("idle")),
+        (&pair, a, Some("idle")),
+        (&pair, b, None),
+        (&names, None, None),
+        (&names, b, Some("y")),
+        (&[], None, None),
+    ] {
+        let chosen = resolve_local(eps, model, &h, None, now);
+        assert_eq!(chosen.map(|u| u.instance_id.as_str()), id);
+    }
 }
 
-fn realtime_card() -> Option<Value> {
-    Some(json!({"realtime": true, "diarize": true}))
+#[test]
+fn sse_content_type_detection() {
+    let mut h = HeaderMap::new();
+    assert!(!is_sse_content_type(&h));
+    for (mime, want) in [
+        ("application/json", false),
+        ("text/event-stream", true),
+        ("Text/Event-Stream; charset=utf-8", true),
+    ] {
+        h.insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+        assert_eq!(is_sse_content_type(&h), want);
+    }
 }
 
-fn ws_request(uri: &str) -> Request<ProxyBody> {
-    Request::builder()
-        .method(Method::GET)
-        .uri(uri)
-        .header(UPGRADE, "websocket")
-        .body(full_body(Bytes::new()))
-        .unwrap()
+pub fn chat_pairs() -> Vec<(&'static str, [Request<ProxyBody>; 2])> {
+    vec![
+        (
+            "/v1/chat/completions",
+            None,
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "You are a concise assistant."},
+                    {"role": "user", "content": "Summarize RFC 9110."}
+                ]
+            }),
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "You are a concise assistant."},
+                    {"role": "user", "content": "Summarize RFC 9110."},
+                    {"role": "assistant", "content": "RFC 9110 defines HTTP semantics."},
+                    {"role": "user", "content": "And the caching headers?"}
+                ]
+            }),
+        ),
+        (
+            "/v1/messages",
+            None,
+            json!({
+                "model": "m",
+                "system": "Be brief.",
+                "messages": [{"role": "user", "content": "Explain KV cache."}]
+            }),
+            json!({
+                "model": "m",
+                "system": "Be brief.",
+                "messages": [
+                    {"role": "user", "content": "Explain KV cache."},
+                    {"role": "assistant", "content": "KV cache stores past keys and values."},
+                    {"role": "user", "content": "How does prefix caching work?"}
+                ]
+            }),
+        ),
+        (
+            "/v1/responses",
+            None,
+            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "turn 1"}),
+            json!({"model": "m", "prompt_cache_key": "agent-thread-9", "input": "completely different turn 2"}),
+        ),
+        (
+            "/v1/chat/completions",
+            Some("sess-abc"),
+            json!({"model": "m", "messages": [{"role": "user", "content": "first"}]}),
+            json!({"model": "m", "messages": [{"role": "user", "content": "unrelated"}]}),
+        ),
+    ]
+.into_iter().map(|(path,session,a,b)|{
+ let pair=[a,b].map(|body|{
+ let mut req=Request::post(path).header(CONTENT_TYPE,"application/json");
+ if let Some(id)=session {req=req.header("x-session-id",id);}
+ req.body(full_body(body.to_string().into())).unwrap()
+ });
+ (path,pair)
+ }).collect()
 }
-
-mod metrics_test;
-mod replicas_test;
-mod routing_test;

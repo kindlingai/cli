@@ -1,31 +1,21 @@
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn temp_dir(name: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-paths-test-{name}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use InstallMode::{System, User};
+use kindling_testkit::temp_state_dir as temp_dir;
 
 #[test]
 fn swap_keeps_old() {
     let base = temp_dir("swap");
-    for v in ["1", "2"] {
-        fs::create_dir_all(base.join("versions").join(v)).unwrap();
-        fs::write(base.join("versions").join(v).join("id"), v).unwrap();
-    }
+
     let link = base.join("current");
-    swap_dir_link(&link, &Path::new("versions").join("1")).unwrap();
-    assert_eq!(fs::read_to_string(link.join("id")).unwrap(), "1");
-    swap_dir_link(&link, &Path::new("versions").join("2")).unwrap();
-    assert_eq!(fs::read_to_string(link.join("id")).unwrap(), "2");
+    for v in ["1", "2"] {
+        let version = Path::new("versions").join(v);
+        fs::create_dir_all(base.join(&version)).unwrap();
+        fs::write(base.join(&version).join("id"), v).unwrap();
+    }
+    for v in ["1", "2"] {
+        swap_dir_link(&link, &Path::new("versions").join(v)).unwrap();
+        assert_eq!(fs::read_to_string(link.join("id")).unwrap(), v);
+    }
     assert!(fs::read_link(&link).unwrap().ends_with("2"));
     assert!(base.join("versions/1/id").is_file());
     let _ = fs::remove_dir_all(&base);
@@ -34,48 +24,27 @@ fn swap_keeps_old() {
 #[cfg(unix)]
 #[test]
 fn unwritable_uses_user() {
-    use std::os::unix::fs::PermissionsExt;
     let base = temp_dir("local-run");
     let user_dir = base.join("user");
     let system_dir = base.join("system");
-    fs::create_dir_all(system_dir.join("recipes")).unwrap();
-    fs::set_permissions(
-        system_dir.join("recipes"),
-        fs::Permissions::from_mode(0o555),
-    )
-    .unwrap();
-    let read_only = !dir_writable(&system_dir.join("recipes"));
 
-    let fallback = Paths::with_root(system_dir.clone(), InstallMode::System);
-    let resolved = local_run_paths(fallback, InstallMode::User, user_dir.clone());
-    // Root ignores mode bits, so require truly read-only caches.
+    let recipes = system_dir.join("recipes");
+    fs::create_dir_all(&recipes).unwrap();
+    let resolve = |mode, detected| {
+        let paths = Paths::with_root(system_dir.clone(), mode);
+        local_run_paths(paths, detected, user_dir.clone())
+    };
+    set_mode(&recipes, 0o555).unwrap();
+    let read_only = !dir_writable(&recipes);
+    let resolved = resolve(System, User);
     if read_only {
-        assert_eq!(resolved.root(), user_dir.as_path());
-        assert_eq!(resolved.install_mode(), InstallMode::User);
+        assert_eq!(resolved.root(), user_dir);
+        assert_eq!(resolved.install_mode(), User);
     }
-
-    // Service user and explicit paths keep their dirs.
-    let service = Paths::with_root(system_dir.clone(), InstallMode::System);
-    assert_eq!(
-        local_run_paths(service, InstallMode::System, user_dir.clone()).root(),
-        system_dir.as_path()
-    );
-    let explicit = Paths::with_root(system_dir.clone(), InstallMode::User);
-    assert_eq!(
-        local_run_paths(explicit, InstallMode::User, user_dir.clone()).root(),
-        system_dir.as_path()
-    );
-
-    fs::set_permissions(
-        system_dir.join("recipes"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    let shared = Paths::with_root(system_dir.clone(), InstallMode::System);
-    assert_eq!(
-        local_run_paths(shared, InstallMode::User, user_dir).root(),
-        system_dir.as_path()
-    );
+    assert_eq!(resolve(System, System).root(), system_dir);
+    assert_eq!(resolve(User, User).root(), system_dir);
+    set_mode(&recipes, 0o755).unwrap();
+    assert_eq!(resolve(System, User).root(), system_dir);
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -86,70 +55,23 @@ fn portless_falls_back() {
     let system_dir = base.join("system");
     fs::create_dir_all(&user_dir).unwrap();
     fs::create_dir_all(&system_dir).unwrap();
+
+    let check = |custom, expected: &Path, mode| {
+        let resolved = resolve_client_paths(custom, user_dir.clone(), system_dir.clone(), User);
+        assert_eq!(resolved.root(), expected);
+        assert_eq!(resolved.install_mode(), mode);
+    };
+    check(None, &user_dir, User);
+    let log = system_dir.join("daemon.log");
+    fs::write(&log, "started\n").unwrap();
+    check(None, &system_dir, System);
+    fs::remove_file(log).unwrap();
     fs::write(system_dir.join("port"), "8080\n").unwrap();
-
-    let resolved = resolve_client_paths(
-        None,
-        user_dir.clone(),
-        system_dir.clone(),
-        InstallMode::User,
-    );
-    assert_eq!(resolved.root(), system_dir.as_path());
-    assert_eq!(resolved.install_mode(), InstallMode::System);
-
-    // Once user port file exists, user state dir takes precedence.
+    check(None, &system_dir, System);
     fs::write(user_dir.join("port"), "8081\n").unwrap();
-    let resolved_user = resolve_client_paths(
-        None,
-        user_dir.clone(),
-        system_dir.clone(),
-        InstallMode::User,
-    );
-    assert_eq!(resolved_user.root(), user_dir.as_path());
-    assert_eq!(resolved_user.install_mode(), InstallMode::User);
-
-    // Explicit --state-dir always overrides both user and system dirs.
-    let custom_dir = base.join("custom");
-    let resolved_override = resolve_client_paths(
-        Some(custom_dir.clone()),
-        user_dir,
-        system_dir,
-        InstallMode::User,
-    );
-    assert_eq!(resolved_override.root(), custom_dir.as_path());
-    assert_eq!(resolved_override.install_mode(), InstallMode::User);
-
-    let _ = fs::remove_dir_all(&base);
-}
-
-#[test]
-fn log_fallback() {
-    let base = temp_dir("daemon-log-fallback");
-    let user_dir = base.join("user");
-    let system_dir = base.join("system");
-    fs::create_dir_all(&user_dir).unwrap();
-    fs::create_dir_all(&system_dir).unwrap();
-    fs::write(system_dir.join("daemon.log"), "started\n").unwrap();
-
-    let resolved = resolve_client_paths(None, user_dir, system_dir.clone(), InstallMode::User);
-    assert_eq!(resolved.root(), system_dir.as_path());
-    assert_eq!(resolved.install_mode(), InstallMode::System);
-
-    let _ = fs::remove_dir_all(&base);
-}
-
-#[test]
-fn portless_stays_user() {
-    let base = temp_dir("neither");
-    let user_dir = base.join("user");
-    let system_dir = base.join("system");
-    fs::create_dir_all(&user_dir).unwrap();
-    fs::create_dir_all(&system_dir).unwrap();
-
-    let resolved = resolve_client_paths(None, user_dir.clone(), system_dir, InstallMode::User);
-    assert_eq!(resolved.root(), user_dir.as_path());
-    assert_eq!(resolved.install_mode(), InstallMode::User);
-
+    check(None, &user_dir, User);
+    let custom = base.join("custom");
+    check(Some(custom.clone()), &custom, User);
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -181,14 +103,13 @@ fn keeps_caller_ownership() {
 #[cfg(unix)]
 #[test]
 fn flags_bad_owner() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = temp_dir("token-problem");
     let token = dir.join("token");
     let me = nix::unistd::geteuid().as_raw();
     assert_eq!(token_problem_at(&token, me, me), None, "missing token");
 
     fs::write(&token, "kdm_token\n").unwrap();
-    fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+    set_mode(&token, 0o600).unwrap();
     assert_eq!(token_problem_at(&token, me, me), None);
     assert_eq!(
         token_problem_at(&token, me, me + 1),
@@ -200,7 +121,7 @@ fn flags_bad_owner() {
     // Mode bits deny unprivileged callers, which is healthy.
     assert_eq!(token_problem_at(&token, me + 1, me), None);
 
-    fs::set_permissions(&token, fs::Permissions::from_mode(0o000)).unwrap();
+    set_mode(&token, 0o000).unwrap();
     if fs::File::open(&token).is_err() {
         // Root bypasses mode bits, so only unprivileged users run this.
         assert_eq!(
@@ -214,15 +135,14 @@ fn flags_bad_owner() {
 #[cfg(unix)]
 #[test]
 fn recipes_skip_readonly_state() {
-    use std::os::unix::fs::PermissionsExt;
     let root = temp_dir("client-recipes");
     let paths = Paths::with_root(root.clone(), InstallMode::System);
     assert_eq!(paths.client_recipes_dir(), root.join("recipes"));
-    fs::set_permissions(root.join("recipes"), fs::Permissions::from_mode(0o555)).unwrap();
+    set_mode(&root.join("recipes"), 0o555).unwrap();
     // Root writes anywhere. Test fallback only for truly read-only directories.
     if !dir_writable(&root.join("recipes")) {
         assert_ne!(paths.client_recipes_dir(), root.join("recipes"));
     }
-    fs::set_permissions(root.join("recipes"), fs::Permissions::from_mode(0o755)).unwrap();
+    set_mode(&root.join("recipes"), 0o755).unwrap();
     let _ = fs::remove_dir_all(&root);
 }

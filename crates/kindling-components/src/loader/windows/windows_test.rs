@@ -20,13 +20,7 @@ fn write_session(paths: &Paths, pid: u32) -> (OwnedHandle, Session, Vec<u8>) {
 
 #[tokio::test]
 async fn stop_waits_validated() {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("cmd.exe")
-        .args(["/D", "/Q", "/K"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = kindling_testkit::windows::idle_shell();
     let paths = temp_paths();
     let pid = child.id();
     let (query_only, _, bytes) = write_session(&paths, pid);

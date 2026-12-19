@@ -1,0 +1,105 @@
+use super::*;
+
+#[test]
+fn recipe_vectors() {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recipe_vectors");
+    valid_vectors(&base);
+    invalid_vectors(&base);
+    let check = |file: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kindling"))
+            .args(["recipes", "check"])
+            .arg(base.join(file))
+            .status()
+            .expect("run kindling recipes check")
+    };
+    assert!(check("ok/builtin-flux2-klein.toml").success());
+    assert_eq!(check("bad/serve-vad.toml").code(), Some(1));
+}
+
+#[tokio::test]
+async fn proxy_sse_routing() {
+    let (state_dir, proxy_port, tesserax, initial) = linked_state("proxy", "aaaa1111bbbb", "alpha");
+    let portal = FakePortal::start(initial.clone()).await;
+    let (mut daemon, client) = start_daemon(&state_dir, &portal.url, &tesserax);
+    wait_for_models(&client, proxy_port, &["alpha"]).await;
+    check_sse(&client, proxy_port).await;
+    check_endpoints(&client, proxy_port).await;
+
+    // Add `beta`: `model` routes, unknown is 404.
+    let mut dual = initial;
+    dual.instances
+        .push(sample_instance("cccc2222dddd", "beta", 1));
+    portal.update_desired(dual).await;
+    wait_for_models(&client, proxy_port, &["alpha", "beta"]).await;
+    route_models(&client, proxy_port).await;
+    route_query(&client, proxy_port).await;
+    route_multipart(&client, proxy_port).await;
+    check_card(&client, proxy_port).await;
+    daemon.stop();
+    portal.stop();
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn canary_never_leaks() {
+    let (state_dir, proxy_port, portal, mut daemon, client) =
+        start_linked("privacy", "aaaa3333bbbb", "canary-model").await;
+    wait_for_models(&client, proxy_port, &["canary-model"]).await;
+    let sync_before = portal.sync_count().await;
+    send_canary(&client, proxy_port).await;
+    check_privacy(&portal, sync_before).await;
+    let logs = daemon.read_logs();
+    assert!(
+        !logs.contains("CANARY-7f3a"),
+        "privacy violation: daemon log output contained canary!"
+    );
+    daemon.stop();
+    portal.stop();
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn offline_restart_recovers() {
+    let (state_dir, proxy_port, tesserax, desired) =
+        linked_state("offline", "aaaa4444bbbb", "offline-model");
+    let portal = FakePortal::start(desired).await;
+    portal.state.lock().await.interval_s = 60;
+    let portal_url = portal.url.clone();
+    let (mut daemon, client) = start_daemon(&state_dir, &portal_url, &tesserax);
+    wait_for_models(&client, proxy_port, &["offline-model"]).await;
+    assert!(state_dir.join("desired.json").exists());
+    wait_readiness(&portal).await;
+
+    // Stop daemon and kill the fake portal completely.
+    daemon.stop();
+    portal.stop();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Restart daemon while portal is unreachable.
+    let mut daemon2 = launch_daemon(&state_dir, &portal_url, &tesserax);
+    wait_for_models(&client, proxy_port, &["offline-model"]).await;
+    offline_request(&client, proxy_port).await;
+    daemon2.stop();
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn revocation_wipes_state() {
+    let (state_dir, proxy_port, portal, mut daemon, client) =
+        start_linked("revoke", "aaaa5555bbbb", "revoke-model").await;
+    wait_for_models(&client, proxy_port, &["revoke-model"]).await;
+    let child_port: u16 = fs::read_to_string(state_dir.join("instances/aaaa5555bbbb/port"))
+        .expect("read child port")
+        .trim()
+        .parse()
+        .unwrap();
+
+    // Revoke machine on portal.
+    portal.set_revoked(true).await;
+    wait_revocation(&state_dir).await;
+    check_terminated(&client, child_port).await;
+    empty_models(&client, proxy_port).await;
+    daemon.stop();
+    portal.stop();
+    let _ = fs::remove_dir_all(&state_dir);
+}

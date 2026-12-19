@@ -19,6 +19,57 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
+#[cfg(unix)]
+pub mod auth;
+#[cfg(unix)]
+pub mod bench;
+#[cfg(unix)]
+pub mod campfire;
+pub mod cluster;
+pub mod commands;
+#[cfg(unix)]
+pub mod components;
+#[cfg(unix)]
+pub mod donate;
+#[cfg(unix)]
+pub mod downloads;
+#[cfg(unix)]
+pub mod guard;
+pub mod host;
+pub mod keys_lan;
+pub mod local;
+#[cfg(unix)]
+pub mod mentat;
+pub mod portal;
+#[cfg(unix)]
+pub mod standalone;
+pub mod surface;
+pub mod tune;
+#[cfg(unix)]
+pub mod uninstall;
+pub mod validation;
+pub mod windows;
+pub mod workloads;
+
+// Cargo sets the binary path only for integration tests.
+pub fn kindling_bin() -> &'static str {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        std::env::var_os("CARGO_BIN_EXE_kindling")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let test = std::env::current_exe().expect("locate test executable");
+                let profile = test
+                    .parent()
+                    .and_then(Path::parent)
+                    .expect("locate Cargo profile directory");
+                profile.join(kindling_core::paths::KINDLING_BIN)
+            })
+    })
+    .to_str()
+    .expect("UTF-8 kindling path")
+}
+
 /// Creates a fresh state directory for a test.
 pub fn temp_state_dir(prefix: &str) -> PathBuf {
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -51,26 +102,51 @@ pub fn fake_tesserax_bin() -> PathBuf {
 pub fn find_test_binary(name: &str) -> PathBuf {
     static CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(p) = cache.lock().unwrap().get(name).cloned() {
-        return p;
-    }
+    let mut cache = cache.lock().unwrap();
+    cache
+        .entry(name.to_owned())
+        .or_insert_with(|| shared_binary(name))
+        .clone()
+}
 
+// Build once per run before Cargo replaces executable links.
+fn shared_binary(name: &str) -> PathBuf {
+    use std::io::{Read, Seek, Write};
+    let Ok(run) = std::env::var("NEXTEST_RUN_ID") else {
+        return build_binary(name);
+    };
+    let exe = std::env::current_exe().expect("locate test process");
+    let stamp = exe.with_file_name(format!("kindling-{name}.json"));
+    let mut file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(stamp)
+        .expect("open fake binary cache");
+    file.lock().expect("lock fake binary cache");
+    let mut saved = Vec::new();
+    file.read_to_end(&mut saved).unwrap();
+    if let Ok((id, path)) = serde_json::from_slice::<(String, PathBuf)>(&saved)
+        && id == run
+        && path.is_file()
+    {
+        return path;
+    }
+    let path = build_binary(name);
+    file.rewind().unwrap();
+    file.set_len(0).unwrap();
+    serde_json::to_writer(&mut file, &(run, &path)).unwrap();
+    file.flush().unwrap();
+    path
+}
+
+fn build_binary(name: &str) -> PathBuf {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let mut cmd = Command::new(&cargo);
-    cmd.args([
-        "test",
-        "--offline",
-        "--no-run",
-        "--test",
-        name,
-        "--message-format=json",
-    ])
-    .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if name == "fake_exlr8enc" {
-        cmd.args(["-p", "kindling-runtime"]);
-    } else {
-        cmd.args(["-p", "kindling-components"]);
-    }
+    cmd.args(["build", "-p", "kindling-testkit-processes", "--bin"]);
+    cmd.args([name, "--offline", "--message-format=json"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
     if cfg!(not(debug_assertions)) {
         cmd.arg("--release");
     }
@@ -97,22 +173,20 @@ pub fn find_test_binary(name: &str) -> PathBuf {
                 == Some(name)
             && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
         {
-            let p = PathBuf::from(exe);
-            cache.lock().unwrap().insert(name.to_string(), p.clone());
-            return p;
+            return PathBuf::from(exe);
         }
     }
     panic!("could not locate test binary `{name}` in cargo JSON output");
 }
 
 pub struct DaemonProc {
-    child: Child,
-    log_path: PathBuf,
+    pub child: Child,
+    pub log_path: PathBuf,
     #[cfg(not(unix))]
-    kill_on_stop: bool,
+    pub kill_on_stop: bool,
 }
 
-pub fn spawn_daemon(
+fn spawn_daemon(
     bin: &str,
     state_dir: &Path,
     portal_url: &str,
@@ -218,7 +292,7 @@ pub fn serve_routes(
     })
 }
 
-pub async fn serve_recipes(
+async fn serve_recipes(
     index: String,
     index_v2: Option<&str>,
     recipe: &str,
@@ -239,7 +313,7 @@ pub async fn serve_recipes(
     (url, serve_routes(listener, routes))
 }
 
-pub fn recipe_index(arch: Option<&str>, rows: &[&str]) -> String {
+fn recipe_index(arch: Option<&str>, rows: &[&str]) -> String {
     let mut rtx = serde_json::json!({
         "id": "demo-rtx-5090",
         "path": "demo/rtx-5090/1x/exlr8",
@@ -275,7 +349,7 @@ pub fn recipe_index(arch: Option<&str>, rows: &[&str]) -> String {
     .to_string()
 }
 
-pub fn make_recipe(repo_name: &str, model_name: &str, max_model_len: u64) -> String {
+fn make_recipe(repo_name: &str, model_name: &str, max_model_len: u64) -> String {
     format!(
         r#"name = "{model_name}"
 about = "Test recipe for {model_name}"
@@ -321,13 +395,13 @@ pub fn sample_instance(
     }
 }
 
-pub async fn wait_for_models(
+pub async fn poll_models(
     client: &Client,
     proxy_port: u16,
-    expected_models: &[&str],
+    ready: impl Fn(&[&str]) -> bool,
     timeout: Duration,
     interval: Duration,
-) {
+) -> bool {
     let url = format!("http://127.0.0.1:{proxy_port}/v1/models");
     tokio::time::timeout(timeout, async {
         loop {
@@ -340,7 +414,7 @@ pub async fn wait_for_models(
                     .iter()
                     .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
                     .collect();
-                if expected_models.iter().all(|m| ids.contains(m)) {
+                if ready(&ids) {
                     return;
                 }
             }
@@ -348,15 +422,13 @@ pub async fn wait_for_models(
         }
     })
     .await
-    .unwrap_or_else(|_| {
-        panic!("timed out waiting for models {expected_models:?} on port {proxy_port}")
-    });
+    .is_ok()
 }
 
 #[derive(Clone)]
 pub struct PortalSync {
-    generation: u64,
-    desired: DesiredState,
+    pub generation: u64,
+    pub desired: DesiredState,
 }
 
 impl PortalSync {
@@ -389,7 +461,7 @@ impl PortalSync {
     }
 }
 
-pub async fn serve_portal<S: Send + Sync + 'static, F>(
+async fn serve_portal<S: Send + Sync + 'static, F>(
     bind_error: &str,
     upgrades: bool,
     state: &Arc<S>,
@@ -441,4 +513,25 @@ async fn accept_portal(
           }
         }
     }
+}
+
+pub mod assets;
+pub mod catalog;
+
+pub async fn timed<T>(operation: impl Future<Output = T>) -> (Duration, T) {
+    let start = std::time::Instant::now();
+    let result = operation.await;
+    (start.elapsed(), result)
+}
+pub async fn read_stream(mut response: reqwest::Response) -> (String, Vec<Duration>) {
+    let start = std::time::Instant::now();
+    let mut chunks = Vec::new();
+    let mut body = String::new();
+    while let Some(bytes) = response.chunk().await.expect("sse chunk") {
+        if !bytes.is_empty() {
+            chunks.push(start.elapsed());
+            body.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    (body, chunks)
 }

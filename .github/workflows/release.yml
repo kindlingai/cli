@@ -102,7 +102,7 @@ jobs:
       - name: Build, smoke, and pack slim binary
         run: |
           set -euo pipefail
-          cargo build --release --locked --bin kindling --target "$TARGET"
+          cargo build --release --locked -p kindling-app --bin kindling --target "$TARGET"
           bin="target/$TARGET/release/kindling"
           name="kindling"
           case "$RUNNER_OS" in

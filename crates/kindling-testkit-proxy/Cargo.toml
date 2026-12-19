@@ -1,0 +1,18 @@
+[package]
+name = "kindling-testkit-proxy"
+version = "0.7.8"
+edition = "2024"
+description = "Fake upstreams for Kindling proxy and metrics tests"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+kindling-daemon = { path = "../kindling-daemon" }
+kindling-core = { path = "../kindling-core" }
+kindling-runtime = { path = "../kindling-runtime" }
+bytes = "1"
+futures-util = "0.3"
+http = "1"
+http-body-util = "0.1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }

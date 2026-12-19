@@ -6,11 +6,6 @@ description = "Workload scheduling, supervision and resource management for Kind
 license = "MIT OR Apache-2.0"
 publish = false
 
-[[test]]
-name = "fake_exlr8enc"
-path = "tests/fake_exlr8enc.rs"
-harness = false
-
 [dependencies]
 kindling-components = { path = "../kindling-components" }
 kindling-core = { path = "../kindling-core" }
@@ -27,4 +22,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "si
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
+toml = "0.8"
 kindling-testkit = { path = "../kindling-testkit" }
