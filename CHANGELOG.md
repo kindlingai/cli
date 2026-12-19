@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.8](https://github.com/kindlingai/cli/compare/v0.7.7...v0.7.8) (2026-12-19)
+
+
+### Bug Fixes
+
+* restore the kindling-app crate dropped by the 0.7.7 release PR ([#171](https://github.com/kindlingai/cli/issues/171)) ([fb6176c](https://github.com/kindlingai/cli/commit/fb6176c26e296dd31e5e81e34b94132c47268e03))
+
 ## [0.7.7](https://github.com/kindlingai/cli/compare/v0.7.6...v0.7.7) (2026-12-19)
 
 
