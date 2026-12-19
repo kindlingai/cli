@@ -55,6 +55,8 @@ pub struct SyncRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub donate: Option<DonateStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lend: Option<LendStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<LoaderStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentat: Option<MentatStatus>,
@@ -88,6 +90,30 @@ pub enum DonateState {
 pub struct DonateStatus {
     pub state: DonateState,
     pub active_s_total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LendStatus {
+    pub enabled: bool,
+    pub sessions: Vec<LendSessionStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LendSessionStatus {
+    pub id: String,
+    pub state: LendSessionState,
+    pub reason: Option<String>,
+    pub host_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LendSessionState {
+    Starting,
+    Running,
+    Evicting,
+    Stopped,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -307,11 +333,37 @@ pub struct DesiredState {
     #[serde(default)]
     pub donate: Option<DesiredDonate>,
     #[serde(default)]
+    pub lend: Option<DesiredLend>,
+    #[serde(default)]
     pub model_loader: Option<DesiredModelLoader>,
     #[serde(default)]
     pub mentat: Option<DesiredMentat>,
     #[serde(default)]
     pub tune: Option<DesiredTuneJob>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredLend {
+    pub relay_url: String,
+    pub relay_public_key: String,
+    pub sessions: Vec<DesiredLendSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesiredLendSession {
+    pub id: String,
+    pub label: String,
+    pub image: String,
+    pub memory_bytes: u64,
+    pub expires_at: u64,
+    pub token: String,
+    pub evict: Option<LendEvict>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LendEvict {
+    pub reason: String,
+    pub deadline: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -625,6 +677,36 @@ pub struct HealthInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lend_contract_examples() {
+        let status = serde_json::from_str::<serde_json::Value>(r#"{
+"lend": {"enabled": true,
+         "sessions": [{"id": "ls_…", "state": "running", "reason": null, "host_key": "ssh-ed25519 AAAA…"}]}
+        }"#).unwrap();
+        let report: LendStatus = serde_json::from_value(status["lend"].clone()).unwrap();
+        assert_eq!(report.sessions[0].state, LendSessionState::Running);
+        assert_eq!(serde_json::to_value(report).unwrap(), status["lend"]);
+
+        let desired = serde_json::from_str::<serde_json::Value>(r#"{
+"lend": {"relay_url": "wss://lend.kindlingai.dev/agent",
+         "relay_public_key": "ssh-ed25519 AAAA…",
+         "sessions": [{"id": "ls_…", "label": "spark-4-k3x9qa", "image": "ghcr.io/kindlingai/lend:cuda",
+                       "memory_bytes": 34359738368, "expires_at": 1766200000, "token": "<hex>",
+                       "evict": null}]}
+        }"#).unwrap();
+        let plan: DesiredLend = serde_json::from_value(desired["lend"].clone()).unwrap();
+        assert_eq!(serde_json::to_value(plan).unwrap(), desired["lend"]);
+    }
+
+    #[test]
+    fn old_desired_without_lend() {
+        let desired: DesiredState = serde_json::from_value(serde_json::json!({
+            "settings": DesiredSettings::default()
+        }))
+        .unwrap();
+        assert!(desired.lend.is_none());
+    }
 
     #[test]
     fn default_headroom_reserve() {

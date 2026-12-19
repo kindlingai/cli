@@ -228,6 +228,10 @@ pub async fn run_control_with(
                 net: Some(to_net_inventory()),
                 links: supervisor.link_reports().await,
                 donate: supervisor.donate_status().await,
+                lend: cfg!(target_os = "linux").then(|| crate::proto::LendStatus {
+                    enabled: crate::lend::lend_enabled(&paths),
+                    sessions: vec![],
+                }),
                 loader: supervisor.loader_status().await,
                 mentat: supervisor.mentat_status().await,
                 download_inventory: Some(supervisor.download_inventory().await),
