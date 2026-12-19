@@ -42,7 +42,7 @@ extensions = ["rs"]
 # Files with `#` comments, read by the semicolon rule alone.
 hash_comment_files = ["*.toml", "*.yml", "*.yaml", "*.sh"]
 
-# File types the repository may hold. The npm launchers and release
+# File types allowed in the repository. The npm launchers and release
 # scripts are JavaScript, as npm needs.
 file_types = [
     "*.rs", "*.toml", "*.lock", "*.md", "*.json", "*.yml", "*.sh", "*.txt",
