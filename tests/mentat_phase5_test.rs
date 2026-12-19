@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::process::Command as TokioCommand;
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -233,10 +233,12 @@ async fn manager_secret_lifecycle() {
     };
     mgr.apply_desired(Some(valid_spec.clone())).await;
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while mgr.state().await != MentatState::Running && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while mgr.state().await != MentatState::Running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(mgr.state().await, MentatState::Running);
     assert_eq!(
         mgr.control_addr().await.as_deref(),
@@ -286,10 +288,12 @@ async fn manager_secret_lifecycle() {
 
     // 5. Revoke (401 machine_revoked) stops daemon, deletes secret.
     mgr.apply_desired(Some(valid_spec)).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while mgr.state().await != MentatState::Running && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while mgr.state().await != MentatState::Running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(mgr.state().await, MentatState::Running);
     assert!(secret_path.exists());
 
@@ -388,10 +392,12 @@ async fn loader_discovery_argv() {
     loader
         .apply_desired(Some(loader_spec.clone()), &instances)
         .await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while loader.state().await != LoaderState::Running && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while loader.state().await != LoaderState::Running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(loader.state().await, LoaderState::Running);
 
     let started_static: Value =
@@ -428,37 +434,41 @@ async fn loader_discovery_argv() {
             secret: "loader-switch-secret".to_string(),
         }))
         .await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while mentat.state().await != MentatState::Running && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while mentat.state().await != MentatState::Running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(mentat.state().await, MentatState::Running);
 
     loader
         .apply_desired(Some(loader_spec.clone()), &instances)
         .await;
     let expected_url = format!("http://127.0.0.1:{http_port}");
-    let deadline = Instant::now() + Duration::from_secs(5);
     let mut saw_mentat = false;
-    while Instant::now() < deadline {
-        if loader.state().await == LoaderState::Running
-            && let Ok(raw) = fs::read_to_string(paths.loader_dir().join("started.json"))
-            && let Ok(val) = serde_json::from_str::<Value>(&raw)
-            && let Some(arr) = val["args"].as_array()
-        {
-            let argv: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
-            if argv.windows(2).any(|w| w == ["--discovery", "mentat"])
-                && argv
-                    .windows(2)
-                    .any(|w| w == ["--mentat-url", expected_url.as_str()])
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if loader.state().await == LoaderState::Running
+                && let Ok(raw) = fs::read_to_string(paths.loader_dir().join("started.json"))
+                && let Ok(val) = serde_json::from_str::<Value>(&raw)
+                && let Some(arr) = val["args"].as_array()
             {
-                assert!(!argv.contains(&"--peers"));
-                saw_mentat = true;
-                break;
+                let argv: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                if argv.windows(2).any(|w| w == ["--discovery", "mentat"])
+                    && argv
+                        .windows(2)
+                        .any(|w| w == ["--mentat-url", expected_url.as_str()])
+                {
+                    assert!(!argv.contains(&"--peers"));
+                    saw_mentat = true;
+                    break;
+                }
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
     assert!(
         saw_mentat,
         "loader should switch to --discovery mentat when MentatManager is running"

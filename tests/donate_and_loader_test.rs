@@ -563,10 +563,12 @@ async fn donate_duty_cycle() {
     assert_eq!(key_mode, 0o600);
 
     // Wait for fake_exlr8enc to append a "work" line.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while work_line_count(&paths) == 0 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while work_line_count(&paths) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert!(
         work_line_count(&paths) > 0,
         "fake_exlr8enc should append work"
@@ -992,10 +994,12 @@ async fn proxy_stops_encoder() {
         })
         .await;
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while supervisor.running_endpoints().await.is_empty() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while supervisor.running_endpoints().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert!(!supervisor.running_endpoints().await.is_empty());
 
     let clock = FakeClock::new(50_000, 600, 13);
@@ -1036,10 +1040,12 @@ async fn proxy_stops_encoder() {
     assert!(!donate.busy_file().exists());
 
     // Wait for fake_exlr8enc to start producing work lines.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while work_line_count(&paths) < 2 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while work_line_count(&paths) < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert!(work_line_count(&paths) >= 2);
 
     // Start proxy with donate attached.
@@ -1055,10 +1061,12 @@ async fn proxy_stops_encoder() {
     )
     .with_donate(Arc::clone(&donate));
     let proxy_task = tokio::spawn(run_proxy(ctx, shutdown_rx.clone()));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !paths.port_file().exists() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while !paths.port_file().exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
 
     // A proxied chat must write the busy file within 100ms.
     let t0 = Instant::now();
@@ -1142,10 +1150,12 @@ async fn proxy_stops_encoder() {
         wd_stop_rx,
     ));
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while donate.is_encoder_running().await && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while donate.is_encoder_running().await {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
     let _ = wd_stop_tx.send(true);
     let _ = wd_task.await;
 
@@ -1268,10 +1278,12 @@ async fn loader_v020_env() {
             &[open_inst.clone(), gated_inst.clone()],
         )
         .await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while loader.state().await != LoaderState::Running && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while loader.state().await != LoaderState::Running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(loader.state().await, LoaderState::Running);
 
     // Check started.json from fake_model_loader: no HF_TOKEN, off-network peer dropped.
@@ -1319,10 +1331,12 @@ async fn loader_v020_env() {
         })
         .await;
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while supervisor.running_endpoints().await.len() < 2 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while supervisor.running_endpoints().await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(supervisor.running_endpoints().await.len(), 2);
 
     // Check child environments dumped by fake_tesserax!
@@ -1520,10 +1534,12 @@ async fn loader_propagates_p2p() {
     loader
         .apply_desired(Some(spec), &[dual_inst, p2p_inst, gated_inst])
         .await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while loader.state().await != LoaderState::Running && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while loader.state().await != LoaderState::Running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert_eq!(loader.state().await, LoaderState::Running);
 
     let started: Value =

@@ -60,3 +60,15 @@ line_limits = [
 file_limits = [
     { path = "./", max = 99, reason = "One crate today. Measured 99 files, tests in *_test.rs." },
 ]
+
+# Test files whose timing is the point: speed assertions, clock inputs.
+timing_exempt = [
+    "src/proxy/proxy_test.rs",
+    "tests/campfire_phase6_test.rs",
+    "tests/donate_and_loader_test.rs",
+    "tests/fake_tesserax.rs",
+    "tests/guard_test.rs",
+    "tests/integration_test.rs",
+    "tests/saas_expansion_test.rs",
+    "tests/update_test.rs",
+]

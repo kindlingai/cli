@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::WebSocketStream;
@@ -510,8 +510,7 @@ impl DaemonProc {
         {
             let _ = self.child.kill();
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
+        for _ in 0..200 {
             if let Ok(Some(_)) = self.child.try_wait() {
                 return;
             }
@@ -533,14 +532,16 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if pred().await {
-            return true;
+    tokio::time::timeout(timeout, async {
+        loop {
+            if pred().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    false
+    })
+    .await
+    .is_ok()
 }
 
 fn latest_instance_state(syncs: &[Value], instance_id: &str) -> Option<String> {

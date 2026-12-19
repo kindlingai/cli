@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -498,8 +498,10 @@ fn recipe_mode_artifacts() {
         .trim()
         .parse()
         .expect("parse pid");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline && is_pid_alive(pid) {
+    for _ in 0..60 {
+        if !is_pid_alive(pid) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
@@ -670,8 +672,10 @@ fn partial_still_reports() {
         .trim()
         .parse()
         .expect("parse pid");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline && is_pid_alive(pid) {
+    for _ in 0..60 {
+        if !is_pid_alive(pid) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(

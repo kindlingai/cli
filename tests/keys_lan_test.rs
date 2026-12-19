@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
 
@@ -538,24 +538,26 @@ async fn lan_rebind_attribution() {
     let client = Client::builder().no_proxy().build().unwrap();
 
     // Wait until port1 is bound and instance running.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Ok(resp) = client
-            .get(format!("http://127.0.0.1:{port1}/v1/models"))
-            .bearer_auth(secret1)
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(val) = resp.json::<Value>().await
-            && val["data"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|m| m["id"] == "rebind-model"))
-        {
-            break;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Ok(resp) = client
+                .get(format!("http://127.0.0.1:{port1}/v1/models"))
+                .bearer_auth(secret1)
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<Value>().await
+                && val["data"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|m| m["id"] == "rebind-model"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for LAN proxy");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for LAN proxy"));
 
     assert_eq!(
         fs::read_to_string(ctx.status.as_ref().unwrap().paths.port_file())
@@ -678,19 +680,18 @@ async fn lan_rebind_attribution() {
         })
         .await;
 
-    let rebind_deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(raw) = fs::read_to_string(ctx.status.as_ref().unwrap().paths.port_file())
-            && raw.trim().parse::<u16>().ok() == Some(port2)
-        {
-            break;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(raw) = fs::read_to_string(ctx.status.as_ref().unwrap().paths.port_file())
+                && raw.trim().parse::<u16>().ok() == Some(port2)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            Instant::now() < rebind_deadline,
-            "timed out waiting for proxy rebind to port {port2}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for proxy rebind to port {port2}"));
 
     // Unauthenticated request on loopback succeeds with exact same instance PID.
     let r_lb_unauth = client
@@ -746,20 +747,22 @@ async fn lan_rebind_attribution() {
         })
         .await;
 
-    let err_deadline = Instant::now() + Duration::from_secs(5);
-    while ctx
-        .status
-        .as_ref()
-        .unwrap()
-        .supervisor
-        .proxy_error()
-        .await
-        .as_deref()
-        != Some("port_in_use")
-    {
-        assert!(Instant::now() < err_deadline, "expected port_in_use error");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while ctx
+            .status
+            .as_ref()
+            .unwrap()
+            .supervisor
+            .proxy_error()
+            .await
+            .as_deref()
+            != Some("port_in_use")
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected port_in_use error"));
     let still_alive = client
         .get(format!("http://127.0.0.1:{port2}/health"))
         .send()
