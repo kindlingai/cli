@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceCodeRequest {
+pub(crate) struct DeviceCodeRequest {
     pub hostname: String,
     pub os: String,
     pub arch: String,
@@ -10,7 +10,7 @@ pub struct DeviceCodeRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceCodeResponse {
+pub(crate) struct DeviceCodeResponse {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
@@ -20,18 +20,18 @@ pub struct DeviceCodeResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceTokenRequest {
+pub(crate) struct DeviceTokenRequest {
     pub device_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceTokenResponse {
+pub(crate) struct DeviceTokenResponse {
     pub machine_id: String,
     pub machine_token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ErrorBody {
+pub(crate) struct ErrorBody {
     pub error: String,
 }
 
@@ -541,8 +541,7 @@ pub struct RouterRoute {
 }
 
 pub const GIB: u64 = 1u64 << 30;
-pub const MIN_HEADROOM_BYTES: u64 = 2 * GIB;
-pub const DEFAULT_HEADROOM_BYTES: u64 = 2 * GIB;
+const DEFAULT_HEADROOM_BYTES: u64 = 2 * GIB;
 
 /// GPU headroom: 0 discrete. Unified 2 GiB, capped `device/2`.
 pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool) -> u64 {
@@ -650,7 +649,7 @@ pub struct InstanceKnobs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PersistedDesired {
+pub(crate) struct PersistedDesired {
     pub generation: u64,
     pub desired: DesiredState,
 }
@@ -677,7 +676,7 @@ pub struct LocalStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HealthResponse {
+pub(crate) struct HealthResponse {
     pub status: String,
     pub instances: Vec<HealthInstance>,
 }
@@ -689,62 +688,4 @@ pub struct HealthInstance {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lend_contract_examples() {
-        let status = serde_json::from_str::<serde_json::Value>(r#"{
-"lend": {"enabled": true,
-         "sessions": [{"id": "ls_…", "state": "running", "reason": null, "host_key": "ssh-ed25519 AAAA…"}]}
-        }"#).unwrap();
-        let report: LendStatus = serde_json::from_value(status["lend"].clone()).unwrap();
-        assert_eq!(report.sessions[0].state, LendSessionState::Running);
-        assert_eq!(serde_json::to_value(report).unwrap(), status["lend"]);
-
-        let desired = serde_json::from_str::<serde_json::Value>(r#"{
-"lend": {"relay_url": "wss://lend.kindlingai.dev/agent",
-         "relay_public_key": "ssh-ed25519 AAAA…",
-         "sessions": [{"id": "ls_…", "label": "spark-4-k3x9qa", "image": "ghcr.io/kindlingai/lend:cuda",
-                       "memory_bytes": 34359738368, "expires_at": 1766200000, "token": "<hex>",
-                       "evict": null}]}
-        }"#).unwrap();
-        let plan: DesiredLend = serde_json::from_value(desired["lend"].clone()).unwrap();
-        assert_eq!(serde_json::to_value(plan).unwrap(), desired["lend"]);
-    }
-
-    #[test]
-    fn default_headroom_reserve() {
-        for gib in [0, 2, 4, 8, 16, 24, 32, 96] {
-            assert_eq!(default_headroom_bytes(gib * GIB, false), 0);
-        }
-        assert_eq!(default_headroom_bytes(0, true), 2 * GIB);
-        assert_eq!(default_headroom_bytes(2 * GIB, true), GIB);
-        assert_eq!(default_headroom_bytes(4 * GIB, true), 2 * GIB);
-        assert_eq!(default_headroom_bytes(8 * GIB, true), 2 * GIB);
-        assert_eq!(default_headroom_bytes(16 * GIB, true), 2 * GIB);
-        assert_eq!(default_headroom_bytes(128 * GIB, true), 2 * GIB);
-    }
-
-    #[test]
-    fn p2p_fields_compatible() {
-        let legacy_settings: DesiredSettings = serde_json::from_str(
-            r#"{"bind":"127.0.0.1","port":8080,"headroom_bytes":0,"auto_update":true}"#,
-        )
-        .unwrap();
-        assert_eq!(legacy_settings.p2p, None);
-        assert_eq!(legacy_settings.p2p_seed, None);
-        assert!(legacy_settings.p2p_enabled());
-        assert!(!legacy_settings.p2p_seed_enabled());
-
-        let legacy_loader: DesiredModelLoader =
-            serde_json::from_str(r#"{"version":"0.2.2","listen":"192.168.1.10:7762","peers":[]}"#)
-                .unwrap();
-        assert_eq!(legacy_loader.p2p, None);
-        assert_eq!(legacy_loader.p2p_seed, None);
-        assert_eq!(legacy_loader.p2p_rate, None);
-        assert_eq!(legacy_loader.p2p_seed_rate, None);
-        assert_eq!(legacy_loader.p2p_port_map, None);
-        assert_eq!(legacy_loader.p2p_port, None);
-    }
-}
+mod proto_test;

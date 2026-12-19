@@ -29,9 +29,9 @@ use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-pub const DEFAULT_AUTH_URL: &str = "https://auth.kindlingai.dev";
+const DEFAULT_AUTH_URL: &str = "https://auth.kindlingai.dev";
 pub const CLI_TOKEN_ENV: &str = "KINDLING_CLI_TOKEN";
-pub const PKCE_TIMEOUT: Duration = Duration::from_secs(300);
+const PKCE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// User CLI credentials (`0600`), apart from `<state>/token`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,7 +74,7 @@ pub struct WhoamiReport {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct CliUserInfo {
+struct CliUserInfo {
     #[serde(default)]
     pub email: Option<String>,
     #[serde(default)]
@@ -82,7 +82,7 @@ pub struct CliUserInfo {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct CliAccountInfo {
+struct CliAccountInfo {
     #[serde(default)]
     pub id: Option<Value>,
     #[serde(default)]
@@ -90,7 +90,7 @@ pub struct CliAccountInfo {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct PortalMeResponse {
+struct PortalMeResponse {
     #[serde(default)]
     pub user: Option<CliUserInfo>,
     #[serde(default)]
@@ -118,7 +118,7 @@ impl PortalMeResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct CliTokenExchangeResponse {
+struct CliTokenExchangeResponse {
     pub token: String,
     #[serde(default)]
     pub user: Option<CliUserInfo>,
@@ -153,7 +153,7 @@ fn default_device_interval() -> u64 {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct CliDeviceCodeResponse {
+struct CliDeviceCodeResponse {
     pub device_code: String,
     pub user_code: String,
     #[serde(default)]
@@ -184,7 +184,7 @@ struct PortalErrorBody {
 }
 
 /// `$XDG_CONFIG_HOME/kindling/credentials.json`, else under `~/.config`.
-pub fn credentials_path() -> Result<PathBuf> {
+pub(crate) fn credentials_path() -> Result<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
@@ -206,7 +206,7 @@ pub fn load_credentials() -> Result<Option<CliCredentials>> {
     load_credentials_from(&path)
 }
 
-pub fn load_credentials_from(path: &Path) -> Result<Option<CliCredentials>> {
+fn load_credentials_from(path: &Path) -> Result<Option<CliCredentials>> {
     let raw = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -228,7 +228,7 @@ pub fn save_credentials(creds: &CliCredentials) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn save_credentials_to(path: &Path, creds: &CliCredentials) -> Result<()> {
+fn save_credentials_to(path: &Path, creds: &CliCredentials) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(creds).context("failed to serialize credentials")?;
     bytes.push(b'\n');
     write_atomic(path, &bytes, true)
@@ -239,7 +239,7 @@ pub fn delete_credentials() -> Result<bool> {
     delete_credentials_at(&path)
 }
 
-pub fn delete_credentials_at(path: &Path) -> Result<bool> {
+fn delete_credentials_at(path: &Path) -> Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -416,7 +416,7 @@ fn try_open_browser(url: &str) -> bool {
 }
 
 /// Verifies a `kdu_*` user CLI token via `GET {portal_url}/api/v1/me`.
-pub async fn fetch_portal_me(
+async fn fetch_portal_me(
     client: &Client,
     portal_base: &str,
     token: &str,
@@ -757,10 +757,7 @@ pub async fn exchange_campfire_key(token: &str) -> Result<CampfireKeyResponse> {
     exchange_campfire_key_at(&base, token).await
 }
 
-pub async fn exchange_campfire_key_at(
-    campfire_base: &str,
-    token: &str,
-) -> Result<CampfireKeyResponse> {
+async fn exchange_campfire_key_at(campfire_base: &str, token: &str) -> Result<CampfireKeyResponse> {
     let client = build_cli_http_client(campfire_base, Duration::from_secs(15))?;
     let url = format!("{}/api/cli/key", campfire_base.trim_end_matches('/'));
     let label = format!("kindling-cli ({})", get_hostname());
@@ -1103,7 +1100,7 @@ pub async fn portal_serve_instance(
 }
 
 /// Resolves a model or catalog ID against a Portal catalog.
-pub fn response_catalog_id(catalog: &Value, query: &str) -> Result<String> {
+fn response_catalog_id(catalog: &Value, query: &str) -> Result<String> {
     let needle = query.trim();
     if needle.is_empty() {
         bail!("model or catalog ID must not be empty");
@@ -1499,113 +1496,4 @@ fn match_portal_instances(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    fn temp_file(label: &str) -> PathBuf {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "kindling-auth-cli-test-{label}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir.join("credentials.json")
-    }
-
-    #[test]
-    fn credentials_roundtrip_0600() {
-        let path = temp_file("creds");
-        assert!(load_credentials_from(&path).unwrap().is_none());
-
-        let creds = CliCredentials {
-            token: "kdu_test_secret_token".to_string(),
-            email: Some("dev@example.com".to_string()),
-            name: Some("Dev User".to_string()),
-            portal_url: "https://app.kindlingai.dev".to_string(),
-            campfire_key: Some("eq_test_key".to_string()),
-            campfire_handle: Some("devhandle".to_string()),
-        };
-        save_credentials_to(&path, &creds).unwrap();
-
-        #[cfg(unix)]
-        {
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "credentials.json must be mode 0600");
-        }
-
-        let loaded = load_credentials_from(&path).unwrap().unwrap();
-        assert_eq!(loaded, creds);
-
-        assert!(delete_credentials_at(&path).unwrap());
-        assert!(!delete_credentials_at(&path).unwrap());
-        assert!(load_credentials_from(&path).unwrap().is_none());
-
-        let _ = fs::remove_dir_all(path.parent().unwrap());
-    }
-
-    #[test]
-    fn pkce_matches_rfc7636() {
-        // RFC 7636 Appendix B test vector.
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        let expected = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-        assert_eq!(pkce_s256_challenge(verifier), expected);
-
-        let (v, c) = generate_pkce_pair();
-        assert!(v.len() >= 43);
-        assert_eq!(pkce_s256_challenge(&v), c);
-    }
-
-    #[test]
-    fn matches_catalog_names() {
-        let catalog = json!({
-            "models": [
-                {
-                    "id": "qwen3-8b",
-                    "title": "Qwen3 8B",
-                    "recommended_variant_id": "qwen3-8b-rtx5090-exlr8",
-                    "variants": [
-                        {
-                            "id": "qwen3-8b-rtx5090-base",
-                            "default_model_name": "qwen3-8b-base",
-                            "fits": true
-                        },
-                        {
-                            "id": "qwen3-8b-rtx5090-exlr8",
-                            "default_model_name": "qwen3-8b",
-                            "fits": true
-                        }
-                    ]
-                }
-            ],
-            "items": [
-                {
-                    "id": "standalone-custom-1",
-                    "model_id": "custom-model",
-                    "title": "Custom Model",
-                    "default_model_name": "my-custom",
-                    "fits": true
-                }
-            ]
-        });
-
-        assert_eq!(
-            response_catalog_id(&catalog, "qwen3-8b-rtx5090-base").unwrap(),
-            "qwen3-8b-rtx5090-base"
-        );
-        assert_eq!(
-            response_catalog_id(&catalog, "qwen3-8b").unwrap(),
-            "qwen3-8b-rtx5090-exlr8"
-        );
-        assert_eq!(
-            response_catalog_id(&catalog, "my-custom").unwrap(),
-            "standalone-custom-1"
-        );
-        assert!(response_catalog_id(&catalog, "does-not-exist").is_err());
-    }
-}
+mod auth_cli_test;

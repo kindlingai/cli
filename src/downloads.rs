@@ -21,8 +21,8 @@ use tokio::process::Command;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
-pub const LOCAL_NODE: &str = "@local";
-pub const MAX_ROWS: usize = 512;
+const LOCAL_NODE: &str = "@local";
+const MAX_ROWS: usize = 512;
 const MAX_PINS: usize = 512;
 const ACTIVE_TICK: Duration = Duration::from_secs(2);
 const IDLE_TICK: Duration = Duration::from_secs(15);
@@ -92,14 +92,14 @@ pub struct DownloadInventory {
 
 type Key = (String, String);
 
-pub fn is_pin_id(id: &str) -> bool {
+fn is_pin_id(id: &str) -> bool {
     id.len() == 12
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-pub fn is_revision(rev: &str) -> bool {
+fn is_revision(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -113,7 +113,7 @@ fn valid_pin(pin: &DownloadPin) -> bool {
 }
 
 /// Revisions referenced by the recipes of `instances`.
-pub fn in_use_revisions<'a>(
+pub(crate) fn in_use_revisions<'a>(
     instances: impl IntoIterator<Item = &'a DesiredInstance>,
 ) -> BTreeSet<Key> {
     let mut set = BTreeSet::new();
@@ -151,7 +151,7 @@ fn remove_cache_path(root: &Path, segments: &[&str]) -> Result<bool, &'static st
 }
 
 /// Removes exactly `repo@revision` from the weight and header caches.
-pub fn purge_revision(paths: &Paths, repo: &str, revision: &str) -> Result<bool, &'static str> {
+fn purge_revision(paths: &Paths, repo: &str, revision: &str) -> Result<bool, &'static str> {
     let (owner, name) = split_valid_weight_repo(repo).ok_or("invalid repository")?;
     if !is_revision(revision) {
         return Err("invalid revision");
@@ -164,7 +164,7 @@ pub fn purge_revision(paths: &Paths, repo: &str, revision: &str) -> Result<bool,
 }
 
 /// Removes every revision of `repo` (legacy `remove_weights`). Refuses symlinked entries.
-pub fn purge_repo(paths: &Paths, repo: &str) -> Result<bool, &'static str> {
+pub(crate) fn purge_repo(paths: &Paths, repo: &str) -> Result<bool, &'static str> {
     let (owner, name) = split_valid_weight_repo(repo).ok_or("invalid repository")?;
     let mut existed = false;
     for root in [paths.recipes_hf_dir(), paths.recipes_hf_headers_dir()] {
@@ -185,7 +185,7 @@ fn has_marker(rev_dir: &Path) -> bool {
 }
 
 /// True when every `(repo, revision)` is complete for launch.
-pub fn revisions_cached(paths: &Paths, revisions: &[Key]) -> bool {
+pub(crate) fn revisions_cached(paths: &Paths, revisions: &[Key]) -> bool {
     revisions.iter().all(|(repo, rev)| {
         let Some((owner, name)) = split_valid_weight_repo(repo) else {
             return false;
@@ -847,137 +847,4 @@ fn build_inventory(st: &State, disk: &[DiskRev]) -> DownloadInventory {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::paths::InstallMode;
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
-
-    const REV: &str = "0123456789abcdef0123456789abcdef01234567";
-    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
-
-    fn pin(id: &str, repo: &str, rev: &str) -> DownloadPin {
-        DownloadPin {
-            id: id.into(),
-            repo: repo.into(),
-            revision: rev.into(),
-            ..Default::default()
-        }
-    }
-
-    fn temp_paths(tag: &str) -> Paths {
-        let dir = std::env::temp_dir().join(format!("kindling-dl-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Paths::with_root(dir, InstallMode::User)
-    }
-
-    #[test]
-    fn pins_are_validated() {
-        assert!(valid_pin(&pin("abc123def456", "owner/name", REV)));
-        for bad in [
-            pin("short", "owner/name", REV),
-            pin("ABC123DEF456", "owner/name", REV),
-            pin("abc123def456", "owner/../name", REV),
-            pin("abc123def456", "owner/name", "main"),
-            pin("abc123def456", "owner/name", &REV.to_uppercase()),
-            DownloadPin {
-                nodes: vec!["n1".into()],
-                ..pin("abc123def456", "owner/name", REV)
-            },
-            DownloadPin {
-                include: vec!["*.json".into()],
-                ..pin("abc123def456", "owner/name", REV)
-            },
-        ] {
-            assert!(!valid_pin(&bad), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn purge_exact_revision() {
-        let paths = temp_paths("purge");
-        let base = paths.recipes_hf_dir().join("owner/name");
-        fs::create_dir_all(base.join(REV)).unwrap();
-        fs::create_dir_all(base.join(OTHER)).unwrap();
-        fs::write(base.join(REV).join("w.bin"), b"x").unwrap();
-        assert_eq!(purge_revision(&paths, "owner/name", REV), Ok(true));
-        assert!(!base.join(REV).exists());
-        assert!(base.join(OTHER).exists());
-        assert_eq!(purge_revision(&paths, "owner/name", REV), Ok(false));
-        assert_eq!(purge_revision(&paths, "owner/name", OTHER), Ok(true));
-        assert!(!paths.recipes_hf_dir().join("owner").exists());
-        assert!(purge_revision(&paths, "owner/name", "main").is_err());
-        assert!(purge_revision(&paths, "../x", REV).is_err());
-        let _ = fs::remove_dir_all(paths.root());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn purge_refuses_symlinked_entries() {
-        let paths = temp_paths("symlink");
-        let outside = paths.root().join("outside");
-        fs::create_dir_all(outside.join("name").join(REV)).unwrap();
-        fs::write(outside.join("name").join(REV).join("keep"), b"x").unwrap();
-        fs::create_dir_all(paths.recipes_hf_dir()).unwrap();
-        symlink(&outside, paths.recipes_hf_dir().join("owner")).unwrap();
-        assert!(purge_revision(&paths, "owner/name", REV).is_err());
-        assert!(purge_repo(&paths, "owner/name").is_err());
-        assert!(outside.join("name").join(REV).join("keep").exists());
-        let _ = fs::remove_dir_all(paths.root());
-    }
-
-    #[test]
-    fn reuse_needs_marker() {
-        let paths = temp_paths("cached");
-        let dir = paths.recipes_hf_dir().join("owner/name").join(REV);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("model.safetensors.part"), b"x").unwrap();
-        let want = [("owner/name".to_string(), REV.to_string())];
-        assert!(!revisions_cached(&paths, &want));
-        fs::write(dir.join(".complete.file-config"), b"").unwrap();
-        assert!(!revisions_cached(&paths, &want));
-        fs::write(dir.join(".complete.nodraft"), b"").unwrap();
-        assert!(revisions_cached(&paths, &want));
-        fs::remove_file(dir.join(".complete.nodraft")).unwrap();
-        fs::write(dir.join(".complete"), b"").unwrap();
-        assert!(revisions_cached(&paths, &want));
-        assert!(!revisions_cached(
-            &paths,
-            &[("owner/name".to_string(), OTHER.to_string())]
-        ));
-        let _ = fs::remove_dir_all(paths.root());
-    }
-
-    #[test]
-    fn remove_skips_pinned() {
-        let paths = temp_paths("legacy");
-        let dir = paths.recipes_hf_dir().join("owner/name").join(REV);
-        fs::create_dir_all(&dir).unwrap();
-        let repos = ["owner/name".to_string()];
-        let pinned: BTreeSet<String> = ["owner/name".to_string()].into();
-        assert!(!crate::guard::process_remove_weights(
-            &paths,
-            &repos,
-            &[],
-            &pinned
-        ));
-        assert!(dir.exists());
-        assert!(crate::guard::process_remove_weights(
-            &paths,
-            &repos,
-            &[],
-            &BTreeSet::new()
-        ));
-        assert!(!dir.exists());
-        let _ = fs::remove_dir_all(paths.root());
-    }
-
-    #[test]
-    fn failures_hide_output() {
-        let out = classify_failure(["HTTP 401 Unauthorized for /secret/path/hf_xyz"].into_iter());
-        assert_eq!(out, "Hugging Face token required on this machine");
-        assert!(!out.contains("secret"));
-        assert_eq!(classify_failure(["boom"].into_iter()), "download failed");
-    }
-}
+mod downloads_test;

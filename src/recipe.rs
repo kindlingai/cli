@@ -3,13 +3,13 @@ use crate::surface::RecipeKeys;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub const MAX_RECIPE_BYTES: usize = 64 * 1024;
+const MAX_RECIPE_BYTES: usize = 64 * 1024;
 
 /// Proxy workload of a `[serve].task = "live"` recipe.
 pub const LIVE_WORKLOAD: &str = "live";
 
 /// Checks whether a workload / `[serve].task` identifier matches `^[a-z][a-z0-9_-]{0,31}$`.
-pub fn is_valid_workload(s: &str) -> bool {
+pub(crate) fn is_valid_workload(s: &str) -> bool {
     let bytes = s.as_bytes();
     (1..=32).contains(&bytes.len())
         && bytes[0].is_ascii_lowercase()
@@ -102,7 +102,7 @@ impl std::error::Error for RecipeError {}
 
 /// Parsed info-hashes extracted from a peer-to-peer magnet URI.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MagnetHashes {
+struct MagnetHashes {
     /// 64-char lowercase hex v2 SHA-256 info-hash (`urn:btmh:1220...`), if present.
     pub v2: Option<String>,
     /// 40-char lowercase hex v1 SHA-1 info-hash (`urn:btih:...`), if present.
@@ -193,7 +193,7 @@ impl ValidatedRecipe {
 
 /// Checks `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$`
 /// and returns `(owner/name, revision)` on success.
-pub fn parse_pinned_hf_parts(spec: &str) -> Option<(&str, &str)> {
+pub(crate) fn parse_pinned_hf_parts(spec: &str) -> Option<(&str, &str)> {
     let (repo, commit) = spec.split_once('@')?;
     if commit.len() != 40
         || !commit
@@ -212,12 +212,6 @@ pub fn parse_pinned_hf_parts(spec: &str) -> Option<(&str, &str)> {
     Some((repo, commit))
 }
 
-/// Checks `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$`
-/// and returns the `owner/name` prefix on success.
-pub fn parse_pinned_hf(spec: &str) -> Option<&str> {
-    parse_pinned_hf_parts(spec).map(|(repo, _)| repo)
-}
-
 fn is_hf_segment(seg: &str) -> bool {
     let mut bytes = seg.bytes();
     let Some(first) = bytes.next() else {
@@ -230,7 +224,7 @@ fn is_hf_segment(seg: &str) -> bool {
 }
 
 /// Checks a `[weights].revision` identifier: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
-pub fn is_valid_weights_revision(rev: &str) -> bool {
+fn is_valid_weights_revision(rev: &str) -> bool {
     !rev.is_empty() && rev.len() <= 128 && is_hf_segment(rev)
 }
 
@@ -303,7 +297,7 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
 }
 
 /// Parses a `magnet:?` URI needing a valid btmh or btih.
-pub fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
+fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
     if uri.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return Err("magnet URI must not contain control characters".to_string());
     }
@@ -352,14 +346,14 @@ pub fn parse_magnet_hashes(uri: &str) -> Result<MagnetHashes, String> {
 }
 
 /// `[config]` child key: `<seg>` or `<seg>/<seg>`, `[A-Za-z0-9._-]`, alnum first.
-pub fn is_config_key(key: &str) -> bool {
+fn is_config_key(key: &str) -> bool {
     match key.split_once('/') {
         None => is_hf_segment(key),
         Some((dir, file)) => !file.contains('/') && is_hf_segment(dir) && is_hf_segment(file),
     }
 }
 
-pub fn is_valid_safe_string(s: &str) -> bool {
+fn is_valid_safe_string(s: &str) -> bool {
     if s.contains('/') || s.contains('\\') || s.contains('\0') {
         return false;
     }
@@ -370,7 +364,7 @@ pub fn is_valid_safe_string(s: &str) -> bool {
 }
 
 /// In-tree `/` path: no `.`/`~` segment starts, `\`, NUL, `:`.
-pub fn is_valid_relative_path(s: &str) -> bool {
+fn is_valid_relative_path(s: &str) -> bool {
     !s.contains(['\\', '\0', ':'])
         && s.split('/')
             .all(|seg| !seg.is_empty() && !seg.starts_with(['.', '~']))
@@ -455,7 +449,7 @@ pub fn is_valid_model_name(name: &str) -> bool {
 }
 
 /// Checks `^(ep|tp|ep\+[1-9][0-9]*|tp[1-9][0-9]*)$`.
-pub fn is_valid_moe(val: &str) -> bool {
+fn is_valid_moe(val: &str) -> bool {
     if val == "ep" || val == "tp" {
         return true;
     }
@@ -527,7 +521,7 @@ fn is_valid_bounded_kv(spec: &str) -> bool {
 }
 
 /// Checks `^[a-z0-9]{12}$`.
-pub fn is_valid_instance_id(id: &str) -> bool {
+pub(crate) fn is_valid_instance_id(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'))
 }
 
@@ -954,7 +948,7 @@ fn effective_tables(root: &toml::Table, profile: Option<&str>) -> (toml::Table, 
 }
 
 /// `[serve].task` after the profile overlay and `unset`.
-pub fn effective_task(root: &toml::Table, profile: Option<&str>) -> Option<String> {
+pub(crate) fn effective_task(root: &toml::Table, profile: Option<&str>) -> Option<String> {
     let (serve, _) = effective_tables(root, profile);
     serve.get("task")?.as_str().map(str::to_string)
 }
@@ -1333,7 +1327,7 @@ pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> 
 }
 
 /// Validates a recipe against `keys`.
-pub fn validate_recipe_with_keys(
+fn validate_recipe_with_keys(
     toml_text: &str,
     keys: &RecipeKeys,
 ) -> Result<ValidatedRecipe, RecipeError> {
@@ -1675,7 +1669,10 @@ pub fn parse_knobs(pairs: &[String], flags: InstanceKnobs) -> Result<InstanceKno
     Ok(out)
 }
 
-pub fn effective_model_name(instance: &DesiredInstance, validated: &ValidatedRecipe) -> String {
+pub(crate) fn effective_model_name(
+    instance: &DesiredInstance,
+    validated: &ValidatedRecipe,
+) -> String {
     if let Some(ref name) = instance.knobs.served_model_name {
         return name.clone();
     }

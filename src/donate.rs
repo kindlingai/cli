@@ -28,21 +28,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify, watch};
 
-pub const DEFAULT_CAMPFIRE_URL: &str = "https://campfire.kindlingai.dev";
-pub const IDLE_WINDOW: Duration = Duration::from_secs(600);
-pub const GPU_IDLE_PCT: u8 = 10;
-pub const LISTEN_EVERY: Duration = Duration::from_secs(600);
-pub const LISTEN_SETTLE: Duration = Duration::from_secs(10);
-pub const LISTEN_SAMPLE_GAP: Duration = Duration::from_secs(2);
-pub const LISTEN_SAMPLES: usize = 3;
-pub const DONATE_BUDGET: u64 = 8 * (1u64 << 30);
-pub const EXLR8ENC_VRAM_MB: u64 = 4096;
-pub const PAUSED_KILL_AFTER: Duration = Duration::from_secs(900);
-pub const LOOP_INTERVAL: Duration = Duration::from_secs(5);
-pub const RESTART_BACKOFF: Duration = Duration::from_secs(60);
-pub const MAX_EXITS_PER_HOUR: usize = 5;
-pub const TOTAL_PERSIST_INTERVAL: Duration = Duration::from_secs(60);
-pub const STOP_GRACE: Duration = Duration::from_secs(10);
+pub(crate) const DEFAULT_CAMPFIRE_URL: &str = "https://campfire.kindlingai.dev";
+pub(crate) const IDLE_WINDOW: Duration = Duration::from_secs(600);
+const GPU_IDLE_PCT: u8 = 10;
+const LISTEN_EVERY: Duration = Duration::from_secs(600);
+const LISTEN_SETTLE: Duration = Duration::from_secs(10);
+const LISTEN_SAMPLE_GAP: Duration = Duration::from_secs(2);
+const LISTEN_SAMPLES: usize = 3;
+pub(crate) const DONATE_BUDGET: u64 = 8 * (1u64 << 30);
+pub(crate) const EXLR8ENC_VRAM_MB: u64 = 4096;
+pub(crate) const PAUSED_KILL_AFTER: Duration = Duration::from_secs(900);
+const LOOP_INTERVAL: Duration = Duration::from_secs(5);
+const RESTART_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_EXITS_PER_HOUR: usize = 5;
+const TOTAL_PERSIST_INTERVAL: Duration = Duration::from_secs(60);
+const STOP_GRACE: Duration = Duration::from_secs(10);
 
 pub fn campfire_url() -> String {
     #[cfg(debug_assertions)]
@@ -60,7 +60,7 @@ pub trait DonateClock: Send + Sync {
     fn local_hour_key(&self) -> i64;
 }
 
-pub struct SystemDonateClock;
+struct SystemDonateClock;
 
 impl DonateClock for SystemDonateClock {
     fn now_unix_s(&self) -> i64 {
@@ -131,7 +131,7 @@ pub trait ComponentResolver: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<PathBuf, ComponentError>> + Send + 'a>>;
 }
 
-pub struct DefaultComponentResolver;
+pub(crate) struct DefaultComponentResolver;
 
 impl ComponentResolver for DefaultComponentResolver {
     fn ensure_component<'a>(
@@ -175,7 +175,7 @@ impl Default for DonateTimings {
     }
 }
 
-pub fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
+pub(crate) fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
     crate::pause::is_within_hours(hours, minute_of_day)
 }
 

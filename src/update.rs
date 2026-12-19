@@ -31,12 +31,12 @@ use tar::Archive;
 use tokio::sync::watch;
 
 pub const ML_DSA_87_PUBKEY_LEN: usize = 2592;
-pub const ML_DSA_87_SIG_LEN: usize = 4627;
-pub const ML_DSA_87_SIG_PREFIX: &str = "ml-dsa-87:";
+const ML_DSA_87_SIG_LEN: usize = 4627;
+const ML_DSA_87_SIG_PREFIX: &str = "ml-dsa-87:";
 
 pub const LEGACY_ED25519_PUBKEY: &[u8; 32] = include_bytes!("../release.pub");
 pub const RELEASE_MLDSA87_PUBKEYS_RAW: &[u8] = include_bytes!("../release-mldsa87.pub");
-pub const IDLE_WINDOW: Duration = Duration::from_secs(600);
+pub(crate) const IDLE_WINDOW: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureAlgorithm {
@@ -155,7 +155,7 @@ pub fn current_platform() -> Result<&'static str> {
     }
 }
 
-pub fn is_safe_version_name(ver: &str) -> bool {
+fn is_safe_version_name(ver: &str) -> bool {
     if ver.is_empty() || ver.starts_with('.') || ver.contains("..") {
         return false;
     }
@@ -227,7 +227,7 @@ pub fn verify_manifest_signature(
 }
 
 /// Verifies signature, exact version match and strict semver increase.
-pub fn parse_and_validate_manifest(
+fn parse_and_validate_manifest(
     manifest_bytes: &[u8],
     sig_b64: &str,
     keyring: &ReleaseKeyring,
@@ -259,7 +259,7 @@ pub fn parse_and_validate_manifest(
 }
 
 /// Constant-time SHA-256 check against 64 hex chars.
-pub fn verify_sha256_hex(data: &[u8], expected_hex: &str) -> Result<()> {
+pub(crate) fn verify_sha256_hex(data: &[u8], expected_hex: &str) -> Result<()> {
     let expected = decode_hex_32(expected_hex.trim())
         .context("invalid sha256 hex digest in release manifest")?;
     let actual: [u8; 32] = Sha256::digest(data).into();
@@ -498,7 +498,7 @@ pub async fn wait_until_idle(
     }
 }
 
-pub fn validate_asset_url(url: &str) -> Result<()> {
+pub(crate) fn validate_asset_url(url: &str) -> Result<()> {
     if url.starts_with("https://") {
         return Ok(());
     }
@@ -511,7 +511,7 @@ pub fn validate_asset_url(url: &str) -> Result<()> {
 
 /// Downloads, verifies, and installs the release update from `<portal_url>/dl/<channel>/`.
 #[allow(clippy::too_many_arguments)]
-pub async fn download_and_install_update(
+async fn download_and_install_update(
     client: &Client,
     portal_url: &str,
     paths: &Paths,
@@ -609,7 +609,7 @@ pub enum CliUpdateOutcome {
 }
 
 /// Fetches and verifies the channel's latest release manifest.
-pub async fn fetch_latest_manifest(
+async fn fetch_latest_manifest(
     client: &Client,
     portal_url: &str,
     channel: &str,
@@ -770,40 +770,6 @@ pub async fn run_update_watcher(
         DAEMON_VERSION.to_string(),
         IDLE_WINDOW,
         IDLE_POLL_INTERVAL,
-        update_rx,
-        shutdown_tx,
-        shutdown_rx,
-    )
-    .await;
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn watch_with_config(
-    client: Client,
-    portal_url: String,
-    paths: Paths,
-    supervisor: Arc<Supervisor>,
-    idle: Arc<IdleTracker>,
-    keyring: ReleaseKeyring,
-    current_version: String,
-    idle_window: Duration,
-    idle_poll_interval: Duration,
-    update_rx: watch::Receiver<Option<UpdateSpec>>,
-    shutdown_tx: watch::Sender<bool>,
-    shutdown_rx: watch::Receiver<bool>,
-) {
-    let origin = detect_install_origin(&paths);
-    watch_with_origin(
-        client,
-        portal_url,
-        paths,
-        origin,
-        supervisor,
-        idle,
-        keyring,
-        current_version,
-        idle_window,
-        idle_poll_interval,
         update_rx,
         shutdown_tx,
         shutdown_rx,

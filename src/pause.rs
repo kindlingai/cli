@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-pub const GAMES_PRESET: &[&str] = &[
+const GAMES_PRESET: &[&str] = &[
     "steam",
     "gamescope",
     "wine64-preloader",
@@ -346,7 +346,7 @@ impl PauseRule {
 }
 
 /// Parses an `HH:MM-HH:MM` local-time window (e.g. `22:00-06:00` or `00:00-08:30`).
-pub fn parse_hours_window(raw: &str) -> Result<DonateHours> {
+pub(crate) fn parse_hours_window(raw: &str) -> Result<DonateHours> {
     let trimmed = raw.trim();
     let Some((start_s, end_s)) = trimmed.split_once('-') else {
         bail!("invalid hours window `{raw}` (expected HH:MM-HH:MM)");
@@ -358,7 +358,7 @@ pub fn parse_hours_window(raw: &str) -> Result<DonateHours> {
     Ok(DonateHours { start_min, end_min })
 }
 
-pub fn format_hours_window(hours: &DonateHours) -> String {
+pub(crate) fn format_hours_window(hours: &DonateHours) -> String {
     format!(
         "{:02}:{:02}-{:02}:{:02}",
         hours.start_min / 60,
@@ -369,7 +369,7 @@ pub fn format_hours_window(hours: &DonateHours) -> String {
 }
 
 /// Inside `[start, end)`, wraps midnight. `start == end` means all-day.
-pub fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
+pub(crate) fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
     if hours.start_min == hours.end_min {
         return true;
     }
@@ -480,7 +480,7 @@ pub trait PauseClock: Send + Sync {
     fn local_minute_of_day(&self) -> u16;
 }
 
-pub struct SystemPauseClock;
+struct SystemPauseClock;
 
 impl PauseClock for SystemPauseClock {
     fn now_unix_ms(&self) -> u64 {
@@ -500,7 +500,7 @@ pub trait ProcessChecker: Send + Sync {
     fn find_running(&self, names: &[String]) -> Option<String>;
 }
 
-pub struct SysinfoProcessChecker;
+struct SysinfoProcessChecker;
 
 impl ProcessChecker for SysinfoProcessChecker {
     fn find_running(&self, names: &[String]) -> Option<String> {
@@ -539,7 +539,7 @@ pub trait MemoryTelemetry: Send + Sync {
     fn gpu_free_bytes(&self, backend: &str) -> Option<u64>;
 }
 
-pub struct SystemMemoryTelemetry;
+struct SystemMemoryTelemetry;
 
 impl MemoryTelemetry for SystemMemoryTelemetry {
     fn vram_used_mib(&self, backend: &str) -> Option<u64> {
@@ -1289,7 +1289,7 @@ fn eval_json_value(
     }
 }
 
-pub fn sample_vram_mib(backend: &str) -> Option<u64> {
+pub(crate) fn sample_vram_mib(backend: &str) -> Option<u64> {
     match backend {
         "cuda" => {
             let out = std::process::Command::new("nvidia-smi")
@@ -1337,7 +1337,7 @@ pub fn sample_vram_mib(backend: &str) -> Option<u64> {
     }
 }
 
-pub fn parse_ioreg_used(stdout: &str) -> Option<u64> {
+fn parse_ioreg_used(stdout: &str) -> Option<u64> {
     const KEY: &str = "\"In use system memory\"";
     let mut rest = stdout;
     let mut max_b: Option<u64> = None;
@@ -1359,7 +1359,7 @@ pub fn parse_ioreg_used(stdout: &str) -> Option<u64> {
     max_b
 }
 
-pub fn sample_gpu_free(backend: &str) -> Option<u64> {
+fn sample_gpu_free(backend: &str) -> Option<u64> {
     match backend {
         "cuda" => {
             let out = std::process::Command::new("nvidia-smi")

@@ -33,12 +33,12 @@ pub async fn probe_live_device_free(
     }
 }
 
-pub fn load_persisted_desired(paths: &Paths) -> Option<PersistedDesired> {
+pub(crate) fn load_persisted_desired(paths: &Paths) -> Option<PersistedDesired> {
     let raw = fs::read_to_string(paths.desired_file()).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
-pub fn save_persisted_desired(paths: &Paths, persisted: &PersistedDesired) -> anyhow::Result<()> {
+fn save_persisted_desired(paths: &Paths, persisted: &PersistedDesired) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(persisted)?;
     write_atomic(&paths.desired_file(), &bytes, false)
 }

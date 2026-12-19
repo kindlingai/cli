@@ -2,7 +2,7 @@
 # Fails when non-test code spells out three or more Tessera workload names in one literal:
 # on one line, inside one `[...]`, or on three consecutive lines. The workload names come from
 # target/tessera-cli.json (scripts/tessera-cli-json.sh). Read them from `crate::surface` instead of copying them.
-# Inline `#[cfg(test)]` modules (from that line to the end of the file) are skipped.
+# `*_test.rs` files and everything from a `#[cfg(test)]` line on are skipped.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,7 +30,7 @@ while IFS= read -r file; do
       status=1
     fi
   done
-done < <(git ls-files 'src/*.rs' 'build.rs')
+done < <(git ls-files 'src/*.rs' 'build.rs' ':!*_test.rs')
 
 if [[ "$status" -ne 0 ]]; then
   echo "Workloads come from tesserax --cli-json (crate::surface); do not hand-list them." >&2
