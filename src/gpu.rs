@@ -50,7 +50,7 @@ impl GpuProbe for OwnPidGpuProbe {
     }
 }
 
-/// GPU utilization 0..=100; `None` if unsupported or probe fails.
+/// GPU utilization 0..=100. `None` if unsupported or probe fails.
 pub async fn utilization(backend: &str) -> Option<u8> {
     utilization_with(backend, &is_self_or_descendant_pid).await
 }

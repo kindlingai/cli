@@ -189,7 +189,7 @@ pub fn is_linked(paths: &Paths) -> bool {
     read_trimmed_secret(&paths.token_file()).is_some()
 }
 
-/// Loads `<state>/local.toml` if present; returns `Ok(None)` when absent.
+/// Loads `<state>/local.toml` if present. Returns `Ok(None)` when absent.
 pub fn load_local_config(paths: &Paths) -> Result<Option<LocalConfig>> {
     let path = paths.local_state_file();
     let raw = match fs::read_to_string(&path) {

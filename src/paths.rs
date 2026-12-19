@@ -233,7 +233,7 @@ impl Paths {
         self.root.join("loader")
     }
 
-    /// Scratch recipes for pinned downloads; weights use `recipes_hf_dir`.
+    /// Scratch recipes for pinned downloads. Weights use `recipes_hf_dir`.
     pub fn downloads_dir(&self) -> PathBuf {
         self.root.join("downloads")
     }
@@ -405,7 +405,7 @@ pub fn bin_name(stem: &str) -> String {
     format!("{stem}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// Sets Unix permission bits; no-op on Windows.
+/// Sets Unix permission bits. No-op on Windows.
 pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -419,7 +419,7 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     }
 }
 
-/// Sets `opts` creation mode; no-op on Windows.
+/// Sets `opts` creation mode. No-op on Windows.
 pub fn create_mode(opts: &mut OpenOptions, mode: u32) {
     #[cfg(unix)]
     {
@@ -679,7 +679,7 @@ fn token_problem_at(path: &Path, euid: u32, expected_uid: u32) -> Option<TokenPr
             expected_uid,
         });
     }
-    // Only the owner's read bit matters; others are denied.
+    // Only the owner's read bit matters. Others are denied.
     if metadata.mode() & 0o400 == 0
         || (euid == expected_uid
             && fs::File::open(path)

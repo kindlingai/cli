@@ -57,7 +57,7 @@ max_model_len = 16384
 kv_cache_tokens = 16384
 slots = 1
 
-# Optional full 40.96 GB BF16 PLE table (streams from internal NVMe; same 11.06 GB Metal need).
+# Optional full 40.96 GB BF16 PLE table (streams from internal NVMe, same 11.06 GB Metal need).
 [profile.full]
 about = "Full 40.96 GB BF16 PLE (@161790ba, NVMe-streamed, +30.40 GB SSD vs small default) with 64K FP8 KV"
 

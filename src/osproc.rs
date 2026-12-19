@@ -86,7 +86,7 @@ pub fn kill_children_on_exit() {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    // SAFETY: zeroed POD with correct size; job handle deliberately leaked.
+    // SAFETY: zeroed POD with correct size. Job handle deliberately leaked.
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {

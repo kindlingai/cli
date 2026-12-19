@@ -606,7 +606,7 @@ async fn cluster_two_daemons_armed_launch_rank_exit_relaunch_missed_launch_and_i
         );
     }
 
-    // 2. Portal sets launch_at soon; launch without refetching.
+    // 2. Portal sets launch_at soon. Launch without refetching.
     let launch_ts = (now_epoch_ms() / 1000) + 1;
     {
         let mut st = portal_state.lock().await;

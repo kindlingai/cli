@@ -2328,7 +2328,7 @@ pub async fn run_single_volunteer_cycle(
     Ok(CycleOutcome::Executed(outcome))
 }
 
-/// SIGTERM listener; never fires on Windows (Ctrl-C stops).
+/// SIGTERM listener. Never fires on Windows (Ctrl-C stops).
 struct SigTerm(#[cfg(unix)] tokio::signal::unix::Signal);
 
 impl SigTerm {

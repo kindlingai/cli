@@ -1049,7 +1049,7 @@ pub fn parse_cgroup_v2_path(proc_self_cgroup: &str) -> Option<String> {
     None
 }
 
-/// Post-spawn OOM score and cgroup cap; returns cgroup to clean.
+/// Post-spawn OOM score and cgroup cap. Returns cgroup to clean.
 #[cfg(target_os = "linux")]
 pub fn apply_linux_isolation(
     instance_id: &str,

@@ -258,9 +258,9 @@ pub fn apply_gpu_env_passthrough(cmd: &mut Command) {
 /// P2P policy passed to `tesserax` children via env vars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct P2pEnv {
-    /// Default `true`; `false` sets `TESSERA_NO_P2P=1`.
+    /// Default `true`. `false` sets `TESSERA_NO_P2P=1`.
     pub p2p: bool,
-    /// Default `false`; `true` sets `TESSERA_P2P_SEED=1`.
+    /// Default `false`. `true` sets `TESSERA_P2P_SEED=1`.
     pub p2p_seed: bool,
 }
 

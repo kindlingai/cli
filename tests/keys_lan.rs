@@ -628,7 +628,7 @@ async fn lan_proxy_by_key_attribution_and_live_rebind_keeps_instance_pid() {
     );
     let _ = r2.bytes().await.unwrap();
 
-    // 3. Revoked k2 gets 401; k1 still works.
+    // 3. Revoked k2 gets 401, k1 still works.
     ctx.status
         .as_ref()
         .unwrap()

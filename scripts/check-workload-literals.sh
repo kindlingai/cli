@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails when non-test code spells out three or more Tessera workload names in one literal:
 # on one line, inside one `[...]`, or on three consecutive lines. The workload names come from
-# target/tessera-cli.json (scripts/tessera-cli-json.sh); read them from `crate::surface` instead of copying them.
+# target/tessera-cli.json (scripts/tessera-cli-json.sh). Read them from `crate::surface` instead of copying them.
 # Inline `#[cfg(test)]` modules (from that line to the end of the file) are skipped.
 set -euo pipefail
 

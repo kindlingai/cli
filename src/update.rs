@@ -406,7 +406,7 @@ pub fn repoint_current_and_prune(paths: &Paths, new_version: &str) -> Result<()>
         )
     })?;
 
-    // Keep new_version and previous_version; prune all older directories under versions/.
+    // Keep new_version and previous_version. Prune all older directories under versions/.
     if let Ok(entries) = fs::read_dir(paths.versions_dir()) {
         for entry in entries.flatten() {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -651,7 +651,7 @@ pub async fn fetch_latest_manifest(
     Ok((manifest_bytes, sig_b64, manifest))
 }
 
-/// `kindling update`; never overwrites Homebrew, npm or external binaries.
+/// `kindling update`. Never overwrites Homebrew, npm or external binaries.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_cli_update(
     client: &Client,

@@ -141,7 +141,7 @@ fn remove_cache_path(root: &Path, segments: &[&str]) -> Result<bool, &'static st
     if cur.exists() {
         return Err("could not remove files");
     }
-    // Drop now-empty parents; a non-empty one fails harmlessly.
+    // Drop now-empty parents. A non-empty one fails harmlessly.
     for depth in (1..segments.len()).rev() {
         let mut parent = root.to_path_buf();
         parent.extend(&segments[..depth]);
@@ -289,7 +289,7 @@ impl DownloadManager {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Updates pins and in-use revisions without blocking; loop works.
+    /// Updates pins and in-use revisions without blocking. Loop works.
     pub fn apply(&self, pins: Option<&[DownloadPin]>, in_use: BTreeSet<Key>) {
         {
             let mut st = self.lock();

@@ -114,7 +114,7 @@ mod imp {
     fn verify_pipe_owner(client: &ClientStream, path: &Path) -> io::Result<()> {
         let mut owner = null_mut();
         let mut descriptor = null_mut();
-        // SAFETY: client stays open; SID lives in returned descriptor.
+        // SAFETY: client stays open. SID lives in returned descriptor.
         unsafe {
             let status = GetSecurityInfo(
                 client.as_raw_handle(),
@@ -139,7 +139,7 @@ mod imp {
     unsafe fn check_owner(owner: PSID, path: &Path) -> io::Result<()> {
         let mut token = null_mut();
         let mut user = SE_TOKEN_USER::default();
-        // SAFETY: success owns the token; SE_TOKEN_USER yields its SID.
+        // SAFETY: success owns the token. SE_TOKEN_USER yields its SID.
         unsafe {
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
                 return Err(io::Error::last_os_error());

@@ -236,7 +236,7 @@ async fn pause_gate_rules_hours_midnight_wrap_gpu_file_proc_and_idle_dwell() {
     assert!(!ev.raw_busy);
     assert!(!ev.holding_pause);
 
-    // 4. GPU 25% => BUSY; also check 5s busy_sustain.
+    // 4. GPU 25% => BUSY. Also check 5s busy_sustain.
     gpu_pct.store(25, Ordering::SeqCst);
     now_ms.store(60_000, Ordering::SeqCst);
     let ev = gate.evaluate().await;

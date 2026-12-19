@@ -1,4 +1,4 @@
-//! Windows uninstall plan; pure `build_plan` runs everywhere.
+//! Windows uninstall plan. Pure `build_plan` runs everywhere.
 use kindling::paths::InstallMode;
 use kindling::uninstall::{CommandSpec, HostEnv, Platform, build_plan};
 use std::path::PathBuf;

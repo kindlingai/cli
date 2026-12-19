@@ -58,7 +58,7 @@ pub struct SyncRequest {
     pub loader: Option<LoaderStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentat: Option<MentatStatus>,
-    /// Empty means supported; absent means the daemon predates downloads.
+    /// Empty means supported. Absent means the daemon predates downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_inventory: Option<crate::downloads::DownloadInventory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,7 +297,7 @@ pub struct DesiredState {
     pub instances: Vec<DesiredInstance>,
     #[serde(default)]
     pub remove_weights: Vec<String>,
-    /// Absent keeps existing pins; an empty list clears them.
+    /// Absent keeps existing pins, an empty list clears them.
     #[serde(default)]
     pub downloads: Option<Vec<crate::downloads::DownloadPin>>,
     #[serde(default)]
@@ -410,7 +410,7 @@ pub struct DesiredModelLoader {
     /// Enable NAT-PMP port mapping for peer-to-peer (`None` -> disabled by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_port_map: Option<bool>,
-    /// P2P TCP port; `None` or 0 picks one.
+    /// P2P TCP port. `None` or 0 picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_port: Option<u16>,
 }
@@ -478,7 +478,7 @@ pub const GIB: u64 = 1u64 << 30;
 pub const MIN_HEADROOM_BYTES: u64 = 2 * GIB;
 pub const DEFAULT_HEADROOM_BYTES: u64 = 2 * GIB;
 
-/// GPU headroom: 0 discrete; unified 2 GiB, capped `device/2`.
+/// GPU headroom: 0 discrete. Unified 2 GiB, capped `device/2`.
 pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool) -> u64 {
     if !shares_host_memory {
         return 0;
@@ -555,7 +555,7 @@ pub struct DesiredInstance {
     pub catalog_id: String,
     pub revision: u64,
     pub workload: String,
-    /// Recipe `[profile.<name>]` for `--profile`; `None`: tesserax picks.
+    /// Recipe `[profile.<name>]` for `--profile`. `None`: tesserax picks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     #[serde(default)]

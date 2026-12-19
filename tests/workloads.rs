@@ -271,7 +271,7 @@ async fn metrics_live_active_bucket_snapshots_and_zero_double_count() {
     assert_eq!(p2.buckets[0].routes[0].r2xx, 2);
     assert_eq!(p2.buckets[0].busy_ms, 320);
 
-    // Request #3 (400) precedes the ack; no busy_ms/ttfb_hist.
+    // Request #3 (400) precedes the ack. No busy_ms/ttfb_hist.
     let t3_ms = (bucket0_s + 50) * 1000;
     store
         .end_request(
@@ -522,7 +522,7 @@ async fn workloads_all_six_routes_dispatched_and_recorded_in_live_usage() {
     );
     let _ = resp.text().await.unwrap();
 
-    // Let end_request tasks settle; verify all 6 workloads.
+    // Let end_request tasks settle. Verify all 6 workloads.
     tokio::time::sleep(Duration::from_millis(150)).await;
     let live = metrics.prepare_sync_buckets(now_epoch_ms()).await;
 

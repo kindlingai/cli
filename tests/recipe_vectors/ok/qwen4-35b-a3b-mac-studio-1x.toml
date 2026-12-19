@@ -11,7 +11,7 @@ hf = "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@1466d79114ed2ba5f14226b1fa79220a35
 [lower]
 compute = "bf16"
 barred = ["lanes_bf16"]
-# Chip-scoped M5 Ultra (applegpu_g17d, 80-core) Metal tuning; non-M5 Macs keep portable defaults.
+# Chip-scoped M5 Ultra (applegpu_g17d, 80-core) Metal tuning. Non-M5 Macs keep portable defaults.
 shape = [
   ["lanes_metal:wide_single,rows=1,chip=applegpu_g17d", 1],
   ["lanes_metal:wide_simds,rows=1,chip=applegpu_g17d", 4],
@@ -36,7 +36,7 @@ no_host_embed = true
 reuse_prefix = true
 sampling_defaults = "model"
 
-# Qwen4 thinking-mode values from the pinned checkpoint generation_config.json; min_p 0.0 (no floor).
+# Qwen4 thinking-mode values from the pinned checkpoint generation_config.json, min_p 0.0 (no floor).
 [config."generation_config.json"]
 temperature = 1.0
 top_p = 0.95

@@ -203,9 +203,9 @@ impl From<&DesiredDonate> for GateSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateVerdict {
-    /// Every condition holds; the encoder may run. Finish with [`DonateGate::commit_allow`].
+    /// Every condition holds: the encoder may run. Finish with [`DonateGate::commit_allow`].
     Allow,
-    /// Not allowed; gate state and busy file already set.
+    /// Not allowed. Gate state and busy file already set.
     Hold,
     /// Paused past `paused_kill_after`: stop it (state assumes stopped).
     Stop,
@@ -468,7 +468,7 @@ impl DonateGate {
         self.state().await
     }
 
-    /// One full gate check; `running` drives accrual and `Paused`/`Waiting`.
+    /// One full gate check. `running` drives accrual and `Paused`/`Waiting`.
     pub async fn evaluate(
         &self,
         running: bool,
