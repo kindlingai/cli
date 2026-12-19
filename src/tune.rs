@@ -926,7 +926,7 @@ impl TuneManager {
     }
 }
 
-pub fn build_tune_command(
+fn build_tune_command(
     tesserax_bin: &Path,
     paths: &crate::paths::Paths,
     tune_dir: &Path,
@@ -988,7 +988,7 @@ pub fn build_tune_command(
     cmd
 }
 
-pub fn is_valid_run_id(id: &str) -> bool {
+fn is_valid_run_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -1017,7 +1017,7 @@ fn validate_tune_job(job: &DesiredTuneJob) -> Result<(), String> {
     Ok(())
 }
 
-pub fn tune_ws_url(portal_url: &str, ws_path: &str) -> Option<String> {
+fn tune_ws_url(portal_url: &str, ws_path: &str) -> Option<String> {
     if !is_api_path(ws_path) {
         return None;
     }
@@ -1031,7 +1031,7 @@ pub fn tune_ws_url(portal_url: &str, ws_path: &str) -> Option<String> {
     }
 }
 
-pub fn tune_http_url(portal_url: &str, path: &str) -> Option<String> {
+fn tune_http_url(portal_url: &str, path: &str) -> Option<String> {
     if !is_api_path(path) {
         return None;
     }

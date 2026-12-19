@@ -24,10 +24,10 @@ use tokio::task::JoinHandle;
 
 pub const DEFAULT_MENTAT_VERSION: &str = "0.29.0";
 pub const DEFAULT_MENTAT_PORT: u16 = 6379;
-pub const DEFAULT_MENTAT_HTTP_PORT: u16 = 6380;
+const DEFAULT_MENTAT_HTTP_PORT: u16 = 6380;
 pub const DEFAULT_MENTAT_ROUTER_PORT: u16 = 6381;
 pub const DEFAULT_MENTAT_UNIVERSE: &str = "default";
-pub const MENTAT_BIN_ENV: &str = "KINDLING_MENTAT_BIN";
+const MENTAT_BIN_ENV: &str = "KINDLING_MENTAT_BIN";
 
 const MENTAT_STOP_GRACE: Duration = Duration::from_secs(10);
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
@@ -82,7 +82,7 @@ pub struct ValidatedMentatNetwork {
 }
 
 /// Private RFC 1918, CGNAT (RFC 6598) or link-local IPv4.
-pub fn is_lan_ipv4(ip: Ipv4Addr) -> bool {
+fn is_lan_ipv4(ip: Ipv4Addr) -> bool {
     ip.is_private()
         || ip.is_link_local()
         || (ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
@@ -93,7 +93,7 @@ pub fn resolve_http_port(port: u16, http_port: Option<u16>) -> u16 {
 }
 
 /// `bind` must be a LAN interface IPv4 (loopback if allowed).
-pub fn validate_mentat_bind_ip(
+fn validate_mentat_bind_ip(
     bind: &str,
     ifaces: &[Interface],
     allow_loopback: bool,
@@ -139,7 +139,7 @@ pub fn validate_mentat_bind_ip(
 }
 
 /// Keeps valid on-subnet IPv4 peers (loopback if allowed).
-pub fn filter_mentat_peers(
+fn filter_mentat_peers(
     peers: &[String],
     default_port: u16,
     ifaces: &[Interface],
@@ -232,7 +232,7 @@ pub fn default_lan_bind_ip(ifaces: &[Interface]) -> Option<Ipv4Addr> {
 }
 
 /// Generates a random 256-bit (32-byte) lowercase hex mesh secret.
-pub fn generate_mesh_secret() -> String {
+fn generate_mesh_secret() -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut raw = [0u8; 32];
     rand::rng().fill_bytes(&mut raw);
@@ -304,7 +304,7 @@ pub async fn check_mentat_health(http_url: &str) -> bool {
         .is_ok_and(|r| r.status().is_success())
 }
 
-pub async fn fetch_mentat_live_status(http_url: &str) -> Option<Value> {
+pub(crate) async fn fetch_mentat_live_status(http_url: &str) -> Option<Value> {
     let url = format!("{}/status", http_url.trim_end_matches('/'));
     let resp = local_http_client().get(&url).send().await.ok()?;
     if !resp.status().is_success() {
@@ -313,7 +313,7 @@ pub async fn fetch_mentat_live_status(http_url: &str) -> Option<Value> {
     resp.json::<Value>().await.ok()
 }
 
-pub fn count_alive_peers(status: &Value) -> u32 {
+fn count_alive_peers(status: &Value) -> u32 {
     let Some(peers) = status.get("peers").and_then(Value::as_object) else {
         return 0;
     };

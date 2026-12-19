@@ -9,7 +9,7 @@ pub const BUCKET_SECS: u64 = 300;
 pub const MAX_UNSENT_BUCKETS_PER_INSTANCE: usize = 288;
 
 /// 12 finite upper bounds in ms. Index 12 is +inf.
-pub const HIST_BOUNDS_MS: [u64; 12] = [
+const HIST_BOUNDS_MS: [u64; 12] = [
     25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 300_000,
 ];
 

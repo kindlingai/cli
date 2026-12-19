@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 /// `cli.json` path to use without an engine.
-pub const CLI_JSON_ENV: &str = "KINDLING_TESSERA_CLI_JSON";
+const CLI_JSON_ENV: &str = "KINDLING_TESSERA_CLI_JSON";
 
 /// First `cli.json` schema that carries `routes`, `backends` and `recipe`.
-pub const MIN_SURFACE_SCHEMA: u64 = 1;
+pub(crate) const MIN_SURFACE_SCHEMA: u64 = 1;
 
 #[derive(Deserialize)]
 struct RawSurface {
@@ -144,7 +144,7 @@ impl WorkloadRoutes {
 
 /// Keys shared recipes may set (`recipe` block of `cli.json`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecipeKeys {
+pub(crate) struct RecipeKeys {
     /// `[serve]` keys: Tessera's `REMOTE_ALLOW` plus `REMOTE_CHECKED`, whose values are checked.
     pub serve: BTreeSet<String>,
     /// `REMOTE_CHECKED` alone: the `[serve]` keys with value rules.
@@ -165,6 +165,7 @@ impl RecipeKeys {
         }
     }
 
+    #[cfg(test)]
     pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
         let recipe = parse_surface(bytes)?.recipe?;
         Some(Self::from_raw(recipe))
@@ -189,7 +190,7 @@ static CURRENT: std::sync::RwLock<Option<std::sync::Arc<EngineSurface>>> =
 
 /// Combined runtime engine surface parsed once from `tesserax --cli-json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EngineSurface {
+pub(crate) struct EngineSurface {
     pub routes: WorkloadRoutes,
     pub recipe: RecipeKeys,
 }

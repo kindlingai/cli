@@ -108,7 +108,7 @@ fn is_inventory_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 /// Interfaces and memlock status in sync wire shape.
-pub fn to_net_inventory() -> NetInventory {
+pub(crate) fn to_net_inventory() -> NetInventory {
     let ifaces = interfaces();
     NetInventory {
         interfaces: ifaces
@@ -142,7 +142,8 @@ pub fn memlock_unlimited() -> bool {
     }
 }
 
-pub fn parse_proc_limits_memlock(contents: &str) -> bool {
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_limits_memlock(contents: &str) -> bool {
     for line in contents.lines() {
         if let Some(rest) = line.strip_prefix("Max locked memory") {
             let mut cols = rest.split_whitespace();
@@ -220,7 +221,7 @@ fn detect_rdma_devices() -> BTreeMap<String, Vec<String>> {
 }
 
 /// Returns true if `ip` lies inside the IPv4 CIDR `net_ip/prefix`.
-pub fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
+pub(crate) fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
     if prefix > 32 {
         return false;
     }
@@ -232,7 +233,7 @@ pub fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
 }
 
 /// True if `ip` is in a local non-loopback subnet (<32).
-pub fn is_local_ip(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
+pub(crate) fn is_local_ip(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
     ifaces.iter().any(|iface| {
         iface.addrs.iter().any(|&(net_ip, prefix)| {
             prefix < 32 && !net_ip.is_loopback() && ipv4_in_cidr(ip, net_ip, prefix)
@@ -241,7 +242,7 @@ pub fn is_local_ip(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
 }
 
 /// Keeps only local-network (or allowed loopback) IPv4 routes.
-pub fn filter_router_spec(
+pub(crate) fn filter_router_spec(
     mut spec: RouterSpec,
     ifaces: &[Interface],
     allow_loopback: bool,
@@ -257,7 +258,7 @@ pub fn filter_router_spec(
 }
 
 /// Computes lowercase hex HMAC-SHA256(link_key, "KDR1|<nonce>|<self_id>").
-pub fn compute_probe_hmac(link_key: &str, nonce: &str, self_id: &str) -> String {
+fn compute_probe_hmac(link_key: &str, nonce: &str, self_id: &str) -> String {
     let bytes = compute_probe_hmac_bytes(link_key, nonce, self_id);
     encode_hex_lower(&bytes)
 }
@@ -276,7 +277,7 @@ fn compute_probe_hmac_bytes(link_key: &str, nonce: &str, self_id: &str) -> [u8; 
 }
 
 /// Constant-time verification of a hex-encoded `KDR1` HMAC tag.
-pub fn verify_probe_hmac(link_key: &str, nonce: &str, self_id: &str, hex_mac: &str) -> bool {
+fn verify_probe_hmac(link_key: &str, nonce: &str, self_id: &str, hex_mac: &str) -> bool {
     let Some(got) = decode_hex_32(hex_mac) else {
         return false;
     };
@@ -328,7 +329,7 @@ fn generate_nonce() -> String {
 }
 
 /// Spawns the UDP `KDP1`/`KDR1` probe responder bound to `bind_addr`.
-pub async fn spawn_probe_responder(
+async fn spawn_probe_responder(
     bind_addr: SocketAddr,
     self_id: String,
     link_key: String,
@@ -391,7 +392,7 @@ pub async fn spawn_probe_responder(
 }
 
 /// Sends `KDP1`, awaiting an authenticated `KDR1` reply within `timeout`.
-pub async fn probe_peer_once(
+async fn probe_peer_once(
     local_ip: Ipv4Addr,
     target: SocketAddrV4,
     expected_machine_id: &str,

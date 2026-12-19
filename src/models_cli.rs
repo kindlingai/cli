@@ -365,7 +365,7 @@ pub fn check_p2p_required(recipe_toml: &str, p2p_enabled: bool, target: &str) ->
 }
 
 /// Detects whether `tesserax` output reported that peer-to-peer downloads are disabled.
-pub fn is_p2p_disabled_output(text: &str) -> bool {
+fn is_p2p_disabled_output(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
         "peer-to-peer is disabled",
@@ -516,12 +516,6 @@ pub fn read_stdin_token(replacing: bool) -> Result<String> {
             .context("failed to read Hugging Face token from stdin")?;
         Ok(line)
     }
-}
-
-/// Reads an HF token into `<state>/hf_token` (mode `0600`).
-pub fn set_stdin_token(paths: &Paths) -> Result<PathBuf> {
-    let raw = read_stdin_token(false)?;
-    set_hf_token(paths, &raw)
 }
 
 /// Checked before prompting, so tokens aren't pasted in vain.

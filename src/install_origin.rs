@@ -4,7 +4,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const INSTALL_ORIGIN_ENV: &str = "KINDLING_INSTALL_ORIGIN";
+const INSTALL_ORIGIN_ENV: &str = "KINDLING_INSTALL_ORIGIN";
 pub const HOMEBREW_UPGRADE_CMD: &str = "brew upgrade kindlingai/tap/kindling";
 pub const NPM_UPGRADE_CMD: &str = "npm install -g @kindlingai/cli@latest";
 
@@ -57,13 +57,13 @@ impl fmt::Display for InstallOrigin {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct InstallOriginMetadata {
+struct InstallOriginMetadata {
     pub origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
 }
 
-pub fn read_install_origin_metadata(paths: &Paths) -> Option<InstallOriginMetadata> {
+fn read_install_origin_metadata(paths: &Paths) -> Option<InstallOriginMetadata> {
     let raw = fs::read_to_string(paths.install_origin_file()).ok()?;
     serde_json::from_str::<InstallOriginMetadata>(&raw).ok()
 }
@@ -74,7 +74,7 @@ pub fn detect_install_origin(paths: &Paths) -> InstallOrigin {
     detect_install_origin_with(exe.as_deref(), paths, env_origin.as_deref())
 }
 
-pub fn detect_install_origin_with(
+fn detect_install_origin_with(
     exe_path: Option<&Path>,
     paths: &Paths,
     env_origin: Option<&str>,

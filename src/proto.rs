@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceCodeRequest {
+pub(crate) struct DeviceCodeRequest {
     pub hostname: String,
     pub os: String,
     pub arch: String,
@@ -10,7 +10,7 @@ pub struct DeviceCodeRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceCodeResponse {
+pub(crate) struct DeviceCodeResponse {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
@@ -20,18 +20,18 @@ pub struct DeviceCodeResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceTokenRequest {
+pub(crate) struct DeviceTokenRequest {
     pub device_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceTokenResponse {
+pub(crate) struct DeviceTokenResponse {
     pub machine_id: String,
     pub machine_token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ErrorBody {
+pub(crate) struct ErrorBody {
     pub error: String,
 }
 
@@ -475,8 +475,7 @@ pub struct RouterRoute {
 }
 
 pub const GIB: u64 = 1u64 << 30;
-pub const MIN_HEADROOM_BYTES: u64 = 2 * GIB;
-pub const DEFAULT_HEADROOM_BYTES: u64 = 2 * GIB;
+const DEFAULT_HEADROOM_BYTES: u64 = 2 * GIB;
 
 /// GPU headroom: 0 discrete. Unified 2 GiB, capped `device/2`.
 pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool) -> u64 {
@@ -584,7 +583,7 @@ pub struct InstanceKnobs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PersistedDesired {
+pub(crate) struct PersistedDesired {
     pub generation: u64,
     pub desired: DesiredState,
 }
@@ -611,7 +610,7 @@ pub struct LocalStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HealthResponse {
+pub(crate) struct HealthResponse {
     pub status: String,
     pub instances: Vec<HealthInstance>,
 }

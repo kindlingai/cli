@@ -31,8 +31,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::{Child, Command as TokioCommand};
 
-pub const REALMARK_BIN_ENV: &str = "KINDLING_REALMARK_BIN";
-pub const BENCH_SCHEMA_V1: &str = "kindling-bench-v1";
+const REALMARK_BIN_ENV: &str = "KINDLING_REALMARK_BIN";
+const BENCH_SCHEMA_V1: &str = "kindling-bench-v1";
 pub const DEFAULT_REALMARK_VERSION: &str = "latest";
 pub const DEFAULT_API_KEY_ENV: &str = "OPENAI_API_KEY";
 #[cfg(windows)]
@@ -154,7 +154,7 @@ pub struct BenchCliArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BenchReport {
+struct BenchReport {
     pub schema: String,
     pub status: String,
     pub started_at: String,
@@ -168,7 +168,7 @@ pub struct BenchReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BenchEnvironment {
+struct BenchEnvironment {
     pub kindling_version: String,
     pub tesserax_version: Option<String>,
     pub realmark_version: Option<String>,
@@ -176,7 +176,7 @@ pub struct BenchEnvironment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BenchMachine {
+struct BenchMachine {
     #[serde(flatten)]
     pub inventory: MachineInventory,
     pub device_free_bytes: Option<u64>,
@@ -196,7 +196,7 @@ impl From<MachineProbe> for BenchMachine {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BenchTargetInfo {
+struct BenchTargetInfo {
     pub mode: String,
     pub recipe: Option<String>,
     pub recipe_sha256: Option<String>,
@@ -207,7 +207,7 @@ pub struct BenchTargetInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BenchArtifacts {
+struct BenchArtifacts {
     pub telemetry_path: Option<PathBuf>,
     pub card_path: Option<PathBuf>,
 }
@@ -415,7 +415,7 @@ fn resolve_bench_backend() -> String {
     detect_backend_native().to_string()
 }
 
-pub async fn resolve_realmark_script(
+async fn resolve_realmark_script(
     paths: &Paths,
     explicit: Option<&Path>,
     version: &str,
@@ -497,7 +497,7 @@ fn infer_component_version(paths: &Paths, bin_path: &Path) -> Option<String> {
     read_component_current_version(paths, COMPONENT_REALMARK)
 }
 
-pub fn build_realmark_args(
+fn build_realmark_args(
     args: &BenchCliArgs,
     base_url: &str,
     model: &str,

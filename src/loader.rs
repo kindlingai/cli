@@ -30,7 +30,7 @@ use tokio::task::JoinHandle;
 
 pub const DEFAULT_LOADER_VERSION: &str = "0.2.2";
 pub const DEFAULT_LOADER_PORT: u16 = 7762;
-pub const LOADER_BIN_ENV: &str = "KINDLING_LOADER_BIN";
+const LOADER_BIN_ENV: &str = "KINDLING_LOADER_BIN";
 
 const LOADER_STOP_GRACE: Duration = Duration::from_secs(10);
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
@@ -43,7 +43,7 @@ pub mod windows;
 
 /// No unix sockets: loopback TCP with `MODEL_LOADER_LOCAL_TOKEN` bearer.
 #[cfg(windows)]
-pub const LOADER_LOCAL_ADDR: &str = "127.0.0.1:7763";
+pub(crate) const LOADER_LOCAL_ADDR: &str = "127.0.0.1:7763";
 
 #[cfg(unix)]
 fn local_listen_arg() -> String {
@@ -152,7 +152,7 @@ impl From<&StandaloneLoaderConfig> for LoaderP2pOptions {
 }
 
 /// From pinned weights. Private/gated repos never emit magnets.
-pub fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
+fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
     let mut entries: BTreeMap<(String, String), LoaderCatalogSource> = BTreeMap::new();
     for inst in desired_instances {
         if inst.gated {
@@ -231,7 +231,7 @@ pub fn render_catalog_toml(catalog: &LoaderCatalog) -> anyhow::Result<String> {
 }
 
 /// Maps `model.name -> source.repo` from `catalog.toml`, if present.
-pub fn read_catalog_repos(loader_dir: &Path) -> BTreeMap<String, String> {
+pub(crate) fn read_catalog_repos(loader_dir: &Path) -> BTreeMap<String, String> {
     let path = loader_dir.join("catalog.toml");
     let Ok(raw) = fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -317,7 +317,7 @@ fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option
 }
 
 /// `DELETE /requests/<name>`: `true` on 2xx, `false` on 404/error.
-pub fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
+pub(crate) fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
     let path = format!("/requests/{name}");
     matches!(
         unix_http_request_sync(loader_dir, "DELETE", &path),
@@ -326,7 +326,7 @@ pub fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
 }
 
 /// Lists active request names targeting `model_name` via `GET /requests`.
-pub fn find_loader_requests(loader_dir: &Path, model_name: &str) -> Vec<String> {
+pub(crate) fn find_loader_requests(loader_dir: &Path, model_name: &str) -> Vec<String> {
     let Some((200, body)) = unix_http_request_sync(loader_dir, "GET", "/requests") else {
         return Vec::new();
     };
@@ -463,7 +463,7 @@ pub fn query_loader_catalog_sync(loader_dir: &Path) -> Option<Value> {
 }
 
 /// Queries `GET /requests` on the local `model-loader` API.
-pub fn query_loader_requests_sync(loader_dir: &Path) -> Option<Value> {
+fn query_loader_requests_sync(loader_dir: &Path) -> Option<Value> {
     let (200, body) = unix_http_request_sync(loader_dir, "GET", "/requests")? else {
         return None;
     };
@@ -920,7 +920,7 @@ pub struct StandaloneLoaderConfig {
     pub p2p_port: Option<u16>,
 }
 
-pub fn load_standalone_loader_config(paths: &Paths) -> Result<Option<StandaloneLoaderConfig>> {
+fn load_standalone_loader_config(paths: &Paths) -> Result<Option<StandaloneLoaderConfig>> {
     let path = paths.loader_config_file();
     let raw = match fs::read_to_string(&path) {
         Ok(s) => s,

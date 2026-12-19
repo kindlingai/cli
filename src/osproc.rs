@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 /// True when a process with `pid` exists.
-pub fn pid_alive(pid: u32) -> bool {
+pub(crate) fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         i32::try_from(pid)

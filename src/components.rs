@@ -22,7 +22,7 @@ use tar::{Archive, Builder, Header};
 pub const COMPONENT_TESSERAX: &str = "tesserax";
 pub const COMPONENT_MODEL_LOADER: &str = "model-loader";
 pub const COMPONENT_MENTAT: &str = "mentat";
-pub const COMPONENT_EXLR8ENC: &str = "exlr8enc";
+pub(crate) const COMPONENT_EXLR8ENC: &str = "exlr8enc";
 pub const COMPONENT_REALMARK: &str = "realmark";
 
 pub const ALLOWED_COMPONENTS: &[&str] = &[
@@ -187,7 +187,7 @@ pub fn is_allowed_component_name(name: &str) -> bool {
     )
 }
 
-pub fn is_valid_component_version(version: &str) -> bool {
+pub(crate) fn is_valid_component_version(version: &str) -> bool {
     if version.is_empty()
         || version.len() > 64
         || version == "."
@@ -201,7 +201,7 @@ pub fn is_valid_component_version(version: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-pub fn is_supported_component_backend(backend: &str) -> bool {
+pub(crate) fn is_supported_component_backend(backend: &str) -> bool {
     matches!(
         backend,
         "cuda" | "rocm" | "metal" | "intel" | "host" | "cpu"
@@ -219,7 +219,7 @@ fn is_safe_bin_name(bin: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-pub fn select_asset<'a>(
+fn select_asset<'a>(
     manifest: &'a ComponentManifest,
     platform: &str,
     backend: &str,
@@ -740,7 +740,7 @@ fn validate_tar_entry_path(raw_path: &Path) -> Result<Vec<String>, ComponentErro
 }
 
 /// Extracts `expected_files` (0755). Rejects traversal, links, duplicates.
-pub fn extract_tarball_binaries(
+fn extract_tarball_binaries(
     tarball_bytes: &[u8],
     version_dir: &Path,
     expected_files: &[&str],
@@ -854,7 +854,7 @@ pub fn read_component_current_version(paths: &Paths, name: &str) -> Option<Strin
     }
 }
 
-pub fn list_installed_versions(paths: &Paths, name: &str) -> Vec<String> {
+fn list_installed_versions(paths: &Paths, name: &str) -> Vec<String> {
     let comp_dir = paths.component_dir(name);
     let Ok(entries) = fs::read_dir(&comp_dir) else {
         return Vec::new();
@@ -889,7 +889,7 @@ fn compare_versions_desc(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-pub fn latest_installed_component_bin(paths: &Paths, name: &str) -> Option<PathBuf> {
+pub(crate) fn latest_installed_component_bin(paths: &Paths, name: &str) -> Option<PathBuf> {
     if let Some(cur_ver) = read_component_current_version(paths, name) {
         let cur_dir = paths.component_version_dir(name, &cur_ver);
         if let Some(bin) = find_cached_component_bin(&cur_dir, name) {
@@ -1407,7 +1407,7 @@ pub fn import_components(
     import_components_from_bytes(&bundle_bytes, paths, keyring)
 }
 
-pub fn import_components_from_bytes(
+fn import_components_from_bytes(
     bundle_bytes: &[u8],
     paths: &Paths,
     keyring: &ReleaseKeyring,

@@ -9,7 +9,7 @@ use tokio::process::Command;
 const GIB: f64 = (1u64 << 30) as f64;
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct TesseraxMachineOutput {
+struct TesseraxMachineOutput {
     pub os: String,
     pub arch: String,
     pub device: String,
@@ -191,7 +191,7 @@ pub fn get_hostname() -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-pub const GPU_ENV_PASS_THROUGH: &[&str] = &[
+const GPU_ENV_PASS_THROUGH: &[&str] = &[
     "CUDA_HOME",
     "CUDA_PATH",
     "CUDA_VISIBLE_DEVICES",
@@ -211,7 +211,8 @@ pub const GPU_ENV_PASS_THROUGH: &[&str] = &[
 ];
 
 /// Windows start needs: loader, temp, shell lookups. Rest dropped.
-pub const WINDOWS_ENV_PASS_THROUGH: &[&str] = &[
+#[cfg(windows)]
+pub(crate) const WINDOWS_ENV_PASS_THROUGH: &[&str] = &[
     "SystemRoot",
     "SystemDrive",
     "windir",
@@ -245,7 +246,7 @@ pub fn apply_base_env(cmd: &mut std::process::Command, home: &Path) {
     }
 }
 
-pub fn apply_gpu_env_passthrough(cmd: &mut Command) {
+pub(crate) fn apply_gpu_env_passthrough(cmd: &mut Command) {
     for var in GPU_ENV_PASS_THROUGH {
         if let Ok(val) = std::env::var(var)
             && !val.is_empty()
@@ -396,7 +397,7 @@ async fn run_cli_json(bin: &Path, home: &Path) -> Result<Vec<u8>> {
 }
 
 /// `--cli-json`. Old/failing engines get [`EngineSurface::without_engine`](crate::surface::EngineSurface::without_engine).
-pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::EngineSurface {
+async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::EngineSurface {
     use crate::surface::EngineSurface;
 
     match run_cli_json(bin, paths.root()).await {
@@ -432,7 +433,8 @@ pub async fn use_engine(bin: &Path, paths: &Paths) {
 }
 
 /// The installed engine's route table: see [`read_engine_surface`].
-pub async fn read_workload_routes(bin: &Path, paths: &Paths) -> crate::surface::WorkloadRoutes {
+#[cfg(all(unix, test))]
+async fn read_workload_routes(bin: &Path, paths: &Paths) -> crate::surface::WorkloadRoutes {
     read_engine_surface(bin, paths).await.routes
 }
 

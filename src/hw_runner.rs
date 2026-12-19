@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tar::Archive;
 use tokio::process::Command;
 
-pub const ALLOWED_SUITES: &[&str] = &[
+const ALLOWED_SUITES: &[&str] = &[
     "tests", "probe", "cases", "hw", "golden", "smoke", "flagship",
 ];
 
@@ -149,7 +149,7 @@ pub struct HwTelemetry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HwProbeReport {
+struct HwProbeReport {
     pub agent_version: String,
     pub executor: String,
     pub available_executors: Vec<String>,
@@ -159,7 +159,7 @@ pub struct HwProbeReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HwWatchSummary {
+struct HwWatchSummary {
     pub busy: bool,
     pub reason: String,
     pub targets: Vec<crate::pause::RuleEvaluation>,
@@ -243,11 +243,11 @@ pub fn default_k8s_gpu_resource(backend: &str) -> Option<&'static str> {
     }
 }
 
-pub fn suite_needs_network(suite: &str) -> bool {
+fn suite_needs_network(suite: &str) -> bool {
     matches!(suite, "golden" | "smoke" | "flagship")
 }
 
-pub fn validate_suites_csv(csv: &str) -> Result<Vec<String>> {
+fn validate_suites_csv(csv: &str) -> Result<Vec<String>> {
     let suites: Vec<String> = csv
         .split(',')
         .map(|s| s.trim().to_string())
@@ -267,7 +267,7 @@ pub fn validate_suites_csv(csv: &str) -> Result<Vec<String>> {
     Ok(suites)
 }
 
-pub fn validate_oci_digest(digest: &str) -> Result<&str> {
+fn validate_oci_digest(digest: &str) -> Result<&str> {
     let Some(hex) = digest.strip_prefix("sha256:") else {
         bail!("invalid OCI digest format `{digest}` (expected sha256:<64 hex>)");
     };
@@ -277,7 +277,7 @@ pub fn validate_oci_digest(digest: &str) -> Result<&str> {
     Ok(hex)
 }
 
-pub fn validate_commit_sha(sha: &str) -> Result<()> {
+fn validate_commit_sha(sha: &str) -> Result<()> {
     if sha.len() != 40 || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         bail!("invalid commit sha `{sha}` (expected 40 lowercase hex characters)");
     }
@@ -463,7 +463,7 @@ fn command_in_path(name: &str) -> bool {
     false
 }
 
-pub fn detect_available_executors(os: &str, backend: &str) -> Vec<ExecutorKind> {
+fn detect_available_executors(os: &str, backend: &str) -> Vec<ExecutorKind> {
     let mut out = Vec::new();
     if os == "macos" || backend == "metal" {
         out.push(ExecutorKind::Metal);
@@ -477,7 +477,7 @@ pub fn detect_available_executors(os: &str, backend: &str) -> Vec<ExecutorKind> 
     out
 }
 
-pub fn resolve_executor(
+fn resolve_executor(
     requested: &str,
     os: &str,
     backend: &str,
@@ -498,7 +498,7 @@ pub fn resolve_executor(
     Ok(ExecutorKind::Docker)
 }
 
-pub fn intel_pci_product_name(pci_id: &str) -> Option<&'static str> {
+fn intel_pci_product_name(pci_id: &str) -> Option<&'static str> {
     match pci_id.trim().to_ascii_lowercase().as_str() {
         "0xe223" => Some("Intel(R) Arc(TM) Pro B70 Graphics"),
         "0xe222" => Some("Intel(R) Arc(TM) Pro B60 Graphics"),
@@ -657,7 +657,7 @@ fn run_sync_stdout(prog: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
-pub fn detect_hardware_profile(
+fn detect_hardware_profile(
     backend_override: &str,
     gpu_override: Option<&str>,
 ) -> Result<HardwareDeviceProfile> {
@@ -915,7 +915,7 @@ fn detect_intel_hw(gpu_spec: &str) -> (String, String, String, u64, String) {
     (pci_id, name, driver, mem_bytes, raw_id)
 }
 
-pub fn build_pause_rules(args: &HwRunnerArgs, backend: &str) -> Result<Vec<PauseRule>> {
+fn build_pause_rules(args: &HwRunnerArgs, backend: &str) -> Result<Vec<PauseRule>> {
     if !args.pause_on.is_empty() {
         return PauseGate::parse_specs(&args.pause_on);
     }
@@ -932,7 +932,7 @@ pub fn build_pause_rules(args: &HwRunnerArgs, backend: &str) -> Result<Vec<Pause
     PauseGate::parse_specs(&defaults)
 }
 
-pub async fn probe_hardware_offline(args: &HwRunnerArgs) -> Result<HwProbeReport> {
+async fn probe_hardware_offline(args: &HwRunnerArgs) -> Result<HwProbeReport> {
     let device = detect_hardware_profile(&args.backend, args.gpu.as_deref())?;
     let available = detect_available_executors(&device.os, &device.backend);
     let executor = resolve_executor(&args.executor, &device.os, &device.backend, &available)?;
@@ -977,7 +977,7 @@ pub async fn probe_hardware_offline(args: &HwRunnerArgs) -> Result<HwProbeReport
     })
 }
 
-pub fn format_probe_report(report: &HwProbeReport) -> String {
+fn format_probe_report(report: &HwProbeReport) -> String {
     let mut lines = Vec::new();
     lines.push(format!(
         "Hardware class: {} ({})",
@@ -1988,7 +1988,7 @@ fn resolve_k8s_namespace(explicit: Option<&str>) -> String {
 
 /// Verify, gate, run (Docker/Metal/K8s), handle preemption, upload.
 #[allow(clippy::too_many_arguments)]
-pub async fn execute_claimed_lease(
+async fn execute_claimed_lease(
     lease: &HwLease,
     executor: ExecutorKind,
     device: &HardwareDeviceProfile,

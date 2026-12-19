@@ -22,8 +22,8 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-pub const CREDENTIALS_ENV: &str = "KINDLING_CREDENTIALS_FILE";
-pub const EXLR8ENC_BIN_ENV: &str = "KINDLING_EXLR8ENC_BIN";
+const CREDENTIALS_ENV: &str = "KINDLING_CREDENTIALS_FILE";
+const EXLR8ENC_BIN_ENV: &str = "KINDLING_EXLR8ENC_BIN";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UserCredentials {
@@ -58,7 +58,7 @@ struct CliKeyExchangeResponse {
     handle: Option<String>,
 }
 
-pub fn default_credentials_paths() -> Vec<PathBuf> {
+fn default_credentials_paths() -> Vec<PathBuf> {
     if let Ok(explicit) = std::env::var(CREDENTIALS_ENV)
         && !explicit.trim().is_empty()
     {
@@ -114,7 +114,7 @@ pub fn save_credentials_file(path: &Path, creds: &UserCredentials) -> Result<()>
 }
 
 /// Campfire key from `--key-file`, env, CLI credentials, then donate.
-pub async fn resolve_campfire_key(
+pub(crate) async fn resolve_campfire_key(
     key_file: Option<&Path>,
     campfire_url: &str,
     paths: &Paths,
@@ -250,7 +250,7 @@ pub async fn exchange_cli_token(
     })
 }
 
-pub async fn release_encode_claims(client: &Client, campfire_url: &str, key: &str) -> Result<()> {
+async fn release_encode_claims(client: &Client, campfire_url: &str, key: &str) -> Result<()> {
     let url = format!("{}/api/claims", campfire_url.trim_end_matches('/'));
     let resp = tokio::time::timeout(
         Duration::from_secs(10),
@@ -314,7 +314,7 @@ pub struct EncodeArgs {
     pub state_dir: Option<PathBuf>,
 }
 
-pub async fn resolve_or_ensure_exlr8enc(
+async fn resolve_or_ensure_exlr8enc(
     paths: &Paths,
     portal_url: &str,
     backend: &str,
