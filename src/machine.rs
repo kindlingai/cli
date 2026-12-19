@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::process::Command;
 
+const MACHINE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 const GIB: f64 = (1u64 << 30) as f64;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -496,12 +498,12 @@ pub(crate) async fn instance_command(
 
 pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<MachineProbe> {
     let mut cmd = Command::new(tesserax_bin);
-    cmd.arg("machine");
+    cmd.arg("machine").kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
 
-    let output = cmd
-        .output()
+    let output = tokio::time::timeout(MACHINE_PROBE_TIMEOUT, cmd.output())
         .await
+        .context("tesserax machine timed out")?
         .with_context(|| format!("failed to run {} machine", tesserax_bin.display()))?;
     if !output.status.success() {
         anyhow::bail!("tesserax machine exited with status {}", output.status);

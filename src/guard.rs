@@ -19,6 +19,7 @@ use tokio::sync::watch;
 
 pub const GIB: u64 = 1u64 << 30;
 const DISK_HEADROOM_BYTES: u64 = 5 * GIB;
+const SIZE_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
 #[cfg(target_os = "linux")]
 const CGROUP_EXTRA_BYTES: u64 = 2 * GIB;
 pub(crate) const INSTANCE_OOM_SCORE_ADJ: i32 = 800;
@@ -276,9 +277,11 @@ pub async fn probe_size(
         P2pEnv::from_paths(paths, false, false),
     );
 
-    let output = cmd
-        .output()
+    // A hung engine must not hold the reconcile lock.
+    cmd.kill_on_drop(true);
+    let output = tokio::time::timeout(SIZE_PROBE_TIMEOUT, cmd.output())
         .await
+        .context("tesserax size timed out")?
         .with_context(|| format!("failed to run {} size", tesserax_bin.display()))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
