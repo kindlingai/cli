@@ -14,7 +14,9 @@ use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
-use crate::osproc::{kill_pid, terminate_pid};
+use crate::osproc::generate_internal_key;
+pub use crate::osproc::open_truncated_log;
+pub(crate) use crate::osproc::terminate_child_with_grace;
 use crate::paths::{Paths, create_mode, read_trimmed_secret, set_mode, write_atomic};
 use crate::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, DonateStatus,
@@ -26,15 +28,12 @@ use crate::recipe::{
     validate_profile_choice, validate_recipe,
 };
 use crate::tune::TuneManager;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::RngCore;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::net::SocketAddrV4;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -50,7 +49,6 @@ mod instances;
 mod reconcile;
 pub use fetch::*;
 
-const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 const STOP_GRACE_PERIOD: Duration = Duration::from_secs(30);
 const CLUSTER_STOP_GRACE_PERIOD: Duration = Duration::from_secs(10);
 const TUNE_QUIESCE_STOP_GRACE: Duration = Duration::from_secs(10);

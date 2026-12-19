@@ -52,7 +52,7 @@ fn temp_state_dir(prefix: &str) -> PathBuf {
     dir
 }
 
-fn setup_state_with_versions(prefix: &str, versions: &[&str], current: &str) -> (PathBuf, Paths) {
+fn state_with_versions(prefix: &str, versions: &[&str], current: &str) -> (PathBuf, Paths) {
     let root = temp_state_dir(prefix);
     let paths = Paths::with_root(root.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();

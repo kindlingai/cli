@@ -59,7 +59,7 @@ fn compare_versions_desc(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-pub(crate) fn latest_installed_component_bin(paths: &Paths, name: &str) -> Option<PathBuf> {
+pub fn latest_installed_component_bin(paths: &Paths, name: &str) -> Option<PathBuf> {
     if let Some(cur_ver) = read_component_current_version(paths, name) {
         let cur_dir = paths.component_version_dir(name, &cur_ver);
         if let Some(bin) = find_cached_component_bin(&cur_dir, name) {

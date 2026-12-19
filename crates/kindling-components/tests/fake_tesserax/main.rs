@@ -70,7 +70,8 @@ fn main() {
     match subcmd {
         "--version" => println!(
             "tesserax {} commit=test",
-            std::env::var("FAKE_VERSION").unwrap_or_else(|_| kindling::tesserax_version().into())
+            std::env::var("FAKE_VERSION")
+                .unwrap_or_else(|_| kindling_components::tesserax_version().into())
         ),
         "machine" => cmd_machine(),
         "recipe" => cmd_recipe(variant.as_deref()),

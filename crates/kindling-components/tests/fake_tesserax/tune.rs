@@ -96,7 +96,7 @@ pub(super) async fn cmd_tune(recipe_dir: Option<&std::path::Path>, args: &[Strin
             "backend": "cuda",
             "chip": "sm_121",
             "vram_bytes": 128u64 * (1u64 << 30),
-            "tesserax_version": kindling::tesserax_version(),
+            "tesserax_version": kindling_components::tesserax_version(),
             "base_hash": "basehash123",
             "schema_hash": "schemahash456",
             "ranked": false,

@@ -1,13 +1,13 @@
 use crate::components::{COMPONENT_MODEL_LOADER, ComponentError, latest_installed_component_bin};
-use crate::donate::{ComponentResolver, DefaultComponentResolver};
+use crate::components::{ComponentResolver, DefaultComponentResolver};
 use crate::mentat::{
     MentatManager, detect_running_standalone_mentat, fetch_mentat_live_status, read_live_pid,
 };
 use crate::net::{Interface, interfaces, is_local_ip};
+use crate::osproc::{open_truncated_log, terminate_child_with_grace};
 use crate::paths::{Paths, bin_name, is_executable, write_atomic};
 use crate::proto::{DesiredInstance, DesiredModelLoader, LoaderState, LoaderStatus};
 use crate::recipe::validate_recipe;
-use crate::supervisor::{open_truncated_log, terminate_child_with_grace};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,7 +46,7 @@ pub mod windows;
 
 /// No unix sockets: loopback TCP with `MODEL_LOADER_LOCAL_TOKEN` bearer.
 #[cfg(windows)]
-pub(crate) const LOADER_LOCAL_ADDR: &str = "127.0.0.1:7763";
+pub const LOADER_LOCAL_ADDR: &str = "127.0.0.1:7763";
 
 #[cfg(unix)]
 fn local_listen_arg() -> String {
@@ -211,7 +211,7 @@ fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
     LoaderCatalog { models }
 }
 
-pub(crate) fn catalog_from_pins(pinned: BTreeSet<(String, String)>) -> LoaderCatalog {
+pub fn catalog_from_pins(pinned: BTreeSet<(String, String)>) -> LoaderCatalog {
     let models = pinned
         .into_iter()
         .map(|(repo, revision)| LoaderCatalogModel {
@@ -234,7 +234,7 @@ pub fn render_catalog_toml(catalog: &LoaderCatalog) -> anyhow::Result<String> {
 }
 
 /// Maps `model.name -> source.repo` from `catalog.toml`, if present.
-pub(crate) fn read_catalog_repos(loader_dir: &Path) -> BTreeMap<String, String> {
+pub fn read_catalog_repos(loader_dir: &Path) -> BTreeMap<String, String> {
     let path = loader_dir.join("catalog.toml");
     let Ok(raw) = fs::read_to_string(path) else {
         return BTreeMap::new();
@@ -320,7 +320,7 @@ fn unix_http_request_sync(loader_dir: &Path, method: &str, path: &str) -> Option
 }
 
 /// `DELETE /requests/<name>`: `true` on 2xx, `false` on 404/error.
-pub(crate) fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
+pub fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool {
     let path = format!("/requests/{name}");
     matches!(
         unix_http_request_sync(loader_dir, "DELETE", &path),
@@ -329,7 +329,7 @@ pub(crate) fn delete_loader_request_sync(loader_dir: &Path, name: &str) -> bool 
 }
 
 /// Lists active request names targeting `model_name` via `GET /requests`.
-pub(crate) fn find_loader_requests(loader_dir: &Path, model_name: &str) -> Vec<String> {
+pub fn find_loader_requests(loader_dir: &Path, model_name: &str) -> Vec<String> {
     let Some((200, body)) = unix_http_request_sync(loader_dir, "GET", "/requests") else {
         return Vec::new();
     };

@@ -1,9 +1,19 @@
 //! Cross-platform process helpers: liveness, signalling, detaching, restart backoff.
 
+use crate::paths::{create_mode, set_mode};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand::RngCore;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::time::Duration;
+use tokio::process::Child;
+
+const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 
 /// True when a process with `pid` exists.
-pub(crate) fn pid_alive(pid: u32) -> bool {
+pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         i32::try_from(pid)
@@ -118,6 +128,59 @@ pub fn next_restart_delay(prev: Duration, ran: Duration) -> Duration {
     } else {
         (prev.max(RESTART_MIN) * 2).min(RESTART_MAX)
     }
+}
+
+pub async fn terminate_child_with_grace(child: &mut Child, grace: Duration) {
+    if let Some(pid) = child.id() {
+        terminate_pid(pid);
+    }
+    match tokio::time::timeout(grace, child.wait()).await {
+        Ok(_) => {}
+        Err(_) => {
+            if let Some(pid) = child.id() {
+                kill_pid(pid);
+            }
+            let _ = child.wait().await;
+        }
+    }
+}
+
+pub fn generate_internal_key() -> String {
+    let mut buf = [0u8; 32];
+    rand::rng().fill_bytes(&mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+pub fn open_truncated_log(path: &Path) -> std::io::Result<(fs::File, fs::File)> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Ok(meta) = fs::metadata(path)
+        && meta.len() > MAX_LOG_BYTES
+    {
+        let mut f = fs::File::open(path)?;
+        let start = meta.len() - MAX_LOG_BYTES;
+        f.seek(SeekFrom::Start(start))?;
+        let mut tail = Vec::with_capacity(MAX_LOG_BYTES as usize);
+        f.read_to_end(&mut tail)?;
+        drop(f);
+        let mut out = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)?;
+        out.write_all(&tail)?;
+    }
+
+    let stdout_file = {
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        create_mode(&mut opts, 0o644);
+        opts.open(path)?
+    };
+    let _ = set_mode(path, 0o644);
+    let stderr_file = stdout_file.try_clone()?;
+    Ok((stdout_file, stderr_file))
 }
 
 #[cfg(test)]

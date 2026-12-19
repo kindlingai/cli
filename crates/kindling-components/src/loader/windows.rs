@@ -96,14 +96,14 @@ fn owns_connection(pid: u32, client: u16, server: u16) -> bool {
 }
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Session {
+pub struct Session {
     pid: u32,
     created: u64,
-    pub(crate) token: String,
+    pub token: String,
 }
 
 impl Session {
-    pub(crate) fn owner_id(&self) -> String {
+    pub fn owner_id(&self) -> String {
         format!("{}:{}", self.pid, self.created)
     }
 
@@ -128,7 +128,7 @@ impl Session {
     }
 }
 
-pub(crate) fn connect(dir: &Path) -> Option<(TcpStream, Session)> {
+pub fn connect(dir: &Path) -> Option<(TcpStream, Session)> {
     let session = Session::read(dir).ok()??;
     let _owner = session.owner(0).ok()??;
     let addr = LOADER_LOCAL_ADDR.parse().ok()?;
@@ -171,7 +171,7 @@ impl Launch {
         Ok(Self {
             _lock: guard,
             path: paths.loader_local_token_file(),
-            token: crate::supervisor::generate_internal_key(),
+            token: crate::osproc::generate_internal_key(),
             detached: false,
         })
     }

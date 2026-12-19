@@ -347,21 +347,6 @@ pub async fn terminate_child(child: &mut Child) {
     terminate_child_with_grace(child, STOP_GRACE_PERIOD).await;
 }
 
-pub(crate) async fn terminate_child_with_grace(child: &mut Child, grace: Duration) {
-    if let Some(pid) = child.id() {
-        terminate_pid(pid);
-    }
-    match tokio::time::timeout(grace, child.wait()).await {
-        Ok(_) => {}
-        Err(_) => {
-            if let Some(pid) = child.id() {
-                kill_pid(pid);
-            }
-            let _ = child.wait().await;
-        }
-    }
-}
-
 pub(super) fn version_satisfies(bundled: &str, min_required: &str) -> bool {
     let min_clean = min_required.trim().trim_start_matches(">=").trim();
     let Ok(cur) = semver::Version::parse(bundled.trim()) else {
@@ -521,12 +506,6 @@ pub(super) fn stop_grace(rx: &watch::Receiver<Option<Duration>>) -> Option<Durat
     *rx.borrow()
 }
 
-pub(crate) fn generate_internal_key() -> String {
-    let mut buf = [0u8; 32];
-    rand::rng().fill_bytes(&mut buf);
-    URL_SAFE_NO_PAD.encode(buf)
-}
-
 pub(super) fn load_halted(paths: &Paths) -> BTreeMap<String, HaltedRecord> {
     let Ok(raw) = fs::read_to_string(paths.halted_file()) else {
         return BTreeMap::new();
@@ -596,38 +575,6 @@ pub(super) fn append_instance_refusal_log(
         let _ = writeln!(f, "[{ts}] kindling: refused ({reason_str}): {detail}");
     }
     let _ = set_mode(&log_path, 0o644);
-}
-
-pub fn open_truncated_log(path: &Path) -> std::io::Result<(fs::File, fs::File)> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if let Ok(meta) = fs::metadata(path)
-        && meta.len() > MAX_LOG_BYTES
-    {
-        let mut f = fs::File::open(path)?;
-        let start = meta.len() - MAX_LOG_BYTES;
-        f.seek(SeekFrom::Start(start))?;
-        let mut tail = Vec::with_capacity(MAX_LOG_BYTES as usize);
-        f.read_to_end(&mut tail)?;
-        drop(f);
-        let mut out = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(path)?;
-        out.write_all(&tail)?;
-    }
-
-    let stdout_file = {
-        let mut opts = OpenOptions::new();
-        opts.create(true).append(true);
-        create_mode(&mut opts, 0o644);
-        opts.open(path)?
-    };
-    let _ = set_mode(path, 0o644);
-    let stderr_file = stdout_file.try_clone()?;
-    Ok((stdout_file, stderr_file))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

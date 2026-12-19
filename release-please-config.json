@@ -26,6 +26,7 @@
       "package-name": "kindling",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
+        { "type": "toml", "path": "crates/kindling-components/Cargo.toml", "jsonpath": "$.package.version" },
         { "type": "json", "path": "npm/cli/package.json", "jsonpath": "$.version" },
         { "type": "json", "path": "npm/cli/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-darwin-arm64']" },
         { "type": "json", "path": "npm/cli/package.json", "jsonpath": "$.optionalDependencies['@kindlingai/cli-linux-x64']" },

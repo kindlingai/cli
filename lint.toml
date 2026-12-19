@@ -29,6 +29,7 @@ max_module_test_percent = 25
 # The percent of a crate's source lines that are test code.
 max_crate_test_percent = 15
 crate_test_limits = [
+    { path = "crates/kindling-components/", max = 42, reason = "Measured 42 after extraction. Target 15." },
     { path = "crates/kindling-core/", max = 25, reason = "Measured 25 after extraction. Target 15." },
 ]
 
@@ -36,8 +37,8 @@ crate_test_limits = [
 allowed_type_copies = [
     ["crates/kindling-core/src/machine.rs::MachineProbe", "src/bench_cli.rs::BenchMachine"],
     ["crates/kindling-core/src/proto.rs::DeviceCodeResponse", "src/auth_cli.rs::CliDeviceCodeResponse"],
-    ["crates/kindling-core/src/proto.rs::LoaderState", "src/mentat.rs::MentatState"],
-    ["crates/kindling-core/src/proto.rs::NetInterface", "src/net.rs::Interface"],
+    ["crates/kindling-core/src/proto.rs::LoaderState", "crates/kindling-components/src/mentat.rs::MentatState"],
+    ["crates/kindling-core/src/proto.rs::NetInterface", "crates/kindling-components/src/net.rs::Interface"],
 ]
 
 # Near-copy check: window lines, spacing and the cosine that fails.
@@ -66,10 +67,10 @@ file_types = [
 # Splitting the crate is a design change outside this cleanup.
 # Lower each `max` whenever the crate shrinks.
 line_limits = [
-    { path = "./", max = 70000, reason = "One crate today. Measured 69,206 lines." },
+    { path = "./", max = 55000, reason = "Measured 51,542 lines after extracting components." },
 ]
 file_limits = [
-    { path = "./", max = 99, reason = "One crate today. Measured 99 files, tests in *_test.rs." },
+    { path = "./", max = 99, reason = "Target 99. Measured 106 files after extracting components." },
 ]
 
 # Test files whose timing is the point: speed assertions, clock inputs.
@@ -77,7 +78,7 @@ timing_exempt = [
     "src/proxy/proxy_test",
     "tests/campfire_phase6_test/",
     "tests/donate_and_loader_test/",
-    "tests/fake_tesserax/",
+    "crates/kindling-components/tests/fake_tesserax/",
     "tests/guard_test/",
     "tests/integration_test/",
     "tests/saas_expansion_test/",

@@ -76,6 +76,8 @@ fn find_test_binary(name: &str) -> PathBuf {
     cmd.args([
         "test",
         "--offline",
+        "-p",
+        "kindling-components",
         "--no-run",
         "--test",
         name,

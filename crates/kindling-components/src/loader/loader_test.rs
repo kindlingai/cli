@@ -34,7 +34,7 @@ fn listen_per_os() {
 }
 
 #[test]
-fn min_free_version_gate() {
+fn min_free_gate() {
     assert!(!loader_supports_min_free("0.2.2"));
     assert!(!loader_supports_min_free("0.3.0"));
     assert!(loader_supports_min_free("0.3.1"));

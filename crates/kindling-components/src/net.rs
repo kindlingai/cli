@@ -108,7 +108,7 @@ fn is_inventory_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 /// Interfaces and memlock status in sync wire shape.
-pub(crate) fn to_net_inventory() -> NetInventory {
+pub fn to_net_inventory() -> NetInventory {
     let ifaces = interfaces();
     NetInventory {
         interfaces: ifaces
@@ -221,7 +221,7 @@ fn detect_rdma_devices() -> BTreeMap<String, Vec<String>> {
 }
 
 /// Returns true if `ip` lies inside the IPv4 CIDR `net_ip/prefix`.
-pub(crate) fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
+pub fn ipv4_in_cidr(ip: Ipv4Addr, net_ip: Ipv4Addr, prefix: u8) -> bool {
     if prefix > 32 {
         return false;
     }
@@ -242,7 +242,7 @@ pub(crate) fn is_local_ip(ip: Ipv4Addr, ifaces: &[Interface]) -> bool {
 }
 
 /// Keeps only local-network (or allowed loopback) IPv4 routes.
-pub(crate) fn filter_router_spec(
+pub fn filter_router_spec(
     mut spec: RouterSpec,
     ifaces: &[Interface],
     allow_loopback: bool,

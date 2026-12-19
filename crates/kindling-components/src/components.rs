@@ -1,3 +1,4 @@
+use self::ensure as ensure_component;
 use crate::paths::{Paths, write_atomic};
 use crate::paths::{bin_name, create_mode, is_executable, swap_dir_link};
 use crate::update::{
@@ -14,15 +15,17 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
+use std::future::Future;
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
 use tar::{Archive, Builder, Header};
 
 pub const COMPONENT_TESSERAX: &str = "tesserax";
 pub const COMPONENT_MODEL_LOADER: &str = "model-loader";
 pub const COMPONENT_MENTAT: &str = "mentat";
-pub(crate) const COMPONENT_EXLR8ENC: &str = "exlr8enc";
+pub const COMPONENT_EXLR8ENC: &str = "exlr8enc";
 pub const COMPONENT_REALMARK: &str = "realmark";
 
 pub const ALLOWED_COMPONENTS: &[&str] = &[
@@ -187,7 +190,7 @@ pub fn is_allowed_component_name(name: &str) -> bool {
     )
 }
 
-pub(crate) fn is_valid_component_version(version: &str) -> bool {
+pub fn is_valid_component_version(version: &str) -> bool {
     if version.is_empty()
         || version.len() > 64
         || version == "."
@@ -201,7 +204,7 @@ pub(crate) fn is_valid_component_version(version: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-pub(crate) fn is_supported_component_backend(backend: &str) -> bool {
+pub fn is_supported_component_backend(backend: &str) -> bool {
     matches!(
         backend,
         "cuda" | "rocm" | "metal" | "intel" | "host" | "cpu"
@@ -514,7 +517,7 @@ pub async fn ensure_with_config(
     validate_asset_filenames(&asset)?;
 
     let dest_path = version_dir.join(&asset.bin);
-    if all_target_files_exist(&version_dir, &asset) {
+    if target_files_exist(&version_dir, &asset) {
         let _ = repoint_component_current(paths, name, version);
         return Ok(dest_path);
     }
@@ -579,7 +582,7 @@ pub(crate) fn find_cached_component_bin(version_dir: &Path, name: &str) -> Optio
     None
 }
 
-fn all_target_files_exist(version_dir: &Path, asset: &ComponentAsset) -> bool {
+fn target_files_exist(version_dir: &Path, asset: &ComponentAsset) -> bool {
     asset
         .target_files()
         .iter()
@@ -827,6 +830,32 @@ fn extract_tarball_binaries(
     }
 
     Ok(hashes)
+}
+
+pub trait ComponentResolver: Send + Sync {
+    fn ensure_component<'a>(
+        &'a self,
+        portal_url: &'a str,
+        paths: &'a Paths,
+        name: &'a str,
+        version: &'a str,
+        backend: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<PathBuf, ComponentError>> + Send + 'a>>;
+}
+
+pub struct DefaultComponentResolver;
+
+impl ComponentResolver for DefaultComponentResolver {
+    fn ensure_component<'a>(
+        &'a self,
+        portal_url: &'a str,
+        paths: &'a Paths,
+        name: &'a str,
+        version: &'a str,
+        backend: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<PathBuf, ComponentError>> + Send + 'a>> {
+        Box::pin(ensure_component(portal_url, paths, name, version, backend))
+    }
 }
 
 mod installed;
