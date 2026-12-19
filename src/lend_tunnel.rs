@@ -24,12 +24,12 @@ async fn connect(
         .0)
 }
 
-pub(crate) async fn run_tunnel(
+pub async fn run_tunnel(
     relay_url: String,
     session: String,
     label: String,
     token: String,
-    port: u16,
+    target: String,
 ) {
     crate::ws::ensure_rustls_provider();
     let base = relay_url.trim_end_matches('/');
@@ -62,7 +62,7 @@ pub(crate) async fn run_tunnel(
                                     && conn.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
                                 {
                                     let url = format!("{base}/data?{query}&conn={conn}");
-                                    tokio::spawn(forward(url, token.clone(), port));
+                                    tokio::spawn(forward(url, token.clone(), target.clone()));
                                 }
                             }
                             None | Some(Err(_) | Ok(Message::Close(_))) => break,
@@ -79,9 +79,9 @@ pub(crate) async fn run_tunnel(
     }
 }
 
-async fn forward(url: String, token: String, port: u16) -> anyhow::Result<()> {
+async fn forward(url: String, token: String, target: String) -> anyhow::Result<()> {
     let socket = connect(&url, &token).await?;
-    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await?;
+    let mut tcp = TcpStream::connect(target).await?;
     let (mut read, mut write) = tcp.split();
     let (mut sink, mut stream) = socket.split();
     let upload = async {

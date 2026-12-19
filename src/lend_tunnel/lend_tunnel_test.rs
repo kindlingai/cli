@@ -47,7 +47,7 @@ async fn relay_reconnect_keeps_data_open() {
         "ls_0123456789abcdef".into(),
         "spark-abc234".into(),
         "test-token".into(),
-        port,
+        format!("127.0.0.1:{port}"),
     ));
     timeout(Duration::from_secs(5), async {
         let mut control = accept(&relay, CONTROL).await;
