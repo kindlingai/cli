@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recipes_cli_mock() {
-    let base = temp_dir("recipes");
+    let base = temp_state_dir("recipes");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let tesserax = fake_tesserax_bin();
@@ -181,7 +181,7 @@ async fn recipes_cli_mock() {
 
 #[test]
 fn fetch_git_history() {
-    let base = temp_dir("recipes-git");
+    let base = temp_state_dir("recipes-git");
     let repo_dir = base.join("repo");
     let state_dir = base.join("state");
     fs::create_dir_all(repo_dir.join("demo/rtx-5090/1x/exlr8")).unwrap();
@@ -244,7 +244,7 @@ fn fetch_git_history() {
 
 #[test]
 fn models_cli_commands() {
-    let base = temp_dir("models-doc");
+    let base = temp_state_dir("models-doc");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let tesserax = fake_tesserax_bin();

@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_serve_lifecycle() {
-    let base = temp_dir("daemon");
+    let base = temp_state_dir("daemon");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let proxy_port = pick_free_port();
@@ -254,7 +254,7 @@ async fn daemon_serve_lifecycle() {
 
 #[tokio::test]
 async fn bare_run_compatible() {
-    let base = temp_dir("run-compat");
+    let base = temp_state_dir("run-compat");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let proxy_port = pick_free_port();
@@ -300,7 +300,7 @@ async fn bare_run_compatible() {
 
 #[test]
 fn one_shot_run() {
-    let base = temp_dir("run-oneshot");
+    let base = temp_state_dir("run-oneshot");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let tesserax = fake_tesserax_bin();
@@ -330,7 +330,7 @@ fn one_shot_run() {
 #[cfg(target_os = "linux")]
 #[test]
 fn logs_suggest_foreground() {
-    let dir = temp_dir("no-journal");
+    let dir = temp_state_dir("no-journal");
     let out = Command::new(kindling_bin())
         .args(["logs", "--state-dir"])
         .arg(&dir)
@@ -347,7 +347,7 @@ fn logs_suggest_foreground() {
 
 #[test]
 fn detach_rejects_nonloopback() {
-    let state_dir = temp_dir("lan");
+    let state_dir = temp_state_dir("lan");
     let out = Command::new(kindling_bin())
         .arg("serve")
         .arg(state_dir.join("missing.toml"))
@@ -364,7 +364,7 @@ fn detach_rejects_nonloopback() {
 
 #[test]
 fn detach_keeps_profile() {
-    let base = temp_dir("detach-profile");
+    let base = temp_state_dir("detach-profile");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let log = base.join("argv.log");
@@ -433,7 +433,7 @@ fn detach_keeps_profile() {
 
 #[test]
 fn detached_live_realtime() {
-    let base = temp_dir("detach-live");
+    let base = temp_state_dir("detach-live");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let log = base.join("argv.log");
@@ -485,7 +485,7 @@ fn detached_live_realtime() {
 
 #[test]
 fn foreground_checks_fit() {
-    let base = temp_dir("preflight");
+    let base = temp_state_dir("preflight");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let log = base.join("argv.log");
@@ -544,7 +544,7 @@ fn foreground_checks_fit() {
 
 #[test]
 fn linked_rejects_flags() {
-    let base = temp_dir("portal-reject");
+    let base = temp_state_dir("portal-reject");
     let state_dir = base.join("state");
     fs::create_dir_all(&state_dir).unwrap();
     fs::write(state_dir.join("token"), "kdm_linked_test\n").unwrap();
@@ -578,7 +578,7 @@ fn linked_rejects_flags() {
 
 #[test]
 fn v2_run_resolves() {
-    let base = temp_dir("v2-run");
+    let base = temp_state_dir("v2-run");
     let repo = v2_repo(&base);
     let new = [("FAKE_VERSION", "v0.8.5")];
     let git = |args: &[&str]| {
@@ -714,7 +714,7 @@ async fn wait_running(state_dir: &std::path::Path) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_daemon_serve() {
-    let base = temp_dir("v2-daemon");
+    let base = temp_state_dir("v2-daemon");
     let repo = v2_repo(&base);
     fs::write(repo.join("index.v2.json"), MOCK_INDEX_V2).unwrap();
     let state_dir = base.join("state");

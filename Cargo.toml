@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands", "crates/kindling-app"]
+members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands", "crates/kindling-app", "crates/kindling-testkit"]
 
 [package]
 name = "kindling"
@@ -45,6 +45,9 @@ tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 toml = "0.8"
+
+[dev-dependencies]
+kindling-testkit = { path = "crates/kindling-testkit" }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "user", "fs", "hostname", "net", "term"] }
