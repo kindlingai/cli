@@ -402,7 +402,7 @@ impl Supervisor {
             tokio::select! {
                 _ = shutdown.changed() => break,
                 _ = interval.tick() => {
-                    if let Err(err) = manager.tick(self.server_now_ms() / 1000).await {
+                    if let Err(err) = manager.tick(self.server_now_ms() / 1000, crate::machine::host_available_bytes()).await {
                         eprintln!("kindling: lending: {err}");
                     }
                 }
