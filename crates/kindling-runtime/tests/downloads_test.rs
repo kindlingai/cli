@@ -4,14 +4,12 @@
 use kindling_core::paths::{InstallMode, Paths};
 use kindling_runtime::downloads::{DownloadManager, DownloadPin, LocationState};
 use kindling_runtime::guard::{DiskReader, scan_weights_dir};
-use serde_json::Value;
+use kindling_testkit::{fake_tesserax_bin, temp_state_dir};
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -19,62 +17,11 @@ const REPO: &str = "owner/name";
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";
 const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static FAKE_TESSERAX_BIN: LazyLock<PathBuf> = LazyLock::new(build_fake_tesserax);
-
 struct PlentyOfDisk;
 impl DiskReader for PlentyOfDisk {
     fn disk_free_bytes(&self, _path: &Path) -> u64 {
         u64::MAX / 2
     }
-}
-
-fn temp_state_dir(prefix: &str) -> PathBuf {
-    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-dl-test-{prefix}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp state dir");
-    dir
-}
-
-fn fake_tesserax_bin() -> PathBuf {
-    FAKE_TESSERAX_BIN.clone()
-}
-
-fn build_fake_tesserax() -> PathBuf {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let mut cmd = Command::new(&cargo);
-    cmd.args([
-        "test",
-        "--offline",
-        "-p",
-        "kindling-components",
-        "--no-run",
-        "--test",
-        "fake_tesserax",
-        "--message-format=json",
-    ])
-    .current_dir(env!("CARGO_MANIFEST_DIR"));
-    if cfg!(not(debug_assertions)) {
-        cmd.arg("--release");
-    }
-    let output = cmd.output().expect("invoke cargo to locate fake_tesserax");
-    assert!(output.status.success(), "building fake_tesserax failed");
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if val.get("reason").and_then(|v| v.as_str()) == Some("compiler-artifact")
-            && val["target"]["name"].as_str() == Some("fake_tesserax")
-            && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
-        {
-            return PathBuf::from(exe);
-        }
-    }
-    panic!("fake_tesserax executable not found");
 }
 
 fn wrapper(dir: &Path, envs: &[(&str, &str)]) -> PathBuf {

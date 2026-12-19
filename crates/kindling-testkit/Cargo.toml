@@ -1,0 +1,10 @@
+[package]
+name = "kindling-testkit"
+version = "0.7.8"
+edition = "2024"
+description = "Shared helpers for Kindling integration tests"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+serde_json = "1"

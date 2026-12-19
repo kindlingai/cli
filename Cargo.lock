@@ -976,6 +976,7 @@ dependencies = [
  "kindling-core",
  "kindling-daemon",
  "kindling-runtime",
+ "kindling-testkit",
  "nix",
  "reqwest",
  "serde",
@@ -1036,6 +1037,7 @@ dependencies = [
  "kindling-core",
  "kindling-daemon",
  "kindling-runtime",
+ "kindling-testkit",
  "libc",
  "nix",
  "rand 0.9.5",
@@ -1116,6 +1118,7 @@ dependencies = [
  "kindling-components",
  "kindling-core",
  "kindling-runtime",
+ "kindling-testkit",
  "multer",
  "nix",
  "rand 0.9.5",
@@ -1139,6 +1142,7 @@ dependencies = [
  "http",
  "kindling-components",
  "kindling-core",
+ "kindling-testkit",
  "rand 0.9.5",
  "reqwest",
  "semver",
@@ -1146,6 +1150,13 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "kindling-testkit"
+version = "0.7.8"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

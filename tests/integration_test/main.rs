@@ -15,86 +15,17 @@ use kindling::proto::{
     DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, SyncResponse,
 };
 use kindling::recipe::validate_recipe;
+use kindling_testkit::{fake_tesserax_bin, pick_free_port, temp_state_dir};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
-
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn temp_state_dir(prefix: &str) -> PathBuf {
-    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("kindling-test-{prefix}-{}-{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp state dir");
-    dir
-}
-
-fn pick_free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-static FAKE_TESSERAX_BIN: OnceLock<PathBuf> = OnceLock::new();
-
-fn fake_tesserax_bin() -> PathBuf {
-    FAKE_TESSERAX_BIN
-        .get_or_init(|| {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let mut cmd = Command::new(&cargo);
-            cmd.args([
-                "test",
-                "--offline",
-                "-p",
-                "kindling-components",
-                "--no-run",
-                "--test",
-                "fake_tesserax",
-                "--message-format=json",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-            if cfg!(not(debug_assertions)) {
-                cmd.arg("--release");
-            }
-
-            let output = cmd.output().expect("invoke cargo to locate fake_tesserax");
-            assert!(
-                output.status.success(),
-                "building fake_tesserax failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                let Ok(val) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
-                if val.get("reason").and_then(|v| v.as_str()) == Some("compiler-artifact")
-                    && val
-                        .get("target")
-                        .and_then(|t| t.get("name"))
-                        .and_then(|v| v.as_str())
-                        == Some("fake_tesserax")
-                    && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
-                {
-                    return PathBuf::from(exe);
-                }
-            }
-            panic!("fake_tesserax executable not found in cargo JSON output");
-        })
-        .clone()
-}
 
 #[derive(Clone)]
 struct FakePortalState {

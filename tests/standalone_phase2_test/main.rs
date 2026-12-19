@@ -8,6 +8,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use kindling::control::is_socket_reachable;
+use kindling_testkit::{fake_tesserax_bin, pick_free_port, temp_state_dir};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::convert::Infallible;
@@ -16,79 +17,14 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::TcpListener;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
-static FAKE_TESSERAX_BIN: OnceLock<PathBuf> = OnceLock::new();
-
-fn temp_dir(label: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    // Short path keeps control.sock within sun_path limits.
-    let dir = std::env::temp_dir().join(format!("kd-p2-{label}-{}-{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
-fn pick_free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn kindling_bin() -> &'static str {
     env!("CARGO_BIN_EXE_kindling")
-}
-
-fn fake_tesserax_bin() -> PathBuf {
-    FAKE_TESSERAX_BIN
-        .get_or_init(|| {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let mut cmd = Command::new(&cargo);
-            cmd.args([
-                "test",
-                "--offline",
-                "-p",
-                "kindling-components",
-                "--no-run",
-                "--test",
-                "fake_tesserax",
-                "--message-format=json",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-            if cfg!(not(debug_assertions)) {
-                cmd.arg("--release");
-            }
-            let output = cmd.output().expect("locate fake_tesserax");
-            assert!(
-                output.status.success(),
-                "building fake_tesserax failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                let Ok(val) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
-                if val.get("reason").and_then(|v| v.as_str()) == Some("compiler-artifact")
-                    && val
-                        .get("target")
-                        .and_then(|t| t.get("name"))
-                        .and_then(|v| v.as_str())
-                        == Some("fake_tesserax")
-                    && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
-                {
-                    return PathBuf::from(exe);
-                }
-            }
-            panic!("fake_tesserax executable not found");
-        })
-        .clone()
 }
 
 struct ChildGuard(Child);

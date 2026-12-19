@@ -28,29 +28,16 @@ use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::UpdateSpec;
 use kindling_daemon::proxy::IdleTracker;
 use kindling_runtime::supervisor::Supervisor;
+use kindling_testkit::temp_state_dir;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tar::{Builder, Header};
 use tokio::sync::watch;
-
-static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-fn temp_state_dir(prefix: &str) -> PathBuf {
-    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-update-test-{prefix}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp state dir");
-    dir
-}
 
 fn state_with_versions(prefix: &str, versions: &[&str], current: &str) -> (PathBuf, Paths) {
     let root = temp_state_dir(prefix);

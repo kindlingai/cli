@@ -16,6 +16,7 @@ use kindling::components::{
 };
 use kindling::paths::{InstallMode, Paths};
 use kindling::update::ReleaseKeyring;
+use kindling_testkit::{fake_tesserax_bin, temp_state_dir};
 use reqwest::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -25,73 +26,12 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-static FAKE_TESSERAX_BIN: OnceLock<PathBuf> = OnceLock::new();
-
-fn temp_dir(label: &str) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kindling-bench-test-{label}-{}-{n}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
 fn kindling_bin() -> &'static str {
     env!("CARGO_BIN_EXE_kindling")
-}
-
-fn fake_tesserax_bin() -> PathBuf {
-    FAKE_TESSERAX_BIN
-        .get_or_init(|| {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let mut cmd = Command::new(&cargo);
-            cmd.args([
-                "test",
-                "--offline",
-                "-p",
-                "kindling-components",
-                "--no-run",
-                "--test",
-                "fake_tesserax",
-                "--message-format=json",
-            ])
-            .current_dir(env!("CARGO_MANIFEST_DIR"));
-            if cfg!(not(debug_assertions)) {
-                cmd.arg("--release");
-            }
-            let output = cmd.output().expect("locate fake_tesserax");
-            assert!(
-                output.status.success(),
-                "building fake_tesserax failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                let Ok(val) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
-                if val.get("reason").and_then(|v| v.as_str()) == Some("compiler-artifact")
-                    && val
-                        .get("target")
-                        .and_then(|t| t.get("name"))
-                        .and_then(|v| v.as_str())
-                        == Some("fake_tesserax")
-                    && let Some(exe) = val.get("executable").and_then(|v| v.as_str())
-                {
-                    return PathBuf::from(exe);
-                }
-            }
-            panic!("fake_tesserax executable not found");
-        })
-        .clone()
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -255,7 +195,7 @@ fn is_pid_alive(pid: i32) -> bool {
 
 #[tokio::test]
 async fn installs_signed_realmark() {
-    let root = temp_dir("signed-realmark");
+    let root = temp_state_dir("signed-realmark");
     let paths = Paths::with_root(root.join("state"), InstallMode::User);
     paths.ensure_layout().unwrap();
 
@@ -378,7 +318,7 @@ async fn installs_signed_realmark() {
 
 #[test]
 fn recipe_mode_artifacts() {
-    let root = temp_dir("recipe-mode");
+    let root = temp_state_dir("recipe-mode");
     let state_dir = root.join("state");
     let (recipe_path, recipe_toml) = write_recipe_file(&root, "bench-demo");
     let mock_realmark = write_mock_realmark(&root);
@@ -516,7 +456,7 @@ fn recipe_mode_artifacts() {
 
 #[tokio::test]
 async fn endpoint_mode_works() {
-    let root = temp_dir("endpoint-mode");
+    let root = temp_state_dir("endpoint-mode");
     let state_dir = root.join("state");
     let mock_realmark = write_mock_realmark(&root);
 
@@ -612,7 +552,7 @@ async fn endpoint_mode_works() {
 
 #[test]
 fn partial_still_reports() {
-    let root = temp_dir("partial-fail");
+    let root = temp_state_dir("partial-fail");
     let state_dir = root.join("state");
     let (recipe_path, _) = write_recipe_file(&root, "partial-demo");
     let mock_realmark = write_mock_realmark(&root);
