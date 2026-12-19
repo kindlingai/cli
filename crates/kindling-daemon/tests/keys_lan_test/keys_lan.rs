@@ -56,95 +56,54 @@ pub async fn public_health(ctx: &ProxyContext, lan_peer: SocketAddr) {
     );
 }
 
+async fn unauthorized(resp: http::Response<kindling_daemon::proxy::ProxyBody>) {
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(body.is_empty(), "401 response must have empty body");
+}
+
 pub async fn reject_invalid(ctx: &ProxyContext, lan_peer: SocketAddr) {
-    // Missing key: empty 401 without CORS headers.
     let missing = proxy_get(ctx, lan_peer, "/v1/models", &[]).await;
-    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
     assert!(
         missing
             .headers()
             .get("access-control-allow-origin")
             .is_none()
     );
-    let missing_body = missing.into_body().collect().await.unwrap().to_bytes();
-    assert!(missing_body.is_empty(), "401 response must have empty body");
-
-    // Wrong key -> 401 with empty body.
-    let wrong = handle_request(
-        ctx.clone(),
-        lan_peer,
-        empty_req(
-            Method::POST,
-            "/v1/chat/completions",
-            &[("authorization", "Bearer kd_wrong_secret")],
-        ),
-    )
-    .await;
-    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        wrong
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .is_empty()
-    );
+    unauthorized(missing).await;
+    let headers = [("authorization", "Bearer kd_wrong_secret")];
+    let wrong = empty_req(Method::POST, "/v1/chat/completions", &headers);
+    unauthorized(handle_request(ctx.clone(), lan_peer, wrong).await).await;
 }
 
 pub async fn accept_headers(ctx: &ProxyContext, lan_peer: SocketAddr, secret: &str) {
-    // Valid Bearer key -> 200.
-    let ok_bearer = proxy_get(
-        ctx,
-        lan_peer,
-        "/v1/models",
-        &[("authorization", &format!("Bearer {secret}"))],
-    )
-    .await;
-    assert_eq!(ok_bearer.status(), StatusCode::OK);
-
-    // Valid x-api-key -> 200.
-    let ok_xapi = proxy_get(ctx, lan_peer, "/v1/models", &[("x-api-key", secret)]).await;
-    assert_eq!(ok_xapi.status(), StatusCode::OK);
+    let bearer = format!("Bearer {secret}");
+    for header in [("authorization", bearer.as_str()), ("x-api-key", secret)] {
+        let response = proxy_get(ctx, lan_peer, "/v1/models", &[header]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{}", header.0);
+    }
 }
 
 pub async fn revoke_key(ctx: &ProxyContext, lan_peer: SocketAddr, secret: &str) {
-    // Revoke key -> 401 empty body.
     configure_proxy(ctx, "0.0.0.0", 8080, vec![], vec![]).await;
-    let revoked = proxy_get(
-        ctx,
-        lan_peer,
-        "/v1/models",
-        &[("authorization", &format!("Bearer {secret}"))],
-    )
-    .await;
-    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        revoked
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .is_empty()
-    );
+    let bearer = format!("Bearer {secret}");
+    let headers = [("authorization", bearer.as_str())];
+    unauthorized(proxy_get(ctx, lan_peer, "/v1/models", &headers).await).await;
 }
 
 pub async fn allow_loopback(ctx: &ProxyContext) {
-    // Loopback mode allows unauthenticated and invalid-key requests.
     configure_proxy(ctx, "127.0.0.1", 8080, vec![], vec![]).await;
-    let lb_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50001);
-    let lb_no_key = proxy_get(ctx, lb_peer, "/v1/models", &[]).await;
-    assert_eq!(lb_no_key.status(), StatusCode::OK);
+    let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50001);
+    for headers in [&[][..], &[("authorization", "Bearer kd_invalid")]] {
+        let response = proxy_get(ctx, peer, "/v1/models", headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+}
 
-    let lb_bad_key = proxy_get(
-        ctx,
-        lb_peer,
-        "/v1/models",
-        &[("authorization", "Bearer kd_invalid")],
-    )
-    .await;
-    assert_eq!(lb_bad_key.status(), StatusCode::OK);
+fn chat(client: &Client, port: u16) -> reqwest::RequestBuilder {
+    client
+        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .json(&json!({"model":"rebind-model","messages":[]}))
 }
 
 async fn wait_proxy(ctx: &ProxyContext, client: &Client, port1: u16, secret1: &str) {
@@ -189,21 +148,14 @@ pub async fn check_keyless(client: &Client, port1: u16) {
         .unwrap();
     assert_eq!(h.status().as_u16(), 200);
 
-    let unauth = client
-        .post(format!("http://127.0.0.1:{port1}/v1/chat/completions"))
-        .json(&json!({"model": "rebind-model", "messages": []}))
-        .send()
-        .await
-        .unwrap();
+    let unauth = chat(client, port1).send().await.unwrap();
     assert_eq!(unauth.status().as_u16(), 401);
     assert!(unauth.bytes().await.unwrap().is_empty());
 }
 
 pub async fn check_xapi(client: &Client, port1: u16, secret2: &str) {
-    let r2 = client
-        .post(format!("http://127.0.0.1:{port1}/v1/chat/completions"))
+    let r2 = chat(client, port1)
         .header("x-api-key", secret2)
-        .json(&json!({"model": "rebind-model", "messages": []}))
         .send()
         .await
         .unwrap();
@@ -228,10 +180,8 @@ pub async fn check_revoked(
     // Revoked k2 gets 401, k1 still works.
     configure_proxy(ctx, "0.0.0.0", port1, vec![k1.clone()], vec![inst.clone()]).await;
 
-    let r2_revoked = client
-        .post(format!("http://127.0.0.1:{port1}/v1/chat/completions"))
+    let r2_revoked = chat(client, port1)
         .header("x-api-key", secret2)
-        .json(&json!({"model": "rebind-model", "messages": []}))
         .send()
         .await
         .unwrap();
@@ -271,12 +221,7 @@ pub async fn rebind_loopback(
 
 pub async fn check_rebind(client: &Client, port2: u16, pid_before: &str, secret1: &str) {
     // Unauthenticated request on loopback succeeds with exact same instance PID.
-    let r_lb_unauth = client
-        .post(format!("http://127.0.0.1:{port2}/v1/chat/completions"))
-        .json(&json!({"model": "rebind-model", "messages": []}))
-        .send()
-        .await
-        .unwrap();
+    let r_lb_unauth = chat(client, port2).send().await.unwrap();
     assert_eq!(r_lb_unauth.status().as_u16(), 200);
     let pid_after = r_lb_unauth
         .headers()
@@ -291,10 +236,8 @@ pub async fn check_rebind(client: &Client, port2: u16, pid_before: &str, secret1
     let _ = r_lb_unauth.bytes().await.unwrap();
 
     // Loopback mode STILL attributes valid keys in `by_key`.
-    let r_lb_key = client
-        .post(format!("http://127.0.0.1:{port2}/v1/chat/completions"))
+    let r_lb_key = chat(client, port2)
         .bearer_auth(secret1)
-        .json(&json!({"model": "rebind-model", "messages": []}))
         .send()
         .await
         .unwrap();
@@ -314,26 +257,16 @@ pub async fn check_buckets(ctx: &ProxyContext, k1: &ApiKeyEntry, k2: &ApiKeyEntr
 
 pub async fn check_bearer(client: &Client, port1: u16, secret1: &str) -> String {
     // Both key styles work, stripped upstream, PID recorded.
-    let r1 = client
-        .post(format!("http://127.0.0.1:{port1}/v1/chat/completions"))
+    let r1 = chat(client, port1)
         .bearer_auth(secret1)
-        .json(&json!({"model": "rebind-model", "messages": []}))
         .send()
         .await
         .unwrap();
     assert_eq!(r1.status().as_u16(), 200);
-    assert_eq!(
-        r1.headers()
-            .get("x-saw-x-api-key")
-            .and_then(|v| v.to_str().ok()),
-        Some("false")
-    );
-    assert_eq!(
-        r1.headers()
-            .get("x-auth-internal")
-            .and_then(|v| v.to_str().ok()),
-        Some("true")
-    );
+    for (name, value) in [("x-saw-x-api-key", "false"), ("x-auth-internal", "true")] {
+        let header = r1.headers().get(name).and_then(|v| v.to_str().ok());
+        assert_eq!(header, Some(value), "{name}");
+    }
     let pid_before = r1
         .headers()
         .get("x-fake-pid")

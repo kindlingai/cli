@@ -138,42 +138,32 @@ pub async fn check_embedding(client: &Client, base: &str) {
     assert_eq!(body["model"], "embed-model");
 }
 
-pub async fn check_transcription(client: &Client, base: &str) {
-    // transcribe -> /v1/audio/transcriptions (multipart)
-    let boundary = "----KindlingTranscribeTest";
-    let mp = build_multipart_body(
-        boundary,
-        &[
-            ("file", Some("clip.wav"), b"RIFF0000WAVE"),
-            ("model", None, b"asr-model"),
-        ],
+pub async fn check_audio(client: &Client, base: &str) {
+    let asr = (
+        "/v1/audio/transcriptions",
+        "----KindlingTranscribeTest",
+        "clip.wav",
+        "asr-model",
     );
-    let resp = post_multipart(
-        client,
-        &format!("{base}/v1/audio/transcriptions"),
-        boundary,
-        mp,
-    )
-    .await;
-    assert_model(&resp, "asr-model");
-    let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["model"], "asr-model");
-}
-
-pub async fn check_diarization(client: &Client, base: &str) {
-    // diarize -> /v1/diarize (multipart)
-    let boundary = "----KindlingDiarizeTest";
-    let mp = build_multipart_body(
-        boundary,
-        &[
-            ("file", Some("call.wav"), b"RIFF0000WAVE"),
-            ("model", None, b"diarize-model"),
-        ],
+    let diarize = (
+        "/v1/diarize",
+        "----KindlingDiarizeTest",
+        "call.wav",
+        "diarize-model",
     );
-    let resp = post_multipart(client, &format!("{base}/v1/diarize"), boundary, mp).await;
-    assert_model(&resp, "diarize-model");
-    let body: Value = resp.json().await.unwrap();
-    assert_eq!(body["model"], "diarize-model");
+    for (route, boundary, file, model) in [asr, diarize] {
+        let mp = build_multipart_body(
+            boundary,
+            &[
+                ("file", Some(file), b"RIFF0000WAVE"),
+                ("model", None, model.as_bytes()),
+            ],
+        );
+        let resp = post_multipart(client, &format!("{base}{route}"), boundary, mp).await;
+        assert_model(&resp, model);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["model"], model);
+    }
 }
 
 pub async fn check_image(client: &Client, base: &str) {

@@ -6,8 +6,7 @@ async fn six_routes_recorded() {
     with_models(Scenario::Six, async |client, base, _, metrics| {
         check_chat(client, base).await;
         check_embedding(client, base).await;
-        check_transcription(client, base).await;
-        check_diarization(client, base).await;
+        check_audio(client, base).await;
         check_image(client, base).await;
         check_speech(client, base).await;
         check_routes(metrics).await;
