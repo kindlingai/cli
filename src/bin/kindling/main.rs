@@ -51,8 +51,8 @@ use kindling::local_state::{
 };
 use kindling::logs;
 use kindling::machine::{
-    P2pEnv, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
-    fallback_native_probe, probe_machine, resolve_v2,
+    P2pEnv, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
+    fallback_native_probe, probe_machine, resolve_v2, resolve_v2_toml,
 };
 use kindling::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -79,9 +79,9 @@ use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
 use kindling::recipe::LIVE_WORKLOAD;
 use kindling::recipe::{is_valid_model_name, parse_knobs};
 use kindling::recipes_cli::{
-    ListFilters, check_recipe_path, fetch_entry_recipe_toml, fetch_index, fetch_index_v2,
-    fetch_recipe_folder, filter_recipes, find_recipe, is_bare_id, list_v2, resolve_recipe_target,
-    run_recipe_size, v2_target,
+    ListFilters, ResolvedRecipe, V2Target, check_recipe_path, fetch_entry_recipe_toml, fetch_index,
+    fetch_index_v2, fetch_recipe_folder, filter_recipes, find_recipe, is_bare_id, list_v2,
+    resolve_recipe_target, run_recipe_size, v2_target,
 };
 use kindling::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use kindling::sync::run_control_with;

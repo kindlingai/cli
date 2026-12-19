@@ -74,7 +74,7 @@ fn main() {
                 .unwrap_or_else(|_| kindling_components::tesserax_version().into())
         ),
         "machine" => cmd_machine(),
-        "recipe" => cmd_recipe(variant.as_deref()),
+        "recipe" => cmd_recipe(variant.as_deref(), args[i..].contains(&"--json".into())),
         "size" => cmd_size(recipe_dir.as_deref()),
         "fetch" => cmd_fetch(recipe_dir.as_deref()),
         "tune" => {
@@ -132,8 +132,8 @@ fn cmd_machine() {
     println!("{default}");
 }
 
-/// Canned v2 `recipe --json`. `FAKE_RECIPE_FITS=0` fits nothing.
-fn cmd_recipe(variant: Option<&str>) {
+/// Canned v2 `recipe [--json]`. `FAKE_RECIPE_FITS=0` fits nothing.
+fn cmd_recipe(variant: Option<&str>, as_json: bool) {
     if let Ok(ms) = std::env::var("FAKE_RECIPE_DELAY_MS") {
         std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
     }
@@ -143,8 +143,20 @@ fn cmd_recipe(variant: Option<&str>) {
     }
     let fits = std::env::var("FAKE_RECIPE_FITS").as_deref() != Ok("0");
     let variant = variant.unwrap_or("bit400");
+    if !as_json {
+        // The resolved recipe as TOML, like the engine.
+        let hf = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
+        println!(
+            "# class: cuda-sm_12x-128g\n# variant: {variant} (default)\nname = \"demo\"\n\n\
+             [serve]\nserved_model_name = \"demo\"\ntask = \"generate\"\n\n\
+             [weights]\nhf = \"{hf}\""
+        );
+        return;
+    }
     let chosen = json!({
         "variant": variant, "label": "EXLR8", "role": "default", "kv_dtype": "fp8",
+        "slots": 4, "kv_cache_tokens": 65536, "max_model_len": 32768,
+        "need_bytes": 2u64 << 30,
         "layers": [
             {"doc": "model", "path": "base", "source": "model"},
             {"doc": "official", "path": "cuda/sm_12*", "source": "measured"}

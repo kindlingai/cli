@@ -510,6 +510,10 @@ pub struct V2Chosen {
     pub variant: String,
     pub role: Option<String>,
     pub kv_dtype: Option<String>,
+    pub slots: Option<u64>,
+    pub kv_cache_tokens: Option<u64>,
+    pub max_model_len: Option<u64>,
+    pub need_bytes: Option<u64>,
     pub layers: Vec<V2Layer>,
 }
 
@@ -567,6 +571,31 @@ pub async fn resolve_v2(
     variant: Option<&str>,
     slots: Option<u64>,
 ) -> Result<V2Pick> {
+    let out = engine_recipe(tesserax_bin, paths, recipe, variant, slots, true).await?;
+    serde_json::from_slice(&out).context("failed to parse tesserax recipe JSON")
+}
+
+/// The engine's resolved v2 recipe as standalone TOML.
+pub async fn resolve_v2_toml(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    recipe: &str,
+    variant: &str,
+    slots: Option<u64>,
+) -> Result<String> {
+    let out = engine_recipe(tesserax_bin, paths, recipe, Some(variant), slots, false).await?;
+    String::from_utf8(out).context("tesserax recipe output was not valid UTF-8")
+}
+
+/// Stdout of `tesserax --recipe <recipe> recipe [--json]`.
+async fn engine_recipe(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    recipe: &str,
+    variant: Option<&str>,
+    slots: Option<u64>,
+    json: bool,
+) -> Result<Vec<u8>> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(recipe);
     if let Some(v) = variant {
@@ -575,10 +604,11 @@ pub async fn resolve_v2(
     if let Some(n) = slots {
         cmd.arg("--slots").arg(n.to_string());
     }
-    cmd.arg("recipe")
-        .arg("--json")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
+    cmd.arg("recipe");
+    if json {
+        cmd.arg("--json");
+    }
+    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
     let output = cmd
         .output()
@@ -590,7 +620,7 @@ pub async fn resolve_v2(
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    serde_json::from_slice(&output.stdout).context("failed to parse tesserax recipe JSON")
+    Ok(output.stdout)
 }
 
 #[cfg(unix)]
