@@ -9,8 +9,8 @@ use kindling::mentat::{MentatManager, MentatState, validate_mentat_network};
 use kindling::net::Interface;
 use kindling::paths::{InstallMode, Paths};
 use kindling::proto::{
-    ClusterSpec, DesiredInstance, DesiredMentat, DesiredModelLoader, DesiredState, InstanceKnobs,
-    LoaderState, MentatClusterSpec, MentatStatus,
+    ClusterSpec, DesiredInstance, DesiredMentat, DesiredModelLoader, DesiredState, LoaderState,
+    MentatClusterSpec, MentatStatus,
 };
 use kindling::supervisor::validate_cluster_spec;
 use serde_json::Value;
@@ -155,6 +155,65 @@ fn cmd_args(cmd: &TokioCommand) -> Vec<String> {
 #[tokio::test]
 async fn manager_secret_lifecycle() {
     let (root, paths) = temp_paths("mgr-sec");
+    let (mgr, base_spec) = test_manager(&paths);
+    reject_binds(&mgr, &paths, &base_spec).await;
+    let (valid_spec, ctrl_port, http_port) = start_mentat(&mgr).await;
+    let secret_path = check_secrets(&paths, &mgr, ctrl_port, http_port).await;
+    check_disable(&mgr, &secret_path).await;
+    check_revoke(&mgr, &secret_path, valid_spec).await;
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn loader_discovery_argv() {
+    check_discovery_args();
+
+    // Live LoaderManager + MentatManager switch test.
+    let (root, paths) = temp_paths("loader-switch");
+    let (mentat, loader) = attach_managers(&paths).await;
+    let loader_spec = start_static(&paths, &loader).await;
+    switch_discovery(&paths, &mentat, &loader, loader_spec).await;
+    loader.stop().await;
+    mentat.stop().await;
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn mesh_subcommands() {
+    let (root, paths) = temp_paths("cli-mesh");
+    let fake_mentatd = find_test_binary("fake_mentatd");
+    let fake_loader = find_test_binary("fake_model_loader");
+    let (ctrl_port, http_port) = pick_two_distinct_ports();
+    let loader_port = pick_free_port();
+    init_mesh(&root, &paths, ctrl_port, http_port);
+    check_mesh_off(&root);
+    start_mesh(&root, &fake_mentatd);
+    start_mesh_loader(&root, &fake_loader, loader_port, http_port);
+    stop_mesh(&root);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gates_mentat_flags() {
+    assert!(!tesserax_supports_mentat("0.6.11"));
+    assert!(tesserax_supports_mentat("0.6.12"));
+    assert!(tesserax_supports_mentat("v0.6.12"));
+    assert!(tesserax_supports_mentat("0.7.0"));
+    assert!(!tesserax_supports_mentat("not-a-version"));
+    let cluster = mesh_cluster();
+    check_native(&cluster);
+    check_fallback(&cluster);
+    check_ring();
+}
+
+#[test]
+fn proto_stays_compatible() {
+    assert_eq!(PROTOCOL_VERSION, "1");
+    check_legacy();
+    check_redaction();
+}
+
+fn test_manager(paths: &Paths) -> (Arc<MentatManager>, DesiredMentat) {
     let fake_mentatd = find_test_binary("fake_mentatd");
     let resolver = Arc::new(StaticComponentResolver { bin: fake_mentatd });
     let ifaces = mock_lan_ifaces();
@@ -169,30 +228,16 @@ async fn manager_secret_lifecycle() {
         peers: vec![],
         secret: "super-secret-mentat-key-not-link-key".to_string(),
     };
-    assert!(validate_mentat_network(&base_spec, &ifaces, true).is_err());
-    assert!(
-        validate_mentat_network(
-            &DesiredMentat {
-                bind: "203.0.113.5".to_string(),
-                ..base_spec.clone()
-            },
-            &ifaces,
-            true
-        )
-        .is_err()
-    );
-    assert!(
-        validate_mentat_network(
-            &DesiredMentat {
-                bind: "192.168.1.99".to_string(),
-                ..base_spec.clone()
-            },
-            &ifaces,
-            true
-        )
-        .is_err()
-    );
-
+    for bind in ["0.0.0.0", "203.0.113.5", "192.168.1.99"] {
+        let spec = DesiredMentat {
+            bind: bind.to_string(),
+            ..base_spec.clone()
+        };
+        assert!(
+            validate_mentat_network(&spec, &ifaces, true).is_err(),
+            "{bind}"
+        );
+    }
     let mgr = MentatManager::with_deps(
         paths.clone(),
         "http://127.0.0.1:9".to_string(),
@@ -201,14 +246,17 @@ async fn manager_secret_lifecycle() {
         true,
         Arc::new(mock_lan_ifaces),
     );
+    (mgr, base_spec)
+}
 
-    // 1. MentatManager refuses 0.0.0.0 -> Error state, no secret file created.
+async fn reject_binds(mgr: &Arc<MentatManager>, paths: &Paths, base_spec: &DesiredMentat) {
+    // Reject wildcard binding before writing secrets.
     mgr.apply_desired(Some(base_spec.clone())).await;
     assert_eq!(mgr.state().await, MentatState::Error);
     assert!(mgr.control_addr().await.is_none());
     assert!(!paths.mentat_secret_file().exists());
 
-    // 2. MentatManager refuses public off-network bind -> Error state.
+    // Reject wildcard binding before writing secrets.
     mgr.apply_desired(Some(DesiredMentat {
         bind: "8.8.8.8".to_string(),
         ..base_spec.clone()
@@ -216,8 +264,10 @@ async fn manager_secret_lifecycle() {
     .await;
     assert_eq!(mgr.state().await, MentatState::Error);
     assert!(!paths.mentat_secret_file().exists());
+}
 
-    // 3. Drops off-network peers. Secret file 0600, never leaked.
+async fn start_mentat(mgr: &Arc<MentatManager>) -> (DesiredMentat, u16, u16) {
+    // Drops off-network peers. Secret file 0600, never leaked.
     let (ctrl_port, http_port) = pick_two_distinct_ports();
     let valid_spec = DesiredMentat {
         version: "0.28.0".to_string(),
@@ -235,13 +285,7 @@ async fn manager_secret_lifecycle() {
     };
     mgr.apply_desired(Some(valid_spec.clone())).await;
 
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        while mgr.state().await != MentatState::Running {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert_eq!(mgr.state().await, MentatState::Running);
+    wait_mentat(mgr).await;
     assert_eq!(
         mgr.control_addr().await.as_deref(),
         Some(format!("127.0.0.1:{ctrl_port}").as_str())
@@ -250,7 +294,15 @@ async fn manager_secret_lifecycle() {
         mgr.http_url().await.as_deref(),
         Some(format!("http://127.0.0.1:{http_port}").as_str())
     );
+    (valid_spec, ctrl_port, http_port)
+}
 
+async fn check_secrets(
+    paths: &Paths,
+    mgr: &Arc<MentatManager>,
+    ctrl_port: u16,
+    http_port: u16,
+) -> PathBuf {
     let secret_path = paths.mentat_secret_file();
     assert!(secret_path.is_file());
     let mode = fs::metadata(&secret_path).unwrap().permissions().mode() & 0o777;
@@ -278,8 +330,11 @@ async fn manager_secret_lifecycle() {
             peers_seen: 1,
         }
     );
+    secret_path
+}
 
-    // 4. Disable via apply_desired(None) -> stops daemon and deletes secret file.
+async fn check_disable(mgr: &Arc<MentatManager>, secret_path: &Path) {
+    // Disabling stops the daemon and deletes its secret.
     mgr.apply_desired(None).await;
     assert_eq!(mgr.state().await, MentatState::Off);
     assert!(mgr.control_addr().await.is_none());
@@ -287,16 +342,12 @@ async fn manager_secret_lifecycle() {
         !secret_path.exists(),
         "secret file must be deleted on disable"
     );
+}
 
-    // 5. Revoke (401 machine_revoked) stops daemon, deletes secret.
+async fn check_revoke(mgr: &Arc<MentatManager>, secret_path: &Path, valid_spec: DesiredMentat) {
+    // Revoke (401 machine_revoked) stops daemon, deletes secret.
     mgr.apply_desired(Some(valid_spec)).await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        while mgr.state().await != MentatState::Running {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert_eq!(mgr.state().await, MentatState::Running);
+    wait_mentat(mgr).await;
     assert!(secret_path.exists());
 
     mgr.cleanup_on_revoke().await;
@@ -305,19 +356,16 @@ async fn manager_secret_lifecycle() {
         !secret_path.exists(),
         "secret file must be deleted on machine revocation"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
-#[tokio::test]
-async fn loader_discovery_argv() {
+fn check_discovery_args() {
     let store = Path::new("/tmp/loader-store");
     let catalog = Path::new("/tmp/loader-store/catalog.toml");
     let selection = Path::new("/tmp/loader-store/selection.toml");
     let listen: SocketAddrV4 = "192.168.1.10:7762".parse().unwrap();
     let static_peers = vec!["192.168.1.20:7762".to_string()];
 
-    // Pure argv helper: Mentat active -> --discovery mentat --mentat-url ..., no --peers.
+    // Active Mentat replaces static peers.
     let mentat_args = build_loader_serve_args(
         store,
         catalog,
@@ -346,7 +394,7 @@ async fn loader_discovery_argv() {
     assert!(mentat_args.windows(2).any(|w| w == ["--min-free", "5G"]));
     assert!(!mentat_args.iter().any(|a| a == "--peers"));
 
-    // Pure argv helper: Mentat inactive -> --discovery static --peers ..., no --mentat-url.
+    // Inactive Mentat uses static peers.
     let static_args = build_loader_serve_args(
         store,
         catalog,
@@ -368,9 +416,9 @@ async fn loader_discovery_argv() {
             .any(|w| w == ["--peers", "192.168.1.20:7762"])
     );
     assert!(!static_args.iter().any(|a| a == "--mentat-url"));
+}
 
-    // Live LoaderManager + MentatManager switch test.
-    let (root, paths) = temp_paths("loader-switch");
+async fn attach_managers(paths: &Paths) -> (Arc<MentatManager>, Arc<LoaderManager>) {
     let fake_mentatd = find_test_binary("fake_mentatd");
     let fake_loader = find_test_binary("fake_model_loader");
 
@@ -391,7 +439,10 @@ async fn loader_discovery_argv() {
         Arc::new(mock_lan_ifaces),
     );
     loader.attach_mentat(Arc::clone(&mentat)).await;
+    (mentat, loader)
+}
 
+async fn start_static(paths: &Paths, loader: &Arc<LoaderManager>) -> DesiredModelLoader {
     let loader_port = pick_free_port();
     let loader_spec = DesiredModelLoader {
         version: "0.2.0".to_string(),
@@ -433,7 +484,15 @@ async fn loader_discovery_argv() {
             .any(|w| w == ["--peers", "192.168.1.20:7762"])
     );
     assert!(!argv_static.iter().any(|a| a == "--mentat-url"));
+    loader_spec
+}
 
+async fn switch_discovery(
+    paths: &Paths,
+    mentat: &Arc<MentatManager>,
+    loader: &Arc<LoaderManager>,
+    loader_spec: DesiredModelLoader,
+) {
     // Phase B: with Mentat, loader switches to mentat discovery.
     let (ctrl_port, http_port) = pick_two_distinct_ports();
     mentat
@@ -447,17 +506,9 @@ async fn loader_discovery_argv() {
             secret: "loader-switch-secret".to_string(),
         }))
         .await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        while mentat.state().await != MentatState::Running {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert_eq!(mentat.state().await, MentatState::Running);
+    wait_mentat(mentat).await;
 
-    loader
-        .apply_desired(Some(loader_spec.clone()), &instances)
-        .await;
+    loader.apply_desired(Some(loader_spec.clone()), &[]).await;
     let expected_url = format!("http://127.0.0.1:{http_port}");
     let mut saw_mentat = false;
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
@@ -486,21 +537,10 @@ async fn loader_discovery_argv() {
         saw_mentat,
         "loader should switch to --discovery mentat when MentatManager is running"
     );
-
-    loader.stop().await;
-    mentat.stop().await;
-    let _ = fs::remove_dir_all(&root);
 }
 
-#[test]
-fn mesh_subcommands() {
-    let (root, paths) = temp_paths("cli-mesh");
-    let fake_mentatd = find_test_binary("fake_mentatd");
-    let fake_loader = find_test_binary("fake_model_loader");
-    let (ctrl_port, http_port) = pick_two_distinct_ports();
-    let loader_port = pick_free_port();
-
-    // 1. `kindling system mesh init` generates 256-bit 0600 secret + mesh.toml.
+fn init_mesh(root: &Path, paths: &Paths, ctrl_port: u16, http_port: u16) {
+    // Mesh initialization writes private credentials and configuration.
     let out = StdCommand::new(kindling_bin())
         .args([
             "system",
@@ -539,8 +579,10 @@ fn mesh_subcommands() {
     assert!(secret_trimmed.bytes().all(|b| b.is_ascii_hexdigit()));
     let mode = fs::metadata(&secret_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+}
 
-    // 2. `kindling system mesh status --json` before `up` -> state: off.
+fn check_mesh_off(root: &Path) {
+    // Mesh starts in the off state.
     let out = StdCommand::new(kindling_bin())
         .args([
             "system",
@@ -557,8 +599,10 @@ fn mesh_subcommands() {
     assert_eq!(status_off["initialized"], true);
     assert_eq!(status_off["state"], "off");
     assert_eq!(status_off["secret_present"], true);
+}
 
-    // 3. `kindling system mesh up` with fake_mentatd -> running.
+fn start_mesh(root: &Path, fake_mentatd: &Path) {
+    // `kindling system mesh up` with fake_mentatd -> running.
     let out = StdCommand::new(kindling_bin())
         .args([
             "system",
@@ -594,8 +638,10 @@ fn mesh_subcommands() {
     let status_on: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(status_on["state"], "running");
     assert_eq!(status_on["peers_seen"], 1);
+}
 
-    // 4. `loader up` auto-detects standalone Mentat for discovery.
+fn start_mesh_loader(root: &Path, fake_loader: &Path, loader_port: u16, http_port: u16) {
+    // `loader up` auto-detects standalone Mentat for discovery.
     let out = StdCommand::new(kindling_bin())
         .args([
             "system",
@@ -651,8 +697,10 @@ fn mesh_subcommands() {
     let peers_json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(peers_json["discovery"], "mentat");
     assert_eq!(peers_json["peers"].as_array().unwrap().len(), 1);
+}
 
-    // 5. Tear down loader and mesh cleanly.
+fn stop_mesh(root: &Path) {
+    // Tear down loader and mesh cleanly.
     let out = StdCommand::new(kindling_bin())
         .args([
             "system",
@@ -676,19 +724,10 @@ fn mesh_subcommands() {
         .output()
         .expect("run kindling system mesh down");
     assert!(out.status.success());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
-#[test]
-fn gates_mentat_flags() {
-    assert!(!tesserax_supports_mentat("0.6.11"));
-    assert!(tesserax_supports_mentat("0.6.12"));
-    assert!(tesserax_supports_mentat("v0.6.12"));
-    assert!(tesserax_supports_mentat("0.7.0"));
-    assert!(!tesserax_supports_mentat("not-a-version"));
-
-    let cluster = ClusterSpec {
+fn mesh_cluster() -> ClusterSpec {
+    ClusterSpec {
         run_id: "run000000001".to_string(),
         rank: 0,
         peers: vec!["127.0.0.1:29500".into(), "127.0.0.1:29501".into()],
@@ -701,12 +740,14 @@ fn gates_mentat_flags() {
             shape: Some("ring".to_string()),
             peer_port: Some(29510),
         }),
-    };
+    }
+}
 
+fn check_native(cluster: &ClusterSpec) {
     // 0.6.12 with Mentat running uses native `--mentat` flags.
-    assert!(use_mentat_cluster(&cluster, Some("127.0.0.1:6379"), "0.6.12").is_some());
+    assert!(use_mentat_cluster(cluster, Some("127.0.0.1:6379"), "0.6.12").is_some());
     let mut cmd_mentat = TokioCommand::new("tesserax");
-    append_cluster_flags(&mut cmd_mentat, &cluster, Some("127.0.0.1:6379"), "0.6.12");
+    append_cluster_flags(&mut cmd_mentat, cluster, Some("127.0.0.1:6379"), "0.6.12");
     let args_mentat = cmd_args(&cmd_mentat);
     assert_eq!(
         args_mentat,
@@ -728,11 +769,13 @@ fn gates_mentat_flags() {
     assert!(!args_mentat.contains(&"--rank".to_string()));
     assert!(!args_mentat.contains(&"--peers".to_string()));
     assert!(!args_mentat.contains(&"--verbs".to_string()));
+}
 
+fn check_fallback(cluster: &ClusterSpec) {
     // tesserax 0.6.11 -> falls back to static --rank --peers --verbs.
-    assert!(use_mentat_cluster(&cluster, Some("127.0.0.1:6379"), "0.6.11").is_none());
+    assert!(use_mentat_cluster(cluster, Some("127.0.0.1:6379"), "0.6.11").is_none());
     let mut cmd_old = TokioCommand::new("tesserax");
-    append_cluster_flags(&mut cmd_old, &cluster, Some("127.0.0.1:6379"), "0.6.11");
+    append_cluster_flags(&mut cmd_old, cluster, Some("127.0.0.1:6379"), "0.6.11");
     let args_old = cmd_args(&cmd_old);
     assert_eq!(
         args_old,
@@ -749,9 +792,11 @@ fn gates_mentat_flags() {
 
     // Without Mentat, fall back to `--rank --peers --verbs`.
     let mut cmd_no_mentat = TokioCommand::new("tesserax");
-    append_cluster_flags(&mut cmd_no_mentat, &cluster, None, "0.6.12");
+    append_cluster_flags(&mut cmd_no_mentat, cluster, None, "0.6.12");
     assert_eq!(cmd_args(&cmd_no_mentat), args_old);
+}
 
+fn check_ring() {
     // Empty static peers validate when mentat is valid.
     let pure_mentat = ClusterSpec {
         run_id: "run000000002".to_string(),
@@ -784,10 +829,7 @@ fn gates_mentat_flags() {
     assert!(validate_cluster_spec(&bad_ring, &ifaces).is_err());
 }
 
-#[test]
-fn proto_stays_compatible() {
-    assert_eq!(PROTOCOL_VERSION, "1");
-
+fn check_legacy() {
     // Legacy DesiredState JSON without `mentat` field still deserializes cleanly.
     let legacy_json = r#"{
         "settings": {
@@ -800,7 +842,9 @@ fn proto_stays_compatible() {
     }"#;
     let parsed: DesiredState = serde_json::from_str(legacy_json).unwrap();
     assert!(parsed.mentat.is_none());
+}
 
+fn check_redaction() {
     // DesiredMentat Debug must redact secret.
     let dm = DesiredMentat {
         version: "0.28.0".to_string(),
@@ -814,5 +858,14 @@ fn proto_stays_compatible() {
     let dbg = format!("{dm:?}");
     assert!(!dbg.contains("top-secret-should-never-print"));
     assert!(dbg.contains("[REDACTED]"));
-    let _ = InstanceKnobs::default();
+}
+
+async fn wait_mentat(mgr: &Arc<MentatManager>) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while mgr.state().await != MentatState::Running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(mgr.state().await, MentatState::Running);
 }

@@ -198,7 +198,83 @@ async fn installs_signed_realmark() {
     let root = temp_state_dir("signed-realmark");
     let paths = Paths::with_root(root.join("state"), InstallMode::User);
     paths.ensure_layout().unwrap();
+    let (pubkey, base_url, server) = serve_release().await;
+    let installed_path = install_realmark(&base_url, &paths, &pubkey).await;
+    assert!(installed_path.is_file());
+    assert_eq!(installed_path.file_name().unwrap(), "ripal.py");
+    assert_eq!(
+        fs::metadata(&installed_path).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        read_component_current_version(&paths, COMPONENT_REALMARK).as_deref(),
+        Some("v19")
+    );
+    let checks = verify_components(&paths, &pubkey);
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].ok, "verify failed: {:?}", checks[0]);
+    server.abort();
+    let _ = fs::remove_dir_all(&root);
+}
 
+#[test]
+fn recipe_mode_artifacts() {
+    let root = temp_state_dir("recipe-mode");
+    let (parsed, recipe_toml) = bench_recipe(&root);
+    assert_eq!(parsed["schema"], "kindling-bench-v1");
+    assert_eq!(parsed["status"], "ok");
+    assert!(parsed["started_at"].as_str().unwrap().ends_with('Z'));
+    assert!(parsed["duration_s"].as_f64().unwrap() >= 0.0);
+    check_environment(&parsed);
+    check_target(&parsed, &recipe_toml);
+    check_summary(&parsed);
+    check_artifacts(&root, &parsed);
+    check_termination(&root);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn endpoint_mode_works() {
+    let root = temp_state_dir("endpoint-mode");
+    let state_dir = root.join("state");
+    let mock_realmark = write_mock_realmark(&root);
+    let (endpoint_url, srv) = serve_endpoint().await;
+    let output = bench_endpoint(&state_dir, &mock_realmark, &endpoint_url).await;
+    srv.abort();
+    let parsed = endpoint_report(output);
+    assert_eq!(parsed["schema"], "kindling-bench-v1");
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["target"]["mode"], "endpoint");
+    assert!(parsed["target"]["recipe"].is_null());
+    assert!(parsed["target"]["recipe_sha256"].is_null());
+    assert_eq!(parsed["target"]["model"], "remote-model");
+    assert_eq!(parsed["target"]["base_url"], endpoint_url);
+    check_probe(&parsed);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn partial_still_reports() {
+    let root = temp_state_dir("partial-fail");
+    let (parsed, out_path) = bench_partial(&root);
+    assert_eq!(parsed["schema"], "kindling-bench-v1");
+    assert_eq!(parsed["status"], "partial");
+    assert_eq!(parsed["realmark"]["status"], "partial");
+    assert!(
+        parsed["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("server returned 429 overload"),
+        "expected error message in envelope, got: {parsed}"
+    );
+    let file_json: Value =
+        serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).expect("valid --out JSON");
+    assert_eq!(file_json, parsed);
+    check_termination(&root);
+    let _ = fs::remove_dir_all(&root);
+}
+
+async fn serve_release() -> (ReleaseKeyring, String, tokio::task::JoinHandle<()>) {
     let key = SigningKey::from_bytes(&[77u8; 32]);
     let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
     let script_payload = b"#!/usr/bin/env python3\nprint('signed-realmark')\n";
@@ -282,46 +358,30 @@ async fn installs_signed_realmark() {
             });
         }
     });
+    (pubkey, base_url, server)
+}
 
+async fn install_realmark(base_url: &str, paths: &Paths, pubkey: &ReleaseKeyring) -> PathBuf {
     let client = Client::builder().no_proxy().build().unwrap();
-    let installed_path = ensure_with_config(
+
+    ensure_with_config(
         &client,
-        &base_url,
-        &paths,
+        base_url,
+        paths,
         COMPONENT_REALMARK,
         "latest",
         "cuda",
         "linux-x64",
-        &pubkey,
+        pubkey,
     )
     .await
-    .expect("ensure realmark with any key");
-
-    assert!(installed_path.is_file());
-    assert_eq!(installed_path.file_name().unwrap(), "ripal.py");
-    assert_eq!(
-        fs::metadata(&installed_path).unwrap().permissions().mode() & 0o777,
-        0o755
-    );
-    assert_eq!(
-        read_component_current_version(&paths, COMPONENT_REALMARK).as_deref(),
-        Some("v19")
-    );
-
-    let checks = verify_components(&paths, &pubkey);
-    assert_eq!(checks.len(), 1);
-    assert!(checks[0].ok, "verify failed: {:?}", checks[0]);
-
-    server.abort();
-    let _ = fs::remove_dir_all(&root);
+    .expect("ensure realmark with any key")
 }
 
-#[test]
-fn recipe_mode_artifacts() {
-    let root = temp_state_dir("recipe-mode");
+fn bench_recipe(root: &Path) -> (Value, String) {
     let state_dir = root.join("state");
-    let (recipe_path, recipe_toml) = write_recipe_file(&root, "bench-demo");
-    let mock_realmark = write_mock_realmark(&root);
+    let (recipe_path, recipe_toml) = write_recipe_file(root, "bench-demo");
+    let mock_realmark = write_mock_realmark(root);
     let out_path = root.join("result.json");
     let telemetry_out = root.join("artifacts/telemetry.json");
     let card_out = root.join("artifacts/card.txt");
@@ -374,11 +434,10 @@ fn recipe_mode_artifacts() {
             String::from_utf8_lossy(&output.stdout)
         )
     });
-    assert_eq!(parsed["schema"], "kindling-bench-v1");
-    assert_eq!(parsed["status"], "ok");
-    assert!(parsed["started_at"].as_str().unwrap().ends_with('Z'));
-    assert!(parsed["duration_s"].as_f64().unwrap() >= 0.0);
+    (parsed, recipe_toml)
+}
 
+fn check_environment(parsed: &Value) {
     // Environment fields.
     assert_eq!(
         parsed["environment"]["kindling_version"],
@@ -388,7 +447,9 @@ fn recipe_mode_artifacts() {
     assert_eq!(parsed["environment"]["realmark_version"], "ripal-v19");
     assert_eq!(parsed["environment"]["machine"]["backend"], "cuda");
     assert_eq!(parsed["environment"]["machine"]["device"], "Fake GPU 128GB");
+}
 
+fn check_target(parsed: &Value, recipe_toml: &str) {
     // Target fields.
     assert_eq!(parsed["target"]["mode"], "recipe");
     assert_eq!(
@@ -402,7 +463,9 @@ fn recipe_mode_artifacts() {
         base_url.starts_with("http://127.0.0.1:") && base_url.ends_with("/v1"),
         "unexpected base_url: {base_url}"
     );
+}
 
+fn check_summary(parsed: &Value) {
     // Embedded Realmark summary & JSON mode flags.
     assert_eq!(parsed["realmark"]["schema"], "ripal-summary-v1");
     assert_eq!(parsed["realmark"]["status"], "ok");
@@ -414,12 +477,17 @@ fn recipe_mode_artifacts() {
     assert_eq!(parsed["realmark"]["echo_argv"]["ui"], "plain");
     assert_eq!(parsed["realmark"]["echo_argv"]["color"], "never");
     assert_eq!(parsed["realmark"]["echo_argv"]["quiet"], true);
+}
 
+fn check_artifacts(root: &Path, parsed: &Value) {
+    let out_path = root.join("result.json");
+    let telemetry_out = root.join("artifacts/telemetry.json");
+    let card_out = root.join("artifacts/card.txt");
     // Artifacts persisted and match `--out`.
     assert!(out_path.is_file());
     let file_json: Value =
         serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).expect("valid --out JSON");
-    assert_eq!(file_json, parsed);
+    assert_eq!(&file_json, parsed);
 
     assert!(telemetry_out.is_file());
     assert!(card_out.is_file());
@@ -433,7 +501,10 @@ fn recipe_mode_artifacts() {
         telemetry_out.to_str().unwrap()
     );
     assert_eq!(parsed["artifacts"]["card_path"], card_out.to_str().unwrap());
+}
 
+fn check_termination(root: &Path) {
+    let pid_file = root.join("tesserax.pid");
     // fake_tesserax must have run and been cleanly terminated.
     let pid: i32 = fs::read_to_string(&pid_file)
         .expect("server pid recorded")
@@ -450,16 +521,9 @@ fn recipe_mode_artifacts() {
         !is_pid_alive(pid),
         "fake_tesserax (pid {pid}) must be terminated after kindling bench exits"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
-#[tokio::test]
-async fn endpoint_mode_works() {
-    let root = temp_state_dir("endpoint-mode");
-    let state_dir = root.join("state");
-    let mock_realmark = write_mock_realmark(&root);
-
+async fn serve_endpoint() -> (String, tokio::task::JoinHandle<()>) {
     // Mock OpenAI server: real HTTP without tesserax.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -488,16 +552,24 @@ async fn endpoint_mode_works() {
     });
 
     let endpoint_url = format!("http://127.0.0.1:{port}/v1");
+    (endpoint_url, srv)
+}
 
+async fn bench_endpoint(
+    state_dir: &Path,
+    mock_realmark: &Path,
+    endpoint_url: &str,
+) -> std::process::Output {
     // Endpoint mode via `recipes bench` alias never needs tesserax.
-    let output = tokio::process::Command::new(kindling_bin())
+
+    tokio::process::Command::new(kindling_bin())
         .env("KINDLING_OFFLINE", "1")
-        .env("KINDLING_REALMARK_BIN", &mock_realmark)
+        .env("KINDLING_REALMARK_BIN", mock_realmark)
         .args([
             "recipes",
             "bench",
             "--url",
-            &endpoint_url,
+            endpoint_url,
             "--model",
             "remote-model",
             "--api-key-env",
@@ -513,10 +585,10 @@ async fn endpoint_mode_works() {
         ])
         .output()
         .await
-        .expect("run kindling recipes bench endpoint mode");
+        .expect("run kindling recipes bench endpoint mode")
+}
 
-    srv.abort();
-
+fn endpoint_report(output: std::process::Output) -> Value {
     assert!(
         output.status.success(),
         "expected exit 0, got {:?}\nstdout:\n{}\nstderr:\n{}",
@@ -526,13 +598,10 @@ async fn endpoint_mode_works() {
     );
 
     let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON stdout");
-    assert_eq!(parsed["schema"], "kindling-bench-v1");
-    assert_eq!(parsed["status"], "ok");
-    assert_eq!(parsed["target"]["mode"], "endpoint");
-    assert!(parsed["target"]["recipe"].is_null());
-    assert!(parsed["target"]["recipe_sha256"].is_null());
-    assert_eq!(parsed["target"]["model"], "remote-model");
-    assert_eq!(parsed["target"]["base_url"], endpoint_url);
+    parsed
+}
+
+fn check_probe(parsed: &Value) {
     assert!(parsed["environment"]["tesserax_version"].is_null());
     assert_eq!(parsed["realmark"]["mode"], "probe_only");
     assert_eq!(parsed["realmark"]["observed_model"], "remote-model");
@@ -546,16 +615,12 @@ async fn endpoint_mode_works() {
     );
     assert!(parsed["artifacts"]["telemetry_path"].is_null());
     assert!(parsed["artifacts"]["card_path"].is_null());
-
-    let _ = fs::remove_dir_all(&root);
 }
 
-#[test]
-fn partial_still_reports() {
-    let root = temp_state_dir("partial-fail");
+fn bench_partial(root: &Path) -> (Value, PathBuf) {
     let state_dir = root.join("state");
-    let (recipe_path, _) = write_recipe_file(&root, "partial-demo");
-    let mock_realmark = write_mock_realmark(&root);
+    let (recipe_path, _) = write_recipe_file(root, "partial-demo");
+    let mock_realmark = write_mock_realmark(root);
     let out_path = root.join("partial.json");
     let pid_file = root.join("tesserax.pid");
 
@@ -593,37 +658,5 @@ fn partial_still_reports() {
 
     let parsed: Value =
         serde_json::from_slice(&output.stdout).expect("strict JSON on non-zero exit");
-    assert_eq!(parsed["schema"], "kindling-bench-v1");
-    assert_eq!(parsed["status"], "partial");
-    assert_eq!(parsed["realmark"]["status"], "partial");
-    assert!(
-        parsed["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("server returned 429 overload"),
-        "expected error message in envelope, got: {parsed}"
-    );
-
-    let file_json: Value =
-        serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).expect("valid --out JSON");
-    assert_eq!(file_json, parsed);
-
-    // Ensure fake_tesserax was cleaned up even on non-zero Realmark exit.
-    let pid: i32 = fs::read_to_string(&pid_file)
-        .expect("server pid recorded")
-        .trim()
-        .parse()
-        .expect("parse pid");
-    for _ in 0..60 {
-        if !is_pid_alive(pid) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(
-        !is_pid_alive(pid),
-        "fake_tesserax (pid {pid}) must be terminated even when realmark fails"
-    );
-
-    let _ = fs::remove_dir_all(&root);
+    (parsed, out_path)
 }

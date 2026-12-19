@@ -3,7 +3,52 @@ use super::*;
 #[tokio::test]
 async fn live_needs_engine() {
     let (sup, paths, state_dir) = apply_live("0.7.6", live_instance("eeee11110001", "talk")).await;
+    check_unsupported(&sup, &paths).await;
+    cleanup(&sup, &state_dir).await;
+}
 
+#[tokio::test]
+async fn live_is_admitted() {
+    let (sup, paths, state_dir) = apply_live("0.8.0", live_instance("eeee11110002", "talk")).await;
+    wait_for_port_file(&paths, "eeee11110002").await;
+    check_live_need(&sup).await;
+    cleanup(&sup, &state_dir).await;
+}
+
+#[tokio::test]
+async fn live_refuses_mismatch() {
+    let mut wrong_workload = live_instance("eeee11110003", "talk");
+    wrong_workload.workload = "llm".to_string();
+    let clustered = clustered_live();
+    for inst in [wrong_workload, clustered] {
+        reject_mismatch(inst).await;
+    }
+}
+
+#[tokio::test]
+async fn load_progress_health() {
+    let (state_dir, paths) = test_paths("load-progress");
+    let (sup, health) = load_warming(&state_dir, &paths).await;
+    check_warming(&sup).await;
+    keep_progress(&sup, &health).await;
+    check_compile(&sup, &health).await;
+    check_timings(&sup, &paths, &health).await;
+    cleanup(&sup, &state_dir).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn precheck_size_enospc() {
+    let (state_dir, paths) = test_paths("size-enospc");
+    let (wrapper, size_ran) = full_disk(&state_dir);
+
+    known_disk(&paths, &wrapper, &size_ran).await;
+
+    unknown_disk(&paths, wrapper, &size_ran).await;
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+async fn check_unsupported(sup: &Supervisor, paths: &Paths) {
     let statuses = sup.statuses().await;
     assert_eq!(statuses[0].state, InstanceState::Failed);
     assert_eq!(
@@ -16,16 +61,9 @@ async fn live_needs_engine() {
         log.contains("unsupported_tesserax") && log.contains("0.8.0"),
         "log: {log}"
     );
-
-    sup.stop_all().await;
-    let _ = fs::remove_dir_all(&state_dir);
 }
 
-#[tokio::test]
-async fn live_is_admitted() {
-    let (sup, paths, state_dir) = apply_live("0.8.0", live_instance("eeee11110002", "talk")).await;
-    wait_for_port_file(&paths, "eeee11110002").await;
-
+async fn check_live_need(sup: &Supervisor) {
     let statuses = sup.statuses().await;
     assert!(
         matches!(
@@ -36,15 +74,9 @@ async fn live_is_admitted() {
         statuses[0]
     );
     assert_eq!(statuses[0].need_bytes, Some(GIB));
-
-    sup.stop_all().await;
-    let _ = fs::remove_dir_all(&state_dir);
 }
 
-#[tokio::test]
-async fn live_refuses_mismatch() {
-    let mut wrong_workload = live_instance("eeee11110003", "talk");
-    wrong_workload.workload = "llm".to_string();
+fn clustered_live() -> DesiredInstance {
     let mut clustered = live_instance("eeee11110004", "talk2");
     clustered.cluster = Some(kindling_core::proto::ClusterSpec {
         run_id: "run".to_string(),
@@ -54,182 +86,29 @@ async fn live_refuses_mismatch() {
         launch_at: None,
         mentat: None,
     });
-    for inst in [wrong_workload, clustered] {
-        let id = inst.instance_id.clone();
-        let (sup, paths, state_dir) = apply_live("0.8.0", inst).await;
-        let statuses = sup.statuses().await;
-        assert_eq!(
-            statuses[0].reason,
-            Some(InstanceReason::InvalidRecipe),
-            "{id}"
-        );
-        assert!(!paths.instance_port_file(&id).exists());
-        sup.stop_all().await;
-        let _ = fs::remove_dir_all(&state_dir);
-    }
+    clustered
 }
 
-#[tokio::test]
-async fn load_progress_health() {
-    let state_dir = temp_state_dir("load-progress");
-    let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
-    paths.ensure_layout().unwrap();
-
-    let health = state_dir.join("health503.json");
-    let warm = serde_json::json!({"error": {"code": 503}, "progress": [
-        {"id": 1, "parent": null, "name": "load secret-model", "unit": "items", "done": 0, "total": null},
-        {"id": 2, "parent": 1, "name": "warm plans", "unit": "items", "done": 3, "total": 20},
-        {"id": 3, "parent": 2, "name": "warm decode 4", "unit": "items", "done": 0, "total": null},
-    ]});
-    fs::write(&health, warm.to_string()).unwrap();
-    let wrapper = fake_tesserax_wrapper(
-        &state_dir,
-        &[("FAKE_HEALTH_503_FILE", health.to_str().unwrap())],
+async fn reject_mismatch(inst: DesiredInstance) {
+    let id = inst.instance_id.clone();
+    let (sup, paths, state_dir) = apply_live("0.8.0", inst).await;
+    let statuses = sup.statuses().await;
+    assert_eq!(
+        statuses[0].reason,
+        Some(InstanceReason::InvalidRecipe),
+        "{id}"
     );
-    let sup = Supervisor::with_disk_reader(
-        paths.clone(),
-        wrapper,
-        "0.6.7".to_string(),
-        true,
-        128 * GIB,
-        MockDiskReader::new(500 * GIB),
-        MetricsStore::new(),
-    );
-    let id = "aaaa99990001";
-    sup.apply_desired(DesiredState {
-        settings: default_settings(8 * GIB),
-        instances: vec![make_instance(id, "demo", 1, 2 * GIB, 0, false)],
-        ..Default::default()
-    })
-    .await;
-
-    async fn until(
-        sup: &Supervisor,
-        what: &str,
-        mut f: impl FnMut(&kindling_core::proto::InstanceStatus) -> bool,
-    ) {
-        let mut st = Vec::new();
-        tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
-                st = sup.statuses().await;
-                if f(&st[0]) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {what}: {:?}", st[0]));
-    }
-
-    // Parent's count shows, unknown child ignored, no name leaks.
-    until(&sup, "warm plans progress", |s| {
-        s.progress
-            .as_ref()
-            .is_some_and(|p| (p.done, p.total) == (3, 20))
-    })
-    .await;
-    let st = sup.statuses().await;
-    assert_eq!(st[0].state, InstanceState::Loading);
-    let wire = serde_json::to_value(st[0].progress.as_ref().unwrap()).unwrap();
-    assert_eq!(wire["phase"], "warming");
-    assert!(wire["elapsed_s"].is_u64());
-    assert!(!wire.to_string().contains("secret"));
-
-    // Unparseable and older bodies keep loading with last count.
-    for body in [
-        "not json",
-        r#"{"error":{"code":503}}"#,
-        r#"{"progress":[]}"#,
-    ] {
-        fs::write(&health, body).unwrap();
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        let st = sup.statuses().await;
-        assert_eq!(st[0].state, InstanceState::Loading, "{body}");
-        assert_eq!(st[0].progress.as_ref().map(|p| p.total), Some(20), "{body}");
-    }
-
-    // A new step replaces it, timed from load start.
-    let compiling = serde_json::json!({"progress": [
-        {"id": 7, "parent": null, "name": "compile", "unit": "items", "done": 5, "total": null},
-    ]});
-    fs::write(&health, compiling.to_string()).unwrap();
-    until(&sup, "compile progress", |s| {
-        s.progress.as_ref().is_some_and(|p| {
-            serde_json::to_value(p).unwrap()["phase"] == "compiling" && (p.done, p.total) == (5, 0)
-        })
-    })
-    .await;
-
-    // Ready clears progress and records the phase timings.
-    fs::remove_file(&health).unwrap();
-    until(&sup, "running", |s| s.state == InstanceState::Running).await;
-    let st = sup.statuses().await;
-    assert!(st[0].progress.is_none());
-    let timings: Value = serde_json::from_slice(
-        &fs::read(paths.instance_dir(id).join("load-timings.json")).unwrap(),
-    )
-    .unwrap();
-    let phases: Vec<_> = timings["phases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["phase"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(phases, ["warming", "compiling"]);
-    assert!(timings["port_s"].is_f64() && timings["ready_s"].is_f64());
-
+    assert!(!paths.instance_port_file(&id).exists());
     sup.stop_all().await;
     let _ = fs::remove_dir_all(&state_dir);
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn precheck_size_enospc() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let state_dir = temp_state_dir("size-enospc");
-    let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
-    paths.ensure_layout().unwrap();
-
-    // Fake tesserax logs `size` calls and fails with ENOSPC.
-    let size_ran = state_dir.join("size-ran");
-    let wrapper = state_dir.join("enospc-tesserax");
-    let script = format!(
-        "#!/bin/sh\n\
-for arg in \"$@\"; do\n\
-  if [ \"$arg\" = \"size\" ]; then\n\
-    touch \"{}\"\n\
-    echo \"error: No space left on device (os error 28)\" >&2\n\
-    exit 1\n\
-  fi\n\
-done\n\
-exec '{}' \"$@\"\n",
-        size_ran.display(),
-        fake_tesserax_bin().display()
-    );
-    fs::write(&wrapper, script).unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-
+async fn known_disk(paths: &Paths, wrapper: &Path, size_ran: &std::path::Path) {
     // When `disk_bytes` exceeds free space, reject before `tesserax size`.
-    let low_disk_sup = Supervisor::with_disk_reader(
-        paths.clone(),
-        wrapper.clone(),
-        "0.8.0".to_string(),
-        true,
-        128 * GIB,
-        MockDiskReader::new(2 * GIB),
-        MetricsStore::new(),
-    );
+    let low_disk_sup = test_supervisor(paths, wrapper.to_owned(), "0.8.0", 128 * GIB, 2 * GIB);
     let inst_known = make_instance("aaaa99990001", "known-disk", 1, 2 * GIB, 10 * GIB, false);
     low_disk_sup
-        .apply_desired(DesiredState {
-            settings: default_settings(8 * GIB),
-            keys: vec![],
-            instances: vec![inst_known],
-            remove_weights: vec![],
-            ..Default::default()
-        })
+        .apply_desired(desired_state(8 * GIB, vec![inst_known]))
         .await;
     let st = low_disk_sup.statuses().await;
     assert_eq!(st[0].state, InstanceState::Failed);
@@ -238,30 +117,16 @@ exec '{}' \"$@\"\n",
         !size_ran.exists(),
         "tesserax size must not run when static disk check already failed"
     );
+}
 
+async fn unknown_disk(paths: &Paths, wrapper: PathBuf, size_ran: &std::path::Path) {
     // Unknown `disk_bytes` (0). `tesserax size` ENOSPC means DiskFull, not NoFit.
-    let sup = Supervisor::with_disk_reader(
-        paths.clone(),
-        wrapper,
-        "0.8.0".to_string(),
-        true,
-        128 * GIB,
-        MockDiskReader::new(50 * GIB),
-        MetricsStore::new(),
-    );
+    let sup = test_supervisor(paths, wrapper, "0.8.0", 128 * GIB, 50 * GIB);
     let inst_unknown = make_instance("aaaa99990002", "unknown-disk", 1, 2 * GIB, 0, false);
-    sup.apply_desired(DesiredState {
-        settings: default_settings(8 * GIB),
-        keys: vec![],
-        instances: vec![inst_unknown],
-        remove_weights: vec![],
-        ..Default::default()
-    })
-    .await;
+    sup.apply_desired(desired_state(8 * GIB, vec![inst_unknown]))
+        .await;
     let st2 = sup.statuses().await;
     assert_eq!(st2[0].state, InstanceState::Failed);
     assert_eq!(st2[0].reason, Some(InstanceReason::DiskFull));
     assert!(size_ran.exists(), "tesserax size should have run");
-
-    let _ = fs::remove_dir_all(&state_dir);
 }
