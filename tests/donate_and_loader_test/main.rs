@@ -137,6 +137,8 @@ fn make_probe(backend: &str, total_gb: u64) -> MachineProbe {
         device_free_bytes: Some(total_gb * GIB),
         host_available_bytes: total_gb * GIB,
         supported: is_supported_backend(backend),
+        class: String::new(),
+        ram_step: 0,
     }
 }
 

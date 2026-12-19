@@ -193,12 +193,12 @@ impl RepoOrigin {
         }
     }
 
-    pub fn raw_index_url(&self, git_ref: &str) -> Option<String> {
+    pub fn raw_index_url(&self, git_ref: &str, file: &str) -> Option<String> {
         match self {
             Self::GitHub { owner, name } => Some(format!(
-                "https://raw.githubusercontent.com/{owner}/{name}/{git_ref}/index.json"
+                "https://raw.githubusercontent.com/{owner}/{name}/{git_ref}/{file}"
             )),
-            Self::HttpBase(base) => Some(format!("{base}/{git_ref}/index.json")),
+            Self::HttpBase(base) => Some(format!("{base}/{git_ref}/{file}")),
             Self::LocalDir(_) => None,
         }
     }
@@ -280,29 +280,53 @@ pub async fn fetch_index(
     repo: Option<&str>,
     git_ref: Option<&str>,
 ) -> Result<RecipeIndex> {
+    fetch_index_file(paths, repo, git_ref, "index.json", parse_index).await
+}
+
+/// Loads `index.v2.json`. A missing or unreadable file is empty.
+pub async fn fetch_index_v2(
+    paths: &Paths,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+) -> RecipeIndexV2 {
+    fetch_index_file(paths, repo, git_ref, "index.v2.json", parse_index_v2)
+        .await
+        .unwrap_or_default()
+}
+
+async fn fetch_index_file<T>(
+    paths: &Paths,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+    file: &str,
+    parse: fn(&str) -> Result<T>,
+) -> Result<T> {
     let origin = RepoOrigin::parse(repo);
     let resolved_ref = resolve_ref(git_ref);
 
     if let RepoOrigin::LocalDir(ref dir) = origin {
         let raw = if let Some(explicit_ref) = git_ref {
-            run_git(&["show", &format!("{explicit_ref}:index.json")], Some(dir)).or_else(|_| {
-                fs::read_to_string(dir.join("index.json"))
-                    .context("failed to read local index.json")
-            })?
+            let at_ref = run_git(&["show", &format!("{explicit_ref}:{file}")], Some(dir));
+            // index.json alone may fall back to the working tree.
+            match at_ref {
+                Err(_) if file == "index.json" => fs::read_to_string(dir.join(file))
+                    .with_context(|| format!("failed to read local {file}"))?,
+                other => other?,
+            }
         } else {
-            let direct = dir.join("index.json");
+            let direct = dir.join(file);
             if direct.is_file() {
                 fs::read_to_string(&direct)
                     .with_context(|| format!("failed to read {}", direct.display()))?
             } else {
-                run_git(&["show", "HEAD:index.json"], Some(dir))?
+                run_git(&["show", &format!("HEAD:{file}")], Some(dir))?
             }
         };
-        return parse_index(&raw);
+        return parse(&raw);
     }
 
     let cache_dir = paths.recipes_cache_dir();
-    let cache_file = cache_dir.join(format!("{}-index.json", origin.cache_key(&resolved_ref)));
+    let cache_file = cache_dir.join(format!("{}-{file}", origin.cache_key(&resolved_ref)));
 
     if is_offline_mode() {
         let cached = fs::read_to_string(&cache_file).with_context(|| {
@@ -311,7 +335,7 @@ pub async fn fetch_index(
                 cache_file.display()
             )
         })?;
-        return parse_index(&cached);
+        return parse(&cached);
     }
 
     // TTL cache for remotes only, so localhost tests see updates.
@@ -323,21 +347,21 @@ pub async fn fetch_index(
             .duration_since(modified)
             .is_ok_and(|age| age < INDEX_CACHE_TTL)
         && let Ok(raw) = fs::read_to_string(&cache_file)
-        && let Ok(idx) = parse_index(&raw)
+        && let Ok(idx) = parse(&raw)
     {
         return Ok(idx);
     }
 
     let client = build_recipes_http_client(&origin)?;
     let url = origin
-        .raw_index_url(&resolved_ref)
-        .context("cannot build index.json URL")?;
+        .raw_index_url(&resolved_ref, file)
+        .with_context(|| format!("cannot build {file} URL"))?;
 
     let mut fetched = fetch_text_url(&client, &url).await;
     if fetched.is_err()
         && let RepoOrigin::HttpBase(ref base) = origin
     {
-        let fallback_url = format!("{base}/index.json");
+        let fallback_url = format!("{base}/{file}");
         if let Ok(text) = fetch_text_url(&client, &fallback_url).await {
             fetched = Ok(text);
         }
@@ -345,13 +369,18 @@ pub async fn fetch_index(
 
     match fetched {
         Ok(raw) => {
-            let index = parse_index(&raw)?;
+            let index = parse(&raw)?;
             let _ = write_atomic(&cache_file, raw.as_bytes(), false);
             Ok(index)
         }
         Err(err) => {
+            // A missing v2 index is final, not a stale-cache case.
+            if file != "index.json" && err.to_string().ends_with("status 404") {
+                let _ = fs::remove_file(&cache_file);
+                return Err(err);
+            }
             if let Ok(cached) = fs::read_to_string(&cache_file)
-                && let Ok(index) = parse_index(&cached)
+                && let Ok(index) = parse(&cached)
             {
                 eprintln!("kindling: failed to refresh recipes index ({err}); using cached index");
                 return Ok(index);
@@ -385,6 +414,108 @@ pub fn parse_index(raw: &str) -> Result<RecipeIndex> {
         );
     }
     Ok(index)
+}
+
+/// The repository's `index.v2.json`: model id to model document.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RecipeIndexV2 {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub models: BTreeMap<String, serde_json::Value>,
+}
+
+fn parse_index_v2(raw: &str) -> Result<RecipeIndexV2> {
+    let index: RecipeIndexV2 =
+        serde_json::from_str(raw).context("failed to parse recipes index.v2.json")?;
+    if !index.schema.starts_with("2.") {
+        bail!(
+            "recipes index.v2.json schema `{}` is not supported",
+            index.schema
+        );
+    }
+    Ok(index)
+}
+
+/// First engine release that resolves v2 recipes.
+const MIN_TESSERAX_V2: &str = "0.8.4";
+
+fn engine_at_least(version: &str, floor: &str) -> bool {
+    let parse = |v: &str| {
+        let v = v.trim();
+        semver::Version::parse(v.strip_prefix('v').unwrap_or(v))
+    };
+    matches!((parse(version), parse(floor)), (Ok(have), Ok(floor)) if have >= floor)
+}
+
+/// Whether engine `version` meets the model's `base.min_tesserax`.
+fn engine_runs_v2(doc: &serde_json::Value, version: &str) -> bool {
+    let gate = doc["base"]["min_tesserax"].as_str();
+    let floor = gate.and_then(|g| g.strip_prefix(">="));
+    engine_at_least(version, MIN_TESSERAX_V2) && engine_at_least(version, floor.unwrap_or("0.0.0"))
+}
+
+/// A bare id: not a path or pinned ref.
+pub fn is_bare_id(target: &str) -> bool {
+    let t = target.trim();
+    !t.is_empty() && !Path::new(t).exists() && parse_pinned_hf_parts(t).is_none()
+}
+
+/// The engine's `--recipe` for v2 model `id`, if readable.
+fn v2_recipe_arg(id: &str, repo: Option<&str>, git_ref: Option<&str>) -> Option<String> {
+    match RepoOrigin::parse(repo) {
+        RepoOrigin::LocalDir(dir) if git_ref.is_none() => {
+            let folder = dir.join(id);
+            let found = folder.join("model.json").is_file();
+            found.then(|| folder.display().to_string())
+        }
+        // The engine fetches this repo itself, ignoring offline mode.
+        RepoOrigin::GitHub { owner, name }
+            if format!("{owner}/{name}") == DEFAULT_RECIPES_REPO && !is_offline_mode() =>
+        {
+            Some(format!("kindling:{id}@{}", resolve_ref(git_ref)))
+        }
+        _ => None,
+    }
+}
+
+/// A v2 model the engine resolves, and its served name.
+#[derive(Debug, Clone)]
+pub struct V2Target {
+    pub recipe: String,
+    pub served_name: String,
+}
+
+/// `target` as a v2 model this engine can run.
+pub async fn v2_target(
+    paths: &Paths,
+    target: &str,
+    repo: Option<&str>,
+    git_ref: Option<&str>,
+    version: &str,
+) -> Option<V2Target> {
+    let target = target.trim();
+    if !is_bare_id(target) || !engine_at_least(version, MIN_TESSERAX_V2) {
+        return None;
+    }
+    let recipe = v2_recipe_arg(target, repo, git_ref)?;
+    let index = fetch_index_v2(paths, repo, git_ref).await;
+    let doc = index.models.get(target)?;
+    if !engine_runs_v2(doc, version) {
+        return None;
+    }
+    let served_name = [
+        &doc["base"]["serve"]["served_model_name"],
+        &doc["model"]["default_model_name"],
+    ]
+    .iter()
+    .find_map(|v| v.as_str())
+    .unwrap_or(target)
+    .to_string();
+    Some(V2Target {
+        recipe,
+        served_name,
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -464,6 +595,55 @@ pub fn filter_recipes<'a>(index: &'a RecipeIndex, filters: &ListFilters) -> Vec<
                     .is_some_and(|t| t.to_ascii_lowercase().contains(q))
         })
         .collect()
+}
+
+/// v2 models `run` could use, as hardware-free rows.
+pub fn list_v2(
+    index: &RecipeIndexV2,
+    filters: &ListFilters,
+    version: &str,
+    (repo, git_ref): (Option<&str>, Option<&str>),
+) -> Vec<RecipeEntry> {
+    let set = |f: &Option<String>| f.as_deref().is_some_and(|s| !s.trim().is_empty());
+    // v2 rows have no hardware, backend or arch.
+    if set(&filters.hardware) || set(&filters.backend) || set(&filters.arch) {
+        return Vec::new();
+    }
+    let q = filters.model.as_deref().unwrap_or_default();
+    let q = q.trim().to_ascii_lowercase();
+    let hit = |t: &str| t.to_ascii_lowercase().contains(&q);
+    index
+        .models
+        .iter()
+        .filter(|(_, doc)| engine_runs_v2(doc, version))
+        .filter(|(_, doc)| filters.include_retired || v2_status(doc) != "retired")
+        .filter(|(id, doc)| hit(id) || doc["model"]["title"].as_str().is_some_and(hit))
+        .filter(|(id, _)| v2_recipe_arg(id, repo, git_ref).is_some())
+        .map(|(id, doc)| RecipeEntry {
+            id: id.clone(),
+            path: id.clone(),
+            url: String::new(),
+            model: id.clone(),
+            hardware: String::new(),
+            hardware_name: String::new(),
+            count: 0,
+            variant: String::new(),
+            status: v2_status(doc).to_string(),
+            updated_at: None,
+            kindling: Some(serde_json::json!({ "title": doc["model"]["title"] })),
+        })
+        .collect()
+}
+
+/// Status of the default variant, else of the first.
+fn v2_status(doc: &serde_json::Value) -> &str {
+    let variants = doc["variants"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let default = variants.iter().find(|v| v["default"] == true);
+    let status = default.or(variants.first()).map(|v| &v["status"]);
+    status.and_then(|s| s.as_str()).unwrap_or("-")
 }
 
 pub fn find_recipe<'a>(index: &'a RecipeIndex, want: &str) -> Result<&'a RecipeEntry> {

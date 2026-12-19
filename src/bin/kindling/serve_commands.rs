@@ -6,7 +6,7 @@ pub(super) async fn cmd_run_model(
     prompt: Option<String>,
     host: String,
     port: u16,
-    profile: Option<String>,
+    (profile, variant): (Option<String>, Option<String>),
     knobs: InstanceKnobs,
     repo: Option<String>,
     git_ref: Option<String>,
@@ -20,35 +20,82 @@ pub(super) async fn cmd_run_model(
     let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     kindling::machine::use_engine(&tesserax_bin, &paths).await;
-    let resolved = resolve_recipe_target(
-        &paths,
-        &model,
-        knobs.served_model_name.as_deref(),
-        repo.as_deref(),
-        git_ref.as_deref(),
-    )
-    .await?;
-    check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
-    require_live_engine(
-        &paths,
-        tesserax.as_deref(),
-        &resolved.recipe_toml,
-        profile.as_deref(),
-    )
-    .await?;
+    // Files, folders and pinned refs skip the probe and fetch.
+    let v2 = match is_bare_id(&model) {
+        true => {
+            let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
+            let (repo, git_ref) = (repo.as_deref(), git_ref.as_deref());
+            v2_target(&paths, &model, repo, git_ref, &version).await
+        }
+        false => None,
+    };
 
     let bind_port = if port == 0 {
         pick_ephemeral_port(&host)?
     } else {
         port
     };
-    let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
-
     let mut cmd = TokioCommand::new(&tesserax_bin);
-    cmd.arg("--recipe").arg(&tmp_dir);
-    if let Some(ref p) = profile {
-        cmd.arg("--profile").arg(p);
-    }
+    let (model_name, tmp_dir) = if let Some(target) = v2 {
+        if profile.is_some() {
+            bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
+        }
+        let pick = resolve_v2(
+            &tesserax_bin,
+            &paths,
+            &target.recipe,
+            variant.as_deref(),
+            knobs.slots,
+        )
+        .await?;
+        let chosen = pick.choice(&model)?;
+        let kv = chosen.kv_dtype.as_deref().unwrap_or("-");
+        eprintln!(
+            "{model}: class {}, variant {}, KV {kv}",
+            pick.class, chosen.variant
+        );
+        // The engine re-resolves the recipe, so pass only the pick.
+        cmd.arg("--recipe")
+            .arg(&target.recipe)
+            .arg("--variant")
+            .arg(&chosen.variant);
+        let name = knobs.served_model_name.clone();
+        (name.unwrap_or(target.served_name), None)
+    } else {
+        if variant.is_some() {
+            bail!(
+                "--variant applies to v2 recipes only, and `{model}` is not one this engine can run"
+            );
+        }
+        let resolved = resolve_recipe_target(
+            &paths,
+            &model,
+            knobs.served_model_name.as_deref(),
+            repo.as_deref(),
+            git_ref.as_deref(),
+        )
+        .await?;
+        check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
+        require_live_engine(
+            &paths,
+            tesserax.as_deref(),
+            &resolved.recipe_toml,
+            profile.as_deref(),
+        )
+        .await?;
+        let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
+        cmd.arg("--recipe").arg(&tmp_dir);
+        if let Some(ref p) = profile {
+            cmd.arg("--profile").arg(p);
+        }
+        (resolved.model_name, Some(tmp_dir))
+    };
+    let remove_tmp = || {
+        if let Some(dir) = &tmp_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
+    };
+
     cmd.arg("serve")
         .arg("--host")
         .arg(&host)
@@ -78,7 +125,7 @@ pub(super) async fn cmd_run_model(
     let ready_res = wait_for_tesserax_ready(&mut child, &http, &base_url).await;
     if let Err(err) = ready_res {
         terminate_child(&mut child).await;
-        let _ = fs::remove_dir_all(&tmp_dir);
+        remove_tmp();
         return Err(err);
     }
 
@@ -86,7 +133,7 @@ pub(super) async fn cmd_run_model(
         send_chat_completion(
             &http,
             &base_url,
-            &resolved.model_name,
+            &model_name,
             &[json!({
                 "role": "user",
                 "content": user_prompt
@@ -97,11 +144,11 @@ pub(super) async fn cmd_run_model(
     } else if io::stdin().is_terminal() {
         eprintln!(
             "Model `{}` ready at {base_url}. Type a message (or `/exit` to quit).",
-            resolved.model_name
+            model_name
         );
-        run_interactive_chat(&http, &base_url, &resolved.model_name).await
+        run_interactive_chat(&http, &base_url, &model_name).await
     } else {
-        eprintln!("Serving `{}` at {base_url}/v1", resolved.model_name);
+        eprintln!("Serving `{}` at {base_url}/v1", model_name);
         tokio::select! {
             _ = wait_for_shutdown_signal() => Ok(()),
             status = child.wait() => {
@@ -115,7 +162,7 @@ pub(super) async fn cmd_run_model(
     };
 
     terminate_child(&mut child).await;
-    let _ = fs::remove_dir_all(&tmp_dir);
+    remove_tmp();
     run_res
 }
 

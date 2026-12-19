@@ -1,7 +1,7 @@
 use crate::paths::Paths;
 use crate::proto::MachineInventory;
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::process::Command;
@@ -26,6 +26,10 @@ struct TesseraxMachineOutput {
     pub device_free_gb: Option<f64>,
     pub host_memory_gb: f64,
     pub host_available_gb: f64,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub ram_step: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +38,9 @@ pub struct MachineProbe {
     pub device_free_bytes: Option<u64>,
     pub host_available_bytes: u64,
     pub supported: bool,
+    /// The engine's machine class and RAM step in GiB.
+    pub class: String,
+    pub ram_step: u64,
 }
 
 pub fn gb_to_bytes(gb: f64) -> u64 {
@@ -184,6 +191,8 @@ pub fn parse_machine_json(json_str: &str, hostname: String) -> Result<MachinePro
         device_free_bytes,
         host_available_bytes,
         supported,
+        class: parsed.class,
+        ram_step: parsed.ram_step,
     })
 }
 
@@ -368,6 +377,9 @@ pub fn apply_tesserax_env(
         "FAKE_TUNE_DELAY_MS",
         "FAKE_TUNE_VERDICT",
         "FAKE_TUNE_LOG",
+        "FAKE_RECIPE_FITS",
+        "FAKE_RECIPE_FAIL",
+        "FAKE_RECIPE_DELAY_MS",
     ] {
         if let Ok(val) = std::env::var(var) {
             cmd.env(var, val);
@@ -481,6 +493,106 @@ pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<Machine
     parse_machine_json(&stdout, get_hostname())
 }
 
+/// The engine's pick for a v2 model, from `recipe --json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct V2Pick {
+    pub name: String,
+    pub class: String,
+    pub ram_step: u64,
+    pub chosen: Option<V2Chosen>,
+    pub notes: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct V2Chosen {
+    pub variant: String,
+    pub role: Option<String>,
+    pub kv_dtype: Option<String>,
+    pub layers: Vec<V2Layer>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct V2Layer {
+    pub doc: String,
+    pub path: String,
+    pub source: String,
+}
+
+impl V2Pick {
+    /// The chosen variant, or why nothing fits.
+    pub fn choice(&self, model: &str) -> Result<&V2Chosen> {
+        self.chosen.as_ref().with_context(|| {
+            format!(
+                "`{model}`: could not select a variant on {}: {}",
+                self.class,
+                notes_text(&self.notes)
+            )
+        })
+    }
+}
+
+/// The engine's notes as plain words.
+pub fn notes_text(notes: &[serde_json::Value]) -> String {
+    let word = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let line = |n: &serde_json::Value| {
+        let Some(map) = n.as_object() else {
+            return word(n);
+        };
+        let kind = map.get("kind").map(word).unwrap_or_default();
+        let rest: Vec<String> = map
+            .iter()
+            .filter(|(k, _)| *k != "kind")
+            .map(|(k, v)| format!("{k} {}", word(v)))
+            .collect();
+        let kind = kind.replace('_', " ");
+        match rest.is_empty() {
+            true => kind,
+            false => format!("{kind} ({})", rest.join(", ")),
+        }
+    };
+    match notes.iter().map(line).collect::<Vec<_>>().join("; ") {
+        s if s.is_empty() => "the engine did not say why".to_string(),
+        s => s,
+    }
+}
+
+/// Asks the engine which v2 variant fits here.
+pub async fn resolve_v2(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    recipe: &str,
+    variant: Option<&str>,
+    slots: Option<u64>,
+) -> Result<V2Pick> {
+    let mut cmd = Command::new(tesserax_bin);
+    cmd.arg("--recipe").arg(recipe);
+    if let Some(v) = variant {
+        cmd.arg("--variant").arg(v);
+    }
+    if let Some(n) = slots {
+        cmd.arg("--slots").arg(n.to_string());
+    }
+    cmd.arg("recipe")
+        .arg("--json")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
+    let output = cmd
+        .output()
+        .await
+        .with_context(|| format!("failed to run {} recipe", tesserax_bin.display()))?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "tesserax could not resolve {recipe}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    serde_json::from_slice(&output.stdout).context("failed to parse tesserax recipe JSON")
+}
+
 #[cfg(unix)]
 pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
     let stat = nix::sys::statvfs::statvfs(path).ok()?;
@@ -555,6 +667,8 @@ pub fn fallback_native_probe() -> MachineProbe {
         device_free_bytes: None,
         host_available_bytes: host_avail,
         supported: false,
+        class: String::new(),
+        ram_step: 0,
     }
 }
 

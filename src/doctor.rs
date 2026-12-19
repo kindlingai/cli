@@ -3,8 +3,8 @@ use crate::control::{client_get_status, get_token_status, is_socket_reachable};
 use crate::install_origin::detect_install_origin;
 use crate::local_state::is_linked;
 use crate::machine::{
-    detect_backend_native, disk_space_bytes, get_hostname, host_available_bytes,
-    is_supported_backend, probe_machine,
+    V2Pick, detect_backend_native, disk_space_bytes, get_hostname, host_available_bytes,
+    is_supported_backend, notes_text, probe_machine,
 };
 use crate::models_cli::hf_token_status;
 use crate::net::{self, to_net_inventory};
@@ -57,6 +57,13 @@ pub struct DoctorReport {
     pub device: Option<MachineInventory>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_step: Option<u64>,
+    /// The engine's pick for `doctor --model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<V2Pick>,
     pub host_memory_bytes: u64,
     pub host_available_bytes: u64,
     pub disk_free_bytes: u64,
@@ -270,6 +277,12 @@ pub async fn collect_doctor_report(
         gpu_supported,
         device: probe.as_ref().map(|p| p.inventory.clone()),
         device_free_bytes: probe.as_ref().and_then(|p| p.device_free_bytes),
+        class: probe
+            .as_ref()
+            .map(|p| p.class.clone())
+            .filter(|c| !c.is_empty()),
+        ram_step: probe.as_ref().map(|p| p.ram_step).filter(|&s| s > 0),
+        model: None,
         host_memory_bytes,
         host_available_bytes: host_available,
         disk_free_bytes: disk_free,
@@ -572,6 +585,11 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
         ));
     }
 
+    if let Some(class) = &report.class {
+        let step = report.ram_step.unwrap_or_default();
+        lines.push(format!("Class: {class} (RAM step {step} GiB)"));
+    }
+
     lines.push(format!(
         "Memory: {} total, {} available",
         format_bytes(report.host_memory_bytes),
@@ -621,6 +639,9 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "not installed".to_string())
     ));
+    if let Some(pick) = &report.model {
+        lines.extend(model_lines(pick));
+    }
     lines.push(format!(
         "Python 3: {}",
         report
@@ -678,6 +699,27 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
     }
 
     lines.join("\n")
+}
+
+/// `doctor --model` lines: the pick and its layers.
+fn model_lines(pick: &V2Pick) -> Vec<String> {
+    let Some(c) = &pick.chosen else {
+        return vec![format!(
+            "Model {}: nothing fits, {}",
+            pick.name,
+            notes_text(&pick.notes)
+        )];
+    };
+    let role = c.role.as_deref().unwrap_or("-");
+    let kv = c.kv_dtype.as_deref().unwrap_or("-");
+    let mut lines = vec![format!(
+        "Model {}: variant {} ({role}), KV {kv}",
+        pick.name, c.variant
+    )];
+    for l in &c.layers {
+        lines.push(format!("  layer {}:{} ({})", l.doc, l.path, l.source));
+    }
+    lines
 }
 
 pub fn format_bytes(bytes: u64) -> String {

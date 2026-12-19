@@ -321,6 +321,8 @@ async fn recipes_cli_mock() {
             "--state-dir",
         ])
         .arg(&state_dir)
+        .env("KINDLING_TESSERAX_BIN", &tesserax)
+        .env("FAKE_VERSION", "0.8.3")
         .output()
         .unwrap();
     assert!(
@@ -328,10 +330,45 @@ async fn recipes_cli_mock() {
         "recipes list failed: {}",
         String::from_utf8_lossy(&list_out.stderr)
     );
+    // The default fake engine is too old for v2.
     let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
     let arr = listed.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["id"], "demo-rtx-5090");
+
+    // index.v2.json is fetched and cached like index.json.
+    let list_v2 = Command::new(kindling_bin())
+        .args([
+            "recipes",
+            "list",
+            "--repo",
+            &mock_url,
+            "--json",
+            "--state-dir",
+        ])
+        .arg(&state_dir)
+        .env("KINDLING_TESSERAX_BIN", &tesserax)
+        .env("FAKE_VERSION", "0.8.5")
+        .output()
+        .unwrap();
+    let listed: Value = serde_json::from_slice(&list_v2.stdout).unwrap();
+    let ids: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    // The engine cannot read this repo, so no v2 row.
+    assert_eq!(ids, ["demo-rtx-5090", "demo-mac-m4"]);
+    let cache = fs::read_dir(state_dir.join("cache/recipes")).unwrap();
+    let names: Vec<String> = cache
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.ends_with("-index.v2.json")),
+        "{names:?}"
+    );
 
     // Cache file should be populated under <state>/cache/recipes/
     assert!(
@@ -410,6 +447,31 @@ async fn recipes_cli_mock() {
     let size_json: Value = serde_json::from_slice(&size_out.stdout).unwrap();
     assert_eq!(size_json["fits"], true);
     assert_eq!(size_json["device_backend"], "cuda");
+
+    // A pinned Hugging Face ref never fetches index.v2.json.
+    let pinned_state = base.join("pinned-state");
+    let pinned = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
+    let run_out = Command::new(kindling_bin())
+        .args(["run", pinned, "hi", "--repo", &mock_url, "--state-dir"])
+        .arg(&pinned_state)
+        .env("KINDLING_TESSERAX_BIN", &tesserax)
+        .env("FAKE_VERSION", "0.8.5")
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let cached = fs::read_dir(pinned_state.join("cache/recipes"))
+        .into_iter()
+        .flatten();
+    let names: Vec<_> = cached.flatten().map(|e| e.file_name()).collect();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.to_string_lossy().ends_with("index.v2.json"))
+    );
 
     server_handle.abort();
     let _ = fs::remove_dir_all(&base);
@@ -892,6 +954,124 @@ fn linked_rejects_flags() {
             stderr.contains(&format!("`{}` is not supported", flags[0])),
             "{stderr}"
         );
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v2_run_resolves() {
+    let base = temp_dir("v2-run");
+    let repo = v2_repo(&base);
+    let new = [("FAKE_VERSION", "v0.8.5")];
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args);
+        assert!(git.current_dir(&repo).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "v1 only"]);
+
+    // No index.v2.json yet: v1 rows list, no error.
+    let (out, _) = run_v2(&base, &new, &["recipes", "list", "--json"]);
+    assert_eq!(v2_ids(&out), ["demo-rtx-5090", "demo-mac-m4"]);
+    fs::write(repo.join("index.v2.json"), MOCK_INDEX_V2).unwrap();
+    let (out, _) = run_v2(&base, &new, &["recipes", "list", "--json"]);
+    let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["schema"]),
+        (&json!("demo"), &json!(2))
+    );
+    assert_eq!(
+        (&rows[0]["hardware"], &rows[0]["count"]),
+        (&json!(""), &json!(0))
+    );
+    // Hardware filters and an explicit ref hide the v2 row.
+    let (out, _) = run_v2(
+        &base,
+        &new,
+        &["recipes", "list", "--json", "--backend", "cuda"],
+    );
+    assert_eq!(v2_ids(&out), ["demo-rtx-5090"]);
+    let (out, _) = run_v2(&base, &new, &["recipes", "list", "--json", "--ref", "HEAD"]);
+    assert_eq!(v2_ids(&out), ["demo-rtx-5090", "demo-mac-m4"]);
+
+    let dir = repo.join("demo").display().to_string();
+    let run = ["run", "demo", "hi", "--variant", "bit300", "--slots", "2"];
+    let (out, calls) = run_v2(&base, &new, &run);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("demo: class cuda-sm_12x-128g, variant bit300, KV fp8"),
+        "{err}"
+    );
+    let ask = format!("--recipe {dir} --variant bit300 --slots 2 recipe --json");
+    assert!(calls.contains(&ask), "{calls}");
+    let serve = calls.lines().find(|l| l.contains(" serve ")).unwrap();
+    assert!(serve.starts_with(&format!("--recipe {dir} --variant bit300 serve")));
+    assert!(serve.contains("--slots 2"), "{serve}");
+
+    let no_fit = [("FAKE_VERSION", "0.8.5"), ("FAKE_RECIPE_FITS", "0")];
+    let (out, calls) = run_v2(&base, &no_fit, &["run", "demo", "hi"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("could not select a variant on cuda-sm_12x-128g"),
+        "{err}"
+    );
+    assert!(err.contains("upgrade tesserax (have 0.8.5, min_tesserax >=9.0.0)"));
+    assert!(!out.status.success() && !calls.contains(" serve"));
+
+    let (out, _) = run_v2(&base, &new, &["run", "demo", "hi", "--profile", "x"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("with --variant, not --profile"));
+
+    // Older engine: today's v1 lookup, which lacks a `demo` id.
+    let old = [("FAKE_VERSION", "0.8.4")];
+    let (out, calls) = run_v2(&base, &old, &["run", "demo", "hi"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no recipe `demo`"));
+    assert!(!calls.contains("recipe --json"));
+
+    // A pinned Hugging Face ref skips the version probe.
+    let pinned = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
+    let (out, calls) = run_v2(&base, &new, &["run", pinned, "hi"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!calls.contains("--version"), "{calls}");
+
+    let (out, _) = run_v2(&base, &new, &["doctor", "--model", "demo"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("Class: cuda-sm_12x-128g (RAM step 128 GiB)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Model demo: variant bit400 (default), KV fp8"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  layer official:cuda/sm_12* (measured)"),
+        "{text}"
+    );
+    let (out, _) = run_v2(&base, &new, &["doctor", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let class = (report["class"].as_str(), report["ram_step"].as_u64());
+    assert_eq!(class, (Some("cuda-sm_12x-128g"), Some(128)));
+    assert!(report.get("model").is_none());
+    // A failing or hung engine leaves a tip.
+    for (env, tip) in [
+        (("FAKE_RECIPE_FAIL", "1"), "could not resolve"),
+        (
+            ("FAKE_RECIPE_DELAY_MS", "8000"),
+            "timed out resolving `demo`",
+        ),
+    ] {
+        let (out, _) = run_v2(&base, &[new[0], env], &["doctor", "--model", "demo"]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains(tip), "{text}");
     }
     let _ = fs::remove_dir_all(&base);
 }

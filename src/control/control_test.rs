@@ -35,6 +35,8 @@ fn dummy_probe() -> MachineProbe {
         },
         device_free_bytes: Some(30 * GIB),
         host_available_bytes: 60 * GIB,
+        class: String::new(),
+        ram_step: 0,
         supported: false, // keep supervisor from trying to execute nonexistent tesserax binary
     }
 }

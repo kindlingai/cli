@@ -9,7 +9,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use kindling::control::is_socket_reachable;
 use reqwest::Client;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::fs;
 use std::io::Write;
@@ -175,6 +175,11 @@ const MOCK_INDEX_JSON: &str = r#"{
   ]
 }"#;
 
+const MOCK_INDEX_V2: &str = r#"{"schema": "2.0.0", "repo": "kindlingai/recipes", "models": {"demo": {
+  "schema": "2.0.0", "kind": "model", "model": {"id": "demo", "title": "Demo Model"},
+  "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo"}},
+  "variants": [{"name": "bit400", "default": true, "status": "experimental"}]}}}"#;
+
 async fn start_mock_recipes_http() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -194,6 +199,10 @@ async fn start_mock_recipes_http() -> (String, tokio::task::JoinHandle<()>) {
                             "/main/index.json" => Response::builder()
                                 .status(StatusCode::OK)
                                 .body(Full::new(Bytes::from(MOCK_INDEX_JSON)))
+                                .unwrap(),
+                            "/main/index.v2.json" => Response::builder()
+                                .status(StatusCode::OK)
+                                .body(Full::new(Bytes::from(MOCK_INDEX_V2)))
                                 .unwrap(),
                             "/main/demo/rtx-5090/1x/exlr8/recipe.toml" => Response::builder()
                                 .status(StatusCode::OK)
@@ -256,6 +265,52 @@ task = "live"
 served_model_name = "{name}"
 "#
     )
+}
+
+/// Local recipes repo: v1 rows and a v2 `demo` model.
+fn v2_repo(base: &std::path::Path) -> PathBuf {
+    let repo = base.join("repo");
+    fs::create_dir_all(repo.join("demo/rtx-5090/1x/exlr8")).unwrap();
+    fs::write(repo.join("index.json"), MOCK_INDEX_JSON).unwrap();
+    let toml = sample_recipe("demo-model");
+    fs::write(repo.join("demo/rtx-5090/1x/exlr8/recipe.toml"), toml).unwrap();
+    let doc: Value = serde_json::from_str(MOCK_INDEX_V2).unwrap();
+    fs::write(
+        repo.join("demo/model.json"),
+        doc["models"]["demo"].to_string(),
+    )
+    .unwrap();
+    fs::canonicalize(repo).unwrap()
+}
+
+/// Runs kindling on a fake engine, returning its calls.
+fn run_v2(
+    base: &std::path::Path,
+    env: &[(&str, &str)],
+    args: &[&str],
+) -> (std::process::Output, String) {
+    let log = base.join(format!(
+        "calls-{}.log",
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let out = Command::new(kindling_bin())
+        .args(args)
+        .arg("--state-dir")
+        .arg(base.join("state"))
+        .env("KINDLING_TESSERAX_BIN", fake_tesserax_bin())
+        .env("FAKE_DUMP_ENV", &log)
+        .env("KINDLING_RECIPES_REPO", base.join("repo"))
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    (out, fs::read_to_string(&log).unwrap_or_default())
+}
+
+fn v2_ids(out: &std::process::Output) -> Vec<String> {
+    let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    rows.iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect()
 }
 
 mod standalone_test;

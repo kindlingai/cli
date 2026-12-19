@@ -17,6 +17,9 @@ pub(super) enum Commands {
         /// Optional recipe profile name.
         #[arg(long)]
         profile: Option<String>,
+        /// v2 recipe variant (default: the engine picks).
+        #[arg(long)]
+        variant: Option<String>,
         /// Runtime knobs as `key=value` pairs (e.g. `max_model_len=8192,slots=4`).
         #[arg(long = "knobs", value_delimiter = ',')]
         knobs: Vec<String>,
@@ -176,6 +179,9 @@ pub(super) enum Commands {
         /// Output machine-readable JSON.
         #[arg(long)]
         json: bool,
+        /// Show the engine's pick for this v2 recipe model.
+        #[arg(long)]
+        model: Option<String>,
         /// Override the state directory path.
         #[arg(long)]
         state_dir: Option<PathBuf>,

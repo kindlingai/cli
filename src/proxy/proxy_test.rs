@@ -23,6 +23,8 @@ fn test_proxy_context(metrics: Arc<MetricsStore>) -> ProxyContext {
         device_free_bytes: Some(22 * (1u64 << 30)),
         host_available_bytes: 50 * (1u64 << 30),
         supported: true,
+        class: String::new(),
+        ram_step: 0,
     };
     let supervisor = Supervisor::new(
         paths.clone(),
