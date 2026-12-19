@@ -1358,7 +1358,15 @@ fn validate_profiles_table(
 
 /// Validates a recipe against the keys of the installed engine ([`RecipeKeys::current`]).
 pub fn validate_recipe(toml_text: &str) -> Result<ValidatedRecipe, RecipeError> {
-    validate_recipe_with_keys(toml_text, &RecipeKeys::current())
+    let keys = RecipeKeys::current();
+    validate_recipe_with_keys(toml_text, &keys).map_err(|mut err| {
+        if keys.serve.is_empty() && err.message.starts_with("disallowed") {
+            err.message.push_str(
+                " (no tesserax engine to ask which keys are allowed; run `kindling system components install tesserax`)",
+            );
+        }
+        err
+    })
 }
 
 /// Validates a recipe against `keys`.

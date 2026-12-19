@@ -1,0 +1,4 @@
+# Tests have no engine to ask, so they read the latest Tessera release's cli.json, which
+# scripts/tessera-cli-json.sh downloads. It is never committed.
+[env]
+KINDLING_TESSERA_CLI_JSON = { value = "target/tessera-cli.json", relative = true }

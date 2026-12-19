@@ -1,5 +1,4 @@
 use crate::proto::{RouteBucket, UsageBucket, VoiceBucket};
-use crate::surface::WorkloadRoutes;
 use reqwest::Client;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -8,12 +7,6 @@ use tokio::sync::watch;
 
 pub const BUCKET_SECS: u64 = 300;
 pub const MAX_UNSENT_BUCKETS_PER_INSTANCE: usize = 288;
-
-/// Whether `route` generates text in the pinned Tessera route table, so its decode time and TTFT
-/// are tracked. The proxy asks [`crate::proxy::ProxyContext::workload_routes`] instead.
-pub fn is_generation_route(route: &str) -> bool {
-    WorkloadRoutes::pinned().is_generation(route)
-}
 
 /// 12 finite upper bounds in ms; index 12 is +inf.
 pub const HIST_BOUNDS_MS: [u64; 12] = [
@@ -1050,22 +1043,6 @@ mod tests {
                 .unwrap()
                 .contains("voice")
         );
-    }
-
-    #[test]
-    fn generation_route_classification() {
-        assert!(is_generation_route("/v1/chat/completions"));
-        assert!(is_generation_route("/v1/completions"));
-        assert!(is_generation_route("/v1/messages"));
-        assert!(is_generation_route("/v1/responses"));
-
-        assert!(!is_generation_route("/v1/realtime"));
-        assert!(!is_generation_route("/tokenize"));
-        assert!(!is_generation_route("/v1/embeddings"));
-        assert!(!is_generation_route("/v1/audio/transcriptions"));
-        assert!(!is_generation_route("/v1/audio/speech"));
-        assert!(!is_generation_route("/v1/diarize"));
-        assert!(!is_generation_route("/v1/images/generations"));
     }
 
     #[tokio::test]

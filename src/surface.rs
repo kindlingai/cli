@@ -2,11 +2,10 @@
 //!
 //! Tessera owns the facts this module exposes: which HTTP routes belong to which workload, which
 //! routes generate text, and which `[serve]` and `[weights.extra]` keys a shared recipe may set.
-//! Whenever a `tesserax` binary is available, the cli asks it at runtime via `tesserax --cli-json`
-//! ([`crate::machine::read_engine_surface`]). Engines older than schema 1 (missing `routes` or
-//! `recipe`) and no-binary contexts fall back to the copy pinned at `schema/tessera/cli.json`,
-//! which `scripts/tessera-cli-json.sh --check` keeps byte-identical to the release asset of the
-//! version in `schema/tessera/VERSION`.
+//! The cli asks the installed engine with `tesserax --cli-json`
+//! ([`crate::machine::read_engine_surface`]) and ships no copy of the answer. A process with no
+//! engine to ask (the operator, tests) names a `cli.json` file in [`CLI_JSON_ENV`]; without one
+//! there are no routes and no recipe key is allowed.
 //!
 //! Do not copy these lists anywhere else in the cli: read them from here.
 
@@ -14,13 +13,8 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-/// `tesserax --cli-json` of the pinned Tessera release.
-pub const PINNED_CLI_JSON: &str = include_str!("../schema/tessera/cli.json");
-
-/// Tessera release the pinned `cli.json` comes from.
-pub fn pinned_tessera_version() -> &'static str {
-    include_str!("../schema/tessera/VERSION").trim()
-}
+/// Path of a `cli.json` to use when there is no engine to ask.
+pub const CLI_JSON_ENV: &str = "KINDLING_TESSERA_CLI_JSON";
 
 /// First `cli.json` schema that carries `routes`, `backends` and `recipe`.
 pub const MIN_SURFACE_SCHEMA: u64 = 1;
@@ -44,7 +38,7 @@ struct RawRoute {
     generation: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct RawRecipe {
     #[serde(default)]
     remote_allow: Vec<String>,
@@ -79,7 +73,7 @@ pub struct WorkloadRoutes {
 
 impl WorkloadRoutes {
     /// Reads `routes` from `tesserax --cli-json` output. `None` when the output is not JSON or
-    /// predates schema 1, so the caller falls back to [`WorkloadRoutes::pinned`].
+    /// predates schema 1, so the caller falls back to [`WorkloadRoutes::without_engine`].
     pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
         let raw = parse_surface(bytes)?;
         Some(Self::from_raw(raw.routes?))
@@ -117,13 +111,9 @@ impl WorkloadRoutes {
         Self { routes }
     }
 
-    /// Routes of the pinned Tessera release.
-    pub fn pinned() -> &'static Self {
-        static PINNED: LazyLock<WorkloadRoutes> = LazyLock::new(|| {
-            WorkloadRoutes::from_cli_json(PINNED_CLI_JSON.as_bytes())
-                .expect("schema/tessera/cli.json has schema >= 1 and routes")
-        });
-        &PINNED
+    /// Routes to use with no engine to ask: see [`EngineSurface::without_engine`].
+    pub fn without_engine() -> &'static Self {
+        &EngineSurface::without_engine().routes
     }
 
     /// `(workload, route)` for a request path: an exact route first, else the longest prefix route.
@@ -162,12 +152,6 @@ impl WorkloadRoutes {
     }
 }
 
-impl Default for WorkloadRoutes {
-    fn default() -> Self {
-        Self::pinned().clone()
-    }
-}
-
 /// Keys a shared (remote) recipe may set, from the `recipe` block of `cli.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeKeys {
@@ -196,31 +180,22 @@ impl RecipeKeys {
         Some(Self::from_raw(recipe))
     }
 
-    /// Keys of the pinned Tessera release.
-    pub fn pinned() -> &'static Self {
-        static PINNED: LazyLock<RecipeKeys> = LazyLock::new(|| {
-            RecipeKeys::from_cli_json(PINNED_CLI_JSON.as_bytes())
-                .expect("schema/tessera/cli.json has schema >= 1 and a recipe block")
-        });
-        &PINNED
+    /// Keys to use with no engine to ask: see [`EngineSurface::without_engine`].
+    pub fn without_engine() -> &'static Self {
+        &EngineSurface::without_engine().recipe
     }
 }
-
-/// Keys of the engine last asked by [`crate::machine::read_engine_surface`].
-static CURRENT: std::sync::RwLock<Option<RecipeKeys>> = std::sync::RwLock::new(None);
 
 impl RecipeKeys {
-    /// Keys of the installed engine once it has been asked, the pinned keys before that and in
-    /// processes with no engine binary (the operator, offline tests).
+    /// Keys of [`EngineSurface::current`].
     pub fn current() -> Self {
-        let current = CURRENT.read().unwrap_or_else(|e| e.into_inner());
-        current.clone().unwrap_or_else(|| Self::pinned().clone())
-    }
-
-    pub fn set_current(keys: Self) {
-        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(keys);
+        EngineSurface::current().recipe.clone()
     }
 }
+
+/// Surface of the engine last asked by [`crate::machine::use_engine`].
+static CURRENT: std::sync::RwLock<Option<std::sync::Arc<EngineSurface>>> =
+    std::sync::RwLock::new(None);
 
 /// Combined runtime engine surface parsed once from `tesserax --cli-json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,7 +207,7 @@ pub struct EngineSurface {
 impl EngineSurface {
     /// Parses `routes` and `recipe` from a single `tesserax --cli-json` output.
     /// Returns `None` when the output is not valid JSON or predates schema 1 (or carries neither
-    /// `routes` nor `recipe`), so the caller falls back to [`EngineSurface::pinned`].
+    /// `routes` nor `recipe`), so the caller falls back to [`EngineSurface::without_engine`].
     pub fn from_cli_json(bytes: &[u8]) -> Option<Self> {
         let raw = parse_surface(bytes)?;
         if raw.routes.is_none() && raw.recipe.is_none() {
@@ -241,21 +216,49 @@ impl EngineSurface {
         let routes = raw
             .routes
             .map(WorkloadRoutes::from_raw)
-            .unwrap_or_else(|| WorkloadRoutes::pinned().clone());
+            .unwrap_or_else(|| WorkloadRoutes::without_engine().clone());
         let recipe = raw
             .recipe
             .map(RecipeKeys::from_raw)
-            .unwrap_or_else(|| RecipeKeys::pinned().clone());
+            .unwrap_or_else(|| RecipeKeys::without_engine().clone());
         Some(Self { routes, recipe })
     }
 
-    /// Combined surface of the pinned Tessera release.
-    pub fn pinned() -> &'static Self {
-        static PINNED: LazyLock<EngineSurface> = LazyLock::new(|| EngineSurface {
-            routes: WorkloadRoutes::pinned().clone(),
-            recipe: RecipeKeys::pinned().clone(),
+    /// Surface of the installed engine once it has been asked,
+    /// [`EngineSurface::without_engine`] before that.
+    pub fn current() -> std::sync::Arc<Self> {
+        let current = CURRENT.read().unwrap_or_else(|e| e.into_inner());
+        current
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(Self::without_engine().clone()))
+    }
+
+    pub fn set_current(surface: Self) {
+        *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(surface));
+    }
+
+    /// The surface with no engine to ask: the file named in [`CLI_JSON_ENV`], else empty.
+    pub fn without_engine() -> &'static Self {
+        static SURFACE: LazyLock<EngineSurface> = LazyLock::new(|| {
+            let empty = || EngineSurface {
+                routes: WorkloadRoutes { routes: Vec::new() },
+                recipe: RecipeKeys::from_raw(RawRecipe::default()),
+            };
+            let Some(path) = std::env::var_os(CLI_JSON_ENV).filter(|p| !p.is_empty()) else {
+                return empty();
+            };
+            match std::fs::read(&path).map(|bytes| EngineSurface::from_cli_json(&bytes)) {
+                Ok(Some(surface)) => surface,
+                _ => {
+                    eprintln!(
+                        "kindling: {CLI_JSON_ENV}={} is not a schema {MIN_SURFACE_SCHEMA} cli.json (tests: run scripts/tessera-cli-json.sh)",
+                        std::path::Path::new(&path).display()
+                    );
+                    empty()
+                }
+            }
         });
-        &PINNED
+        &SURFACE
     }
 }
 
@@ -264,33 +267,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pinned_surface_parses_with_every_block() {
-        assert!(semver::Version::parse(pinned_tessera_version()).is_ok());
-        let routes = WorkloadRoutes::pinned();
+    fn released_surface_parses_with_every_block() {
+        let routes = WorkloadRoutes::without_engine();
         assert!(!routes.routes().is_empty());
         assert!(routes.workloads().contains("llm"));
-        let keys = RecipeKeys::pinned();
+        let keys = RecipeKeys::without_engine();
         assert!(keys.serve.contains("task"));
         assert!(keys.checked.contains("draft"));
         assert!(keys.checked.is_subset(&keys.serve));
         assert!(keys.extra.contains("asr"));
     }
 
-    /// The default engine must not be newer than the vocabulary the cli validates against.
     #[test]
-    fn pinned_surface_is_not_older_than_default_engine() {
-        let pinned = semver::Version::parse(pinned_tessera_version()).unwrap();
-        let default = semver::Version::parse(crate::tesserax_version()).unwrap();
-        assert!(
-            pinned >= default,
-            "schema/tessera/VERSION {pinned} is older than TESSERAX_VERSION {default}; \
-             run scripts/tessera-cli-json.sh --update {default}"
-        );
-    }
-
-    #[test]
-    fn pinned_routes_match_paths_and_prefixes() {
-        let routes = WorkloadRoutes::pinned();
+    fn released_routes_match_paths_and_prefixes() {
+        let routes = WorkloadRoutes::without_engine();
         let m = |p: &str| routes.matches(p);
         assert_eq!(
             m("/v1/chat/completions"),
@@ -314,7 +304,7 @@ mod tests {
 
     #[test]
     fn generation_routes_come_from_the_engine() {
-        let routes = WorkloadRoutes::pinned();
+        let routes = WorkloadRoutes::without_engine();
         let generation: BTreeSet<&str> = routes
             .routes()
             .iter()
@@ -329,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_routes_replace_the_pinned_table() {
+    fn engine_routes_are_the_whole_table() {
         let json = br#"{"schema":2,"routes":[
             {"method":"POST","path":"/v1/new","workload":"newthing","generation":true},
             {"method":null,"path":"/v1/new/","workload":"newthing","generation":false},

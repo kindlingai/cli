@@ -1685,12 +1685,12 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
     );
 
     let resolved_tesserax = resolve_tesserax_bin_with_override(&paths, tesserax.as_deref());
-    let (tesserax_bin, probe, tesserax_ver, workload_routes) = match resolved_tesserax {
+    let (tesserax_bin, probe, tesserax_ver) = match resolved_tesserax {
         Some(bin) => {
             let probe = probe_machine(&bin, &paths).await?;
             let version = runtime_tesserax_version(&paths, &bin).await;
-            let routes = kindling::machine::read_workload_routes(&bin, &paths).await;
-            (bin, probe, version, routes)
+            kindling::machine::use_engine(&bin, &paths).await;
+            (bin, probe, version)
         }
         None => {
             eprintln!(
@@ -1700,7 +1700,6 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
                 paths.tesserax_bin(),
                 fallback_native_probe(),
                 resolve_installed_tesserax_version(&paths, None),
-                kindling::surface::WorkloadRoutes::pinned().clone(),
             )
         }
     };
@@ -1772,8 +1771,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         Arc::clone(&active_link),
         Arc::clone(&idle),
     )
-    .with_donate(Arc::clone(&donate))
-    .with_workload_routes(Arc::new(workload_routes));
+    .with_donate(Arc::clone(&donate));
     let proxy_task = tokio::spawn(run_proxy(proxy_ctx, shutdown_rx.clone()));
 
     let control_ctx = ControlContext::new(
@@ -2000,6 +1998,7 @@ async fn cmd_run_model(
     paths.ensure_layout()?;
     let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+    kindling::machine::use_engine(&tesserax_bin, &paths).await;
     let resolved = resolve_recipe_target(
         &paths,
         &model,
@@ -2338,6 +2337,9 @@ async fn cmd_serve(
 
     let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
 
+    // The engine says which recipe keys are allowed, so it has to be there before validation.
+    let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+    kindling::machine::use_engine(&tesserax_bin, &paths).await;
     let resolved = resolve_recipe_target(
         &paths,
         &model,
@@ -2429,7 +2431,6 @@ async fn cmd_serve(
     }
 
     // Foreground serve (no auth required, works whether or not machine is linked).
-    let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     let tmp_dir = make_temp_recipe_dir(&resolved.recipe_toml)?;
     // 0 means auto, same as the detached daemon.
     let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB)).filter(|b| *b > 0);
@@ -2888,6 +2889,7 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+            kindling::machine::use_engine(&tesserax_bin, &paths).await;
             let summary = run_recipe_size(
                 &paths,
                 &tesserax_bin,
@@ -2922,8 +2924,10 @@ async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
             Ok(())
         }
         RecipeCommands::Check { path } => {
-            if let Ok(paths) = Paths::resolve_cli_state_dir(None) {
-                kindling::machine::use_installed_engine_keys(&paths).await;
+            if let Ok(paths) = Paths::resolve_cli_state_dir(None)
+                && let Some(bin) = kindling::resolve_tesserax_bin(&paths)
+            {
+                kindling::machine::use_engine(&bin, &paths).await;
             }
             cmd_check_recipe(path)
         }
@@ -2980,6 +2984,7 @@ async fn cmd_models(action: ModelCommands) -> Result<()> {
             paths.ensure_layout()?;
             let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
+            kindling::machine::use_engine(&tesserax_bin, &paths).await;
             pull_model(
                 &paths,
                 &tesserax_bin,

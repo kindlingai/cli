@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Fails when non-test code spells out three or more Tessera workload names in one literal:
 # on one line, inside one `[...]`, or on three consecutive lines. The workload names come from
-# the pinned schema/tessera/cli.json; read them from `crate::surface` instead of copying them.
+# target/tessera-cli.json (scripts/tessera-cli-json.sh); read them from `crate::surface` instead of copying them.
 # Inline `#[cfg(test)]` modules (from that line to the end of the file) are skipped.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-names="$(jq -r '[.routes[].workload | select(. != null)] | unique | join("|")' schema/tessera/cli.json)"
+names="$(jq -r '[.routes[].workload | select(. != null)] | unique | join("|")' target/tessera-cli.json)"
 if [[ -z "$names" ]]; then
-  echo "no workloads in schema/tessera/cli.json" >&2
+  echo "no workloads in target/tessera-cli.json" >&2
   exit 1
 fi
 w="\"(?:$names)\""

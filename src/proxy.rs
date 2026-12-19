@@ -418,8 +418,8 @@ pub struct ProxyContext {
     pub retry_policy: RetryPolicy,
     pub health: Arc<UpstreamHealth>,
     pub max_multipart_body_bytes: usize,
-    /// Which workload answers a request path; the daemon reads it from `tesserax --cli-json`.
-    pub workload_routes: Arc<WorkloadRoutes>,
+    /// A fixed route table, for tests. `None`: the installed engine's routes.
+    pub workload_routes: Option<Arc<WorkloadRoutes>>,
 }
 
 impl ProxyContext {
@@ -466,14 +466,34 @@ impl ProxyContext {
             retry_policy,
             health: UpstreamHealth::new(),
             max_multipart_body_bytes: DEFAULT_MAX_MULTIPART_BODY_BYTES,
-            workload_routes: Arc::new(WorkloadRoutes::pinned().clone()),
+            workload_routes: None,
         }
     }
 
-    /// Routes requests by the installed engine's route table instead of the pinned one.
     pub fn with_workload_routes(mut self, routes: Arc<WorkloadRoutes>) -> Self {
-        self.workload_routes = routes;
+        self.workload_routes = Some(routes);
         self
+    }
+
+    /// `(workload, route)` for a request path, by the installed engine's route table.
+    fn match_route(&self, path: &str) -> Option<(String, String)> {
+        let owned = |(w, r): (&str, &str)| (w.to_string(), r.to_string());
+        match &self.workload_routes {
+            Some(routes) => routes.matches(path).map(owned),
+            None => crate::surface::EngineSurface::current()
+                .routes
+                .matches(path)
+                .map(owned),
+        }
+    }
+
+    fn is_generation(&self, route: &str) -> bool {
+        match &self.workload_routes {
+            Some(routes) => routes.is_generation(route),
+            None => crate::surface::EngineSurface::current()
+                .routes
+                .is_generation(route),
+        }
     }
 
     pub fn with_donate(mut self, donate: Arc<DonateManager>) -> Self {
@@ -641,12 +661,6 @@ pub fn is_sse_content_type(headers: &HeaderMap) -> bool {
         })
 }
 
-/// `(workload, route)` for `path` in the pinned Tessera route table. The proxy itself uses
-/// [`ProxyContext::workload_routes`], which the daemon reads from the installed engine.
-pub fn match_workload_route(_method: &Method, path: &str) -> Option<(&'static str, &'static str)> {
-    WorkloadRoutes::pinned().matches(path)
-}
-
 struct Target {
     authority: String,
     bearer: String,
@@ -806,12 +820,12 @@ async fn handle_non_status_request(
     let all_endpoints = ctx.route.endpoints().await;
     ctx.health.prune(&all_endpoints);
     let (workload, route_pattern, local_candidates): (String, String, Vec<Upstream>) =
-        if let Some((w, pat)) = ctx.workload_routes.matches(&path) {
+        if let Some((w, pat)) = ctx.match_route(&path) {
             let candidates = all_endpoints
                 .into_iter()
-                .filter(|ep| serves_route(ep, w, pat) || advertised_route(ep, &path).is_some())
+                .filter(|ep| serves_route(ep, &w, &pat) || advertised_route(ep, &path).is_some())
                 .collect();
-            (w.to_string(), pat.to_string(), candidates)
+            (w, pat, candidates)
         } else {
             let mut matched_route: Option<String> = None;
             let mut matched_workload: Option<String> = None;
@@ -2081,8 +2095,7 @@ async fn forward_to_upstream(
         let status_u16 = status.as_u16();
         let (resp_parts, resp_body) = upstream_resp.into_parts();
         let is_streaming = is_sse_content_type(&resp_parts.headers);
-        let is_gen_2xx =
-            ctx.workload_routes.is_generation(&route_pattern) && (200..=299).contains(&status_u16);
+        let is_gen_2xx = ctx.is_generation(&route_pattern) && (200..=299).contains(&status_u16);
 
         if meter && is_gen_2xx && !is_streaming {
             let headers_epoch_ms =
@@ -2947,9 +2960,9 @@ mod tests {
                 .unwrap()
         };
 
-        // The pinned table does not know `/v1/novel`.
-        let pinned = routed_ctx(eps.clone(), "127.0.0.1");
-        let (st, _) = call(&pinned, get("/v1/novel/run")).await;
+        // The released table does not know `/v1/novel`.
+        let released = routed_ctx(eps.clone(), "127.0.0.1");
+        let (st, _) = call(&released, get("/v1/novel/run")).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
 
         let engine = crate::surface::WorkloadRoutes::from_cli_json(

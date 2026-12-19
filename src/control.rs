@@ -467,6 +467,7 @@ async fn handle_control_request(
             }
         };
 
+        crate::machine::use_engine(ctx.supervisor.tesserax_bin(), &ctx.paths).await;
         let validated = match validate_recipe(&add_req.recipe_toml) {
             Ok(v) => v,
             Err(err) => {

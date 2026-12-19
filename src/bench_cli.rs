@@ -831,6 +831,8 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
         }
         ValidatedTarget::Recipe { target, knobs } => {
             is_endpoint_mode = false;
+            let tesserax_bin = ensure_tesserax_for_bench(&paths, args.tesserax.as_deref()).await?;
+            crate::machine::use_engine(&tesserax_bin, &paths).await;
             let resolved = resolve_recipe_target(
                 &paths,
                 &target,
@@ -840,7 +842,6 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
             )
             .await?;
             let recipe_sha = sha256_hex(resolved.recipe_toml.as_bytes());
-            let tesserax_bin = ensure_tesserax_for_bench(&paths, args.tesserax.as_deref()).await?;
             tesserax_ver_str = Some(resolve_installed_tesserax_version(
                 &paths,
                 Some(&tesserax_bin),

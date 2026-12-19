@@ -688,6 +688,7 @@ impl Supervisor {
     }
 
     async fn apply_desired_core(self: &Arc<Self>, desired: DesiredState) {
+        crate::machine::use_engine(&self.tesserax_bin, &self.paths).await;
         {
             // The control socket and local.toml watcher can apply the same change concurrently.
             // Serialize through admission and task registration without blocking status readers.

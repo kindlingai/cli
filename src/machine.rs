@@ -404,41 +404,44 @@ async fn run_cli_json(bin: &Path, home: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Asks the installed engine for its routes and allowed recipe keys with one
-/// `tesserax --cli-json` call, and makes those keys the ones [`crate::recipe::validate_recipe`]
-/// accepts. Engines older than schema 1 and engines that fail to answer get the pinned surface.
+/// Asks an engine for its routes and allowed recipe keys with one `tesserax --cli-json` call.
+/// An engine older than schema 1, or one that fails to answer, gives
+/// [`EngineSurface::without_engine`](crate::surface::EngineSurface::without_engine).
 pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::EngineSurface {
-    use crate::surface::{EngineSurface, RecipeKeys};
+    use crate::surface::EngineSurface;
 
-    let surface = match run_cli_json(bin, paths.root()).await {
+    match run_cli_json(bin, paths.root()).await {
         Ok(stdout) => EngineSurface::from_cli_json(&stdout).unwrap_or_else(|| {
             eprintln!(
-                "kindling: {} --cli-json has no routes or recipe keys (schema < {}); using those of tessera {}",
+                "kindling: {} --cli-json has no routes or recipe keys (schema < {}); update tesserax",
                 bin.display(),
                 crate::surface::MIN_SURFACE_SCHEMA,
-                crate::surface::pinned_tessera_version()
             );
-            EngineSurface::pinned().clone()
+            EngineSurface::without_engine().clone()
         }),
         Err(err) => {
-            eprintln!(
-                "kindling: {} --cli-json failed ({err:#}); using the routes and recipe keys of tessera {}",
-                bin.display(),
-                crate::surface::pinned_tessera_version()
-            );
-            EngineSurface::pinned().clone()
+            eprintln!("kindling: {} --cli-json failed ({err:#})", bin.display());
+            EngineSurface::without_engine().clone()
         }
-    };
-    RecipeKeys::set_current(surface.recipe.clone());
-    surface
+    }
 }
 
-/// [`read_engine_surface`] for the installed engine, if there is one. One-shot commands call this
-/// before they validate a recipe.
-pub async fn use_installed_engine_keys(paths: &Paths) {
-    if let Some(bin) = crate::resolve_tesserax_bin(paths) {
-        read_engine_surface(&bin, paths).await;
+/// Makes `bin` the engine whose routes the proxy serves and whose recipe keys
+/// [`crate::recipe::validate_recipe`] accepts. Call it before validating or routing: it asks the
+/// engine again only when the binary has changed, so an upgraded engine is picked up.
+pub async fn use_engine(bin: &Path, paths: &Paths) {
+    type Stamp = (PathBuf, Option<std::time::SystemTime>, u64);
+    static ASKED: std::sync::Mutex<Option<Stamp>> = std::sync::Mutex::new(None);
+
+    let Ok(meta) = std::fs::metadata(bin) else {
+        return;
+    };
+    let stamp = (bin.to_path_buf(), meta.modified().ok(), meta.len());
+    if ASKED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&stamp) {
+        return;
     }
+    crate::surface::EngineSurface::set_current(read_engine_surface(bin, paths).await);
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(stamp);
 }
 
 /// The installed engine's route table: see [`read_engine_surface`].
@@ -669,11 +672,11 @@ mod tests {
         );
         assert_eq!(routes.matches("/v1/chat/completions"), None);
 
-        // Pre-schema-1 engines, and engines that fail, use the pinned table.
+        // Pre-schema-1 engines, and engines that fail, have no routes of their own.
         for body in [r#"echo '{"env":[]}'"#, "exit 1"] {
             write(body);
             let routes = read_workload_routes(&bin, &paths).await;
-            assert_eq!(&routes, WorkloadRoutes::pinned(), "{body}");
+            assert_eq!(&routes, WorkloadRoutes::without_engine(), "{body}");
         }
         fs::remove_dir_all(root).unwrap();
     }
