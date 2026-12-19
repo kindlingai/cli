@@ -7,7 +7,8 @@ use crate::machine::MachineProbe;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{
-    DesiredSettings, HealthInstance, HealthResponse, LocalStatus, RouterRoute, RouterSpec,
+    ControlInstanceView, DesiredSettings, HealthInstance, HealthResponse, LocalStatus, RouterRoute,
+    RouterSpec,
 };
 use crate::supervisor::{DecodedApiKey, Supervisor};
 use crate::surface::WorkloadRoutes;
@@ -168,13 +169,13 @@ pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
 
 /// Allowed portal origin. Debug builds honor `KINDLING_PORTAL_URL`.
 pub fn portal_origin() -> String {
-    let url = crate::portal_url();
+    let url = kindling_core::portal_url();
     if let Ok(uri) = url.parse::<Uri>()
         && let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority())
     {
         return format!("{scheme}://{authority}");
     }
-    crate::DEFAULT_PORTAL_URL.to_string()
+    kindling_core::DEFAULT_PORTAL_URL.to_string()
 }
 
 /// Client API key from bearer auth, `x-api-key` or WebSocket protocol.
@@ -588,6 +589,28 @@ struct Target {
     meter: bool,
 }
 
+pub async fn collect_instance_views(supervisor: &Supervisor) -> Vec<ControlInstanceView> {
+    supervisor
+        .detailed_statuses()
+        .await
+        .into_iter()
+        .map(|d| ControlInstanceView {
+            instance_id: d.status.instance_id,
+            model_name: d.model_name,
+            catalog_id: d.catalog_id,
+            workload: d.workload,
+            start_seq: d.status.start_seq,
+            state: d.status.state,
+            reason: d.status.reason,
+            progress: d.status.progress,
+            resident_bytes: d.status.resident_bytes,
+            load_seconds: d.status.load_seconds,
+            need_bytes: d.status.need_bytes,
+            port: d.port,
+        })
+        .collect()
+}
+
 pub async fn handle_request(
     ctx: ProxyContext,
     peer_addr: SocketAddr,
@@ -624,7 +647,7 @@ pub async fn handle_request(
             link,
             machine: provider.probe.inventory.clone(),
             hardware_status,
-            instances: crate::control::collect_instance_views(&provider.supervisor).await,
+            instances: collect_instance_views(&provider.supervisor).await,
             settings: ctx.route.settings().await,
             daemon_version: DAEMON_VERSION.to_string(),
             tesserax_version: provider.tesserax_version.clone(),

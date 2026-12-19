@@ -7,27 +7,27 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use kindling::components::ComponentError;
-use kindling::donate::{
-    ComponentResolver, DonateClock, DonateGate, DonateIdle, DonateManager,
-    DonateSupervisorSnapshot, DonateSupervisorView, DonateTimings, GateSpec,
-};
-use kindling::gpu::GpuProbe;
-use kindling::guard::{
-    MemoryReader, process_remove_weights, run_watchdog_with_donate, scan_weights_dir,
-};
-use kindling::link::ActiveLink;
-use kindling::loader::{LoaderCatalog, LoaderManager, loader_model_name};
-use kindling::machine::{MachineProbe, P2pEnv, apply_tesserax_env, is_supported_backend};
-use kindling::metrics::MetricsStore;
-use kindling::net::Interface;
-use kindling::paths::{InstallMode, Paths, write_atomic};
-use kindling::proto::{
+use kindling_components::components::ComponentError;
+use kindling_components::loader::{LoaderCatalog, LoaderManager, loader_model_name};
+use kindling_components::net::Interface;
+use kindling_core::gpu::GpuProbe;
+use kindling_core::machine::{MachineProbe, P2pEnv, apply_tesserax_env, is_supported_backend};
+use kindling_core::metrics::MetricsStore;
+use kindling_core::paths::{InstallMode, Paths, write_atomic};
+use kindling_core::proto::{
     DesiredDonate, DesiredInstance, DesiredModelLoader, DesiredSettings, DesiredState, DonateHours,
     DonateState, InstanceKnobs, LoaderState, MachineInventory,
 };
-use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
-use kindling::supervisor::Supervisor;
+use kindling_daemon::link::ActiveLink;
+use kindling_daemon::proxy::{IdleTracker, ProxyContext, run_proxy};
+use kindling_runtime::donate::{
+    ComponentResolver, DonateClock, DonateGate, DonateIdle, DonateManager,
+    DonateSupervisorSnapshot, DonateSupervisorView, DonateTimings, GateSpec,
+};
+use kindling_runtime::guard::{
+    MemoryReader, process_remove_weights, run_watchdog_with_donate, scan_weights_dir,
+};
+use kindling_runtime::supervisor::Supervisor;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::collections::HashMap;

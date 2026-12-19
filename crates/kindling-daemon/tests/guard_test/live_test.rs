@@ -46,7 +46,7 @@ async fn live_refuses_mismatch() {
     let mut wrong_workload = live_instance("eeee11110003", "talk");
     wrong_workload.workload = "llm".to_string();
     let mut clustered = live_instance("eeee11110004", "talk2");
-    clustered.cluster = Some(kindling::proto::ClusterSpec {
+    clustered.cluster = Some(kindling_core::proto::ClusterSpec {
         run_id: "run".to_string(),
         rank: 0,
         peers: vec![],
@@ -106,7 +106,7 @@ async fn load_progress_health() {
     async fn until(
         sup: &Supervisor,
         what: &str,
-        mut f: impl FnMut(&kindling::proto::InstanceStatus) -> bool,
+        mut f: impl FnMut(&kindling_core::proto::InstanceStatus) -> bool,
     ) {
         let mut st = Vec::new();
         tokio::time::timeout(Duration::from_secs(15), async {

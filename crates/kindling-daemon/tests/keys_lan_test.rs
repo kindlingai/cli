@@ -2,17 +2,19 @@ use bytes::Bytes;
 use http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
-use kindling::guard::{DiskReader, GIB};
-use kindling::link::ActiveLink;
-use kindling::machine::parse_machine_json;
-use kindling::metrics::{MetricsStore, now_epoch_ms};
-use kindling::paths::{InstallMode, Paths};
-use kindling::proto::{ApiKeyEntry, DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs};
-use kindling::proxy::{
+use kindling_core::machine::parse_machine_json;
+use kindling_core::metrics::{MetricsStore, now_epoch_ms};
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_core::proto::{
+    ApiKeyEntry, DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs,
+};
+use kindling_daemon::link::ActiveLink;
+use kindling_daemon::proxy::{
     IdleTracker, ProxyBody, ProxyContext, authenticate_key, handle_request, is_loopback_bind,
     run_proxy,
 };
-use kindling::supervisor::{Supervisor, decode_api_keys};
+use kindling_runtime::guard::{DiskReader, GIB};
+use kindling_runtime::supervisor::{Supervisor, decode_api_keys};
 use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

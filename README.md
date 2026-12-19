@@ -122,5 +122,6 @@ Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your 
 <tr><td colspan="3"><a href="crates"><b>crates/</b></a></td></tr>
 <tr><td>&emsp;<a href="crates/kindling-components">kindling-components/</a></td><td>kindling-components</td><td>Engine components, networking and service processes for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-core">kindling-core/</a></td><td>kindling-core</td><td>Host capabilities, recipes, protocol types and local state for Kindling</td></tr>
+<tr><td>&emsp;<a href="crates/kindling-daemon">kindling-daemon/</a></td><td>kindling-daemon</td><td>Portal linking, state synchronization and request routing for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-runtime">kindling-runtime/</a></td><td>kindling-runtime</td><td>Workload scheduling, supervision and resource management for Kindling</td></tr>
 </table>

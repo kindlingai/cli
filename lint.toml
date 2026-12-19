@@ -31,6 +31,7 @@ max_crate_test_percent = 15
 crate_test_limits = [
     { path = "crates/kindling-components/", max = 42, reason = "Measured 42 after extraction. Target 15." },
     { path = "crates/kindling-core/", max = 25, reason = "Measured 25 after extraction. Target 15." },
+    { path = "crates/kindling-daemon/", max = 69, reason = "Measured 69 after extraction. Target 15." },
 ]
 
 # Twin types the crate split exposed. Merge them later.
@@ -67,19 +68,19 @@ file_types = [
 # Splitting the crate is a design change outside this cleanup.
 # Lower each `max` whenever the crate shrinks.
 line_limits = [
-    { path = "./", max = 45000, reason = "Measured 41,931 lines after extracting runtime." },
+    { path = "./", max = 35000, reason = "Measured 31,264 lines after extracting daemon." },
 ]
 file_limits = [
-    { path = "./", max = 99, reason = "Target 99. Measured 84 files after extracting runtime." },
+    { path = "./", max = 99, reason = "Target 99. Measured 64 files after extracting daemon." },
 ]
 
 # Test files whose timing is the point: speed assertions, clock inputs.
 timing_exempt = [
-    "src/proxy/proxy_test",
+    "crates/kindling-daemon/src/proxy/proxy_test",
     "tests/campfire_phase6_test/",
-    "tests/donate_and_loader_test/",
+    "crates/kindling-daemon/tests/donate_and_loader_test/",
     "crates/kindling-components/tests/fake_tesserax/",
-    "tests/guard_test/",
+    "crates/kindling-daemon/tests/guard_test/",
     "tests/integration_test/",
     "tests/saas_expansion_test/",
     "tests/update_test/",
