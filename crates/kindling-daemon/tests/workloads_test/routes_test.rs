@@ -52,6 +52,7 @@ async fn decide_routing_systemone() {
 #[tokio::test]
 async fn usage_before_rollover() {
     with_usage(ActiveLink::default(), async |port, syncs| {
+        wait_for_running_models(port, &["live-llm"]).await;
         live_request(port).await;
         wait_usage(syncs).await;
         check_idle(syncs).await;

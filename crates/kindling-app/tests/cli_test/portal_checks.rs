@@ -362,3 +362,13 @@ pub async fn wait_readiness(portal: &FakePortal) {
     .await
     .expect("ready status did not wake sync");
 }
+
+pub async fn wait_for_models(client: &Client, port: u16, names: &[&str]) {
+    let ready = |ids: &[&str]| names.iter().all(|name| ids.contains(name));
+    let timeout = Duration::from_secs(20);
+    let poll = Duration::from_millis(100);
+    assert!(
+        kindling_testkit::poll_models(client, port, ready, timeout, poll).await,
+        "models {names:?} missing on port {port}"
+    );
+}

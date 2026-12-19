@@ -20,8 +20,8 @@ fn recipe_vectors() {
 async fn proxy_sse_routing() {
     let (state_dir, proxy_port, tesserax, initial) = linked_state("proxy", "aaaa1111bbbb", "alpha");
     let portal = FakePortal::start(initial.clone()).await;
-    let (mut daemon, client) =
-        start_daemon(&state_dir, &portal.url, &tesserax, proxy_port, "alpha").await;
+    let (mut daemon, client) = start_daemon(&state_dir, &portal.url, &tesserax);
+    wait_for_models(&client, proxy_port, &["alpha"]).await;
     check_sse(&client, proxy_port).await;
     check_endpoints(&client, proxy_port).await;
 
@@ -44,6 +44,7 @@ async fn proxy_sse_routing() {
 async fn canary_never_leaks() {
     let (state_dir, proxy_port, portal, mut daemon, client) =
         start_linked("privacy", "aaaa3333bbbb", "canary-model").await;
+    wait_for_models(&client, proxy_port, &["canary-model"]).await;
     let sync_before = portal.sync_count().await;
     send_canary(&client, proxy_port).await;
     check_privacy(&portal, sync_before).await;
@@ -64,14 +65,8 @@ async fn offline_restart_recovers() {
     let portal = FakePortal::start(desired).await;
     portal.state.lock().await.interval_s = 60;
     let portal_url = portal.url.clone();
-    let (mut daemon, client) = start_daemon(
-        &state_dir,
-        &portal_url,
-        &tesserax,
-        proxy_port,
-        "offline-model",
-    )
-    .await;
+    let (mut daemon, client) = start_daemon(&state_dir, &portal_url, &tesserax);
+    wait_for_models(&client, proxy_port, &["offline-model"]).await;
     assert!(state_dir.join("desired.json").exists());
     wait_readiness(&portal).await;
 
@@ -92,6 +87,7 @@ async fn offline_restart_recovers() {
 async fn revocation_wipes_state() {
     let (state_dir, proxy_port, portal, mut daemon, client) =
         start_linked("revoke", "aaaa5555bbbb", "revoke-model").await;
+    wait_for_models(&client, proxy_port, &["revoke-model"]).await;
     let child_port: u16 = fs::read_to_string(state_dir.join("instances/aaaa5555bbbb/port"))
         .expect("read child port")
         .trim()

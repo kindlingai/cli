@@ -361,13 +361,13 @@ pub fn sample_instance(
     }
 }
 
-pub async fn wait_for_models(
+pub async fn poll_models(
     client: &Client,
     proxy_port: u16,
-    expected_models: &[&str],
+    ready: impl Fn(&[&str]) -> bool,
     timeout: Duration,
     interval: Duration,
-) {
+) -> bool {
     let url = format!("http://127.0.0.1:{proxy_port}/v1/models");
     tokio::time::timeout(timeout, async {
         loop {
@@ -380,7 +380,7 @@ pub async fn wait_for_models(
                     .iter()
                     .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
                     .collect();
-                if expected_models.iter().all(|m| ids.contains(m)) {
+                if ready(&ids) {
                     return;
                 }
             }
@@ -388,9 +388,7 @@ pub async fn wait_for_models(
         }
     })
     .await
-    .unwrap_or_else(|_| {
-        panic!("timed out waiting for models {expected_models:?} on port {proxy_port}")
-    });
+    .is_ok()
 }
 
 #[derive(Clone)]

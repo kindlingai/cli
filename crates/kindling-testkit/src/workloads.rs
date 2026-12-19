@@ -48,8 +48,6 @@ use std::path::Path;
 
 use std::sync::Arc;
 
-use std::time::Duration;
-
 use tokio::net::TcpListener;
 
 use tokio::sync::{Mutex, RwLock, watch};
@@ -81,18 +79,6 @@ fn fake_probe() -> kindling_core::machine::MachineProbe {
         "test-box".to_string(),
     )
     .unwrap()
-}
-
-pub async fn wait_for_running_models(proxy_port: u16, expected_models: &[&str]) {
-    let client = Client::builder().no_proxy().build().unwrap();
-    crate::wait_for_models(
-        &client,
-        proxy_port,
-        expected_models,
-        Duration::from_secs(15),
-        Duration::from_millis(75),
-    )
-    .await;
 }
 
 pub fn build_multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
@@ -216,7 +202,6 @@ pub async fn start_cpu(
     probe: kindling_core::machine::MachineProbe,
     version: &str,
     instances: Vec<DesiredInstance>,
-    models: &[&str],
 ) -> (
     u16,
     Arc<Supervisor>,
@@ -238,7 +223,7 @@ pub async fn start_cpu(
     let (tx, rx) = watch::channel(false);
     let handle = spawn_proxy(paths, probe, version, &sup, &metrics, new_active_link(), rx);
     sup.apply_desired(desired).await;
-    wait_for_running_models(port, models).await;
+
     (port, sup, metrics, tx, handle)
 }
 

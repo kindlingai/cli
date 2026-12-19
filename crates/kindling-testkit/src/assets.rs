@@ -7,19 +7,14 @@ use kindling_components::{components::*, update::ReleaseKeyring};
 use kindling_core::paths::{InstallMode, Paths};
 use reqwest::Client;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
 use tar::{Builder, Header};
 use tokio::net::TcpListener;
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(unix)]
-pub fn mode_of(path: &Path) -> u32 {
+pub fn mode_of(path: &std::path::Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }

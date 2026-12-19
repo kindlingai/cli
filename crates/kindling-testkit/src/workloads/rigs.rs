@@ -9,7 +9,7 @@ pub async fn with_usage(link: ActiveLink, test: impl AsyncFnOnce(u16, &Mutex<Vec
     let (update_tx, _update_rx) = watch::channel(None);
     let (sup, shutdown_tx, proxy_handle, sync_handle) =
         start_sync(&paths, portal_port, update_tx, link);
-    wait_for_running_models(proxy_port, &["live-llm"]).await;
+
     test(proxy_port, &received_syncs).await;
     let _ = shutdown_tx.send(true);
     let _ = portal_stop_tx.send(true);

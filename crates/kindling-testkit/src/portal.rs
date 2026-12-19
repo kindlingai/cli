@@ -24,8 +24,6 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 
-use std::time::Duration;
-
 use tokio::sync::{Mutex, watch};
 
 #[derive(Clone)]
@@ -187,17 +185,6 @@ pub fn sample_instance(id: &str, name: &str, start_seq: u64) -> DesiredInstance 
     crate::sample_instance(id, name, start_seq, 8192)
 }
 
-pub async fn wait_for_models(client: &Client, proxy_port: u16, expected_models: &[&str]) {
-    crate::wait_for_models(
-        client,
-        proxy_port,
-        expected_models,
-        Duration::from_secs(20),
-        Duration::from_millis(100),
-    )
-    .await;
-}
-
 pub async fn fill_buckets(store: &MetricsStore, base_s: u64) {
     for i in 0..(MAX_UNSENT_BUCKETS_PER_INSTANCE as u64 + 10) {
         let t_ms = (base_s + i * 300 + 10) * 1000;
@@ -240,16 +227,10 @@ pub fn linked_state(label: &str, id: &str, model: &str) -> (PathBuf, u16, PathBu
     (state_dir, proxy_port, tesserax, initial)
 }
 
-pub async fn start_daemon(
-    dir: &Path,
-    url: &str,
-    bin: &Path,
-    port: u16,
-    model: &str,
-) -> (DaemonProc, Client) {
+pub fn start_daemon(dir: &Path, url: &str, bin: &Path) -> (DaemonProc, Client) {
     let daemon = launch_daemon(dir, url, bin);
     let client = Client::builder().no_proxy().build().unwrap();
-    wait_for_models(&client, port, &[model]).await;
+
     (daemon, client)
 }
 
@@ -260,6 +241,6 @@ pub async fn start_linked(
 ) -> (PathBuf, u16, FakePortal, DaemonProc, Client) {
     let (dir, port, bin, initial) = linked_state(label, id, model);
     let portal = FakePortal::start(initial).await;
-    let (daemon, client) = start_daemon(&dir, &portal.url, &bin, port, model).await;
+    let (daemon, client) = start_daemon(&dir, &portal.url, &bin);
     (dir, port, portal, daemon, client)
 }

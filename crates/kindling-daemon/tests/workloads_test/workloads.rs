@@ -409,25 +409,9 @@ pub async fn with_models(
                 detector("det000000001", "yolo26m"),
                 detector("det000000002", "yolo26s-pose"),
             ];
-            start_cpu(
-                &paths,
-                probe,
-                "0.7.4",
-                devices,
-                &["yolo26m", "yolo26s-pose"],
-            )
-            .await
+            start_cpu(&paths, probe, "0.7.4", devices).await
         }
-        Decide => {
-            start_cpu(
-                &paths,
-                cpu_probe("decide-box"),
-                "0.8.0",
-                vec![decider()],
-                &["clef-2"],
-            )
-            .await
-        }
+        Decide => start_cpu(&paths, cpu_probe("decide-box"), "0.8.0", vec![decider()]).await,
         Six | Asr => {
             let instances = match scenario {
                 Six => six_models(),
@@ -437,15 +421,24 @@ pub async fn with_models(
                 ],
             };
             let (sup, m, p, tx, t) = serve_models(&paths, instances).await;
-            if matches!(scenario, Six) {
-                wait_six(p).await;
-            } else {
-                wait_for_running_models(p, &["asr-a", "asr-b"]).await;
-            }
             (p, sup, m, tx, t)
         }
     };
     let client = Client::builder().no_proxy().build().unwrap();
+    let names: &[&str] = match scenario {
+        Detect => &["yolo26m", "yolo26s-pose"],
+        Decide => &["clef-2"],
+        Asr => &["asr-a", "asr-b"],
+        Six => &[
+            "llm-model",
+            "embed-model",
+            "asr-model",
+            "diarize-model",
+            "image-model",
+            "tts-model",
+        ],
+    };
+    wait_for_running_models(port, names).await;
     let path = match scenario {
         Detect => "/v1/detect",
         Asr => "/v1/audio/transcriptions",
@@ -456,19 +449,15 @@ pub async fn with_models(
     stop_proxy(&sup, &dir, tx, task).await;
 }
 
-pub async fn wait_six(proxy_port: u16) {
-    wait_for_running_models(
-        proxy_port,
-        &[
-            "llm-model",
-            "embed-model",
-            "asr-model",
-            "diarize-model",
-            "image-model",
-            "tts-model",
-        ],
-    )
-    .await;
+pub async fn wait_for_running_models(port: u16, names: &[&str]) {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let ready = |ids: &[&str]| names.iter().all(|name| ids.contains(name));
+    let timeout = Duration::from_secs(15);
+    let poll = Duration::from_millis(75);
+    assert!(
+        kindling_testkit::poll_models(&client, port, ready, timeout, poll).await,
+        "models {names:?} missing on port {port}"
+    );
 }
 
 pub enum Scenario {
