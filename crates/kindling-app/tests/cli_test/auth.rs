@@ -10,23 +10,12 @@ use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 use tokio::net::TcpListener;
 pub fn login_device(xdg_config: &Path, portal_url: &str, campfire_url: &str) {
-    let login_out = Command::new(kindling_bin())
-        .args(["auth", "login", "--device", "--portal", portal_url])
-        .env("XDG_CONFIG_HOME", xdg_config)
-        .env("KINDLING_CAMPFIRE_URL", campfire_url)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run kindling auth login --device");
-    assert!(
-        login_out.status.success(),
-        "login --device failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&login_out.stdout),
-        String::from_utf8_lossy(&login_out.stderr)
-    );
+    let login_out = auth_login(xdg_config, portal_url, campfire_url, &["--device"]);
+    crate::assert_success(&login_out, "login --device");
 }
 
 pub fn check_credentials(xdg_config: &Path, portal_url: &str, state_dir: &Path) -> PathBuf {
@@ -51,18 +40,8 @@ pub fn check_credentials(xdg_config: &Path, portal_url: &str, state_dir: &Path) 
 
 pub fn check_identity(xdg_config: &Path, state_dir: &Path) {
     // `whoami --json` checks creds, /api/v1/me and link status.
-    let whoami_out = auth_command(
-        xdg_config,
-        state_dir,
-        &["auth", "whoami", "--json", "--state-dir"],
-    )
-    .output()
-    .expect("run kindling auth whoami --json");
-    assert!(
-        whoami_out.status.success(),
-        "whoami failed: {}",
-        String::from_utf8_lossy(&whoami_out.stderr)
-    );
+    let whoami_out = auth_identity(xdg_config, state_dir);
+    crate::assert_success(&whoami_out, "whoami");
     let whoami: Value = serde_json::from_slice(&whoami_out.stdout).unwrap();
     assert_eq!(whoami["logged_in"], true);
     assert_eq!(whoami["email"], "alice@example.com");
@@ -85,11 +64,7 @@ pub fn check_logout(
         .env("XDG_CONFIG_HOME", xdg_config)
         .output()
         .expect("run kindling auth logout");
-    assert!(
-        logout_out.status.success(),
-        "logout failed: {}",
-        String::from_utf8_lossy(&logout_out.stderr)
-    );
+    crate::assert_success(&logout_out, "logout");
     assert!(!creds_path.exists(), "credentials.json must be deleted");
     assert_eq!(
         portal_state.logout_calls.lock().unwrap().as_slice(),
@@ -97,13 +72,7 @@ pub fn check_logout(
     );
 
     // `kindling auth whoami --json` after logout reports logged_in: false.
-    let whoami_after = auth_command(
-        xdg_config,
-        state_dir,
-        &["auth", "whoami", "--json", "--state-dir"],
-    )
-    .output()
-    .unwrap();
+    let whoami_after = auth_identity(xdg_config, state_dir);
     assert!(whoami_after.status.success());
     let whoami_after_json: Value = serde_json::from_slice(&whoami_after.stdout).unwrap();
     assert_eq!(whoami_after_json["logged_in"], false);
@@ -111,25 +80,9 @@ pub fn check_logout(
 
 pub fn login_token(xdg_config: &Path, portal_url: &str) {
     // Unreachable Campfire exchange is non-fatal for --token login.
-    let out = Command::new(kindling_bin())
-        .args([
-            "auth",
-            "login",
-            "--token",
-            "kdu_ci_token_7777",
-            "--portal",
-            portal_url,
-        ])
-        .env("XDG_CONFIG_HOME", xdg_config)
-        .env("KINDLING_CAMPFIRE_URL", "http://127.0.0.1:1")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "login --token failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let args = ["--token", "kdu_ci_token_7777"];
+    let out = auth_login(xdg_config, portal_url, "http://127.0.0.1:1", &args);
+    crate::assert_success(&out, "login --token");
     let creds_path = xdg_config.join("kindling").join("credentials.json");
     let creds: Value = serde_json::from_slice(&fs::read(&creds_path).unwrap()).unwrap();
     assert_eq!(creds["token"], "kdu_ci_token_7777");
@@ -163,10 +116,7 @@ pub async fn check_callback() {
 
 pub fn require_choice(xdg_config: &Path, state_dir: &Path) {
     // Non-TTY `link` needs --adopt or --replace.
-    let missing_flag = auth_command(xdg_config, state_dir, &["auth", "link", "--state-dir"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let missing_flag = auth_link(xdg_config, state_dir, &[]);
     assert!(!missing_flag.status.success());
     let missing_err = String::from_utf8_lossy(&missing_flag.stderr);
     assert!(
@@ -182,27 +132,12 @@ pub fn adopt_instance(
     portal_state: &MockPortalState,
 ) {
     // `--adopt` sends adopt_local, writes token, archives local.toml.
-    let link_out = auth_command(
+    let link_out = auth_link(
         xdg_config,
         state_dir,
-        &[
-            "auth",
-            "link",
-            "--adopt",
-            "--name",
-            "gpu-workstation",
-            "--state-dir",
-        ],
-    )
-    .stdin(Stdio::null())
-    .output()
-    .unwrap();
-    assert!(
-        link_out.status.success(),
-        "link --adopt failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&link_out.stdout),
-        String::from_utf8_lossy(&link_out.stderr)
+        &["--adopt", "--name", "gpu-workstation"],
     );
+    crate::assert_success(&link_out, "link --adopt");
 
     {
         let reqs = portal_state.link_requests.lock().unwrap();
@@ -244,13 +179,7 @@ pub fn adopt_instance(
     );
 
     // `kindling auth whoami --json` reflects machine_linked: true and machine_id.
-    let whoami_out = auth_command(
-        xdg_config,
-        state_dir,
-        &["auth", "whoami", "--json", "--state-dir"],
-    )
-    .output()
-    .unwrap();
+    let whoami_out = auth_identity(xdg_config, state_dir);
     let whoami: Value = serde_json::from_slice(&whoami_out.stdout).unwrap();
     assert_eq!(whoami["machine_linked"], true);
     assert_eq!(whoami["machine_id"], "mach_abc12345");
@@ -263,11 +192,7 @@ pub fn unlink_machine(state_dir: &Path, paths: &Paths, weight_file: &Path) {
         .arg(state_dir)
         .output()
         .unwrap();
-    assert!(
-        unlink_out.status.success(),
-        "unlink failed: {}",
-        String::from_utf8_lossy(&unlink_out.stderr)
-    );
+    crate::assert_success(&unlink_out, "unlink");
     assert!(!paths.token_file().exists());
     assert!(!paths.machine_id_file().exists());
     assert!(weight_file.is_file(), "unlink must preserve cached weights");
@@ -276,19 +201,8 @@ pub fn unlink_machine(state_dir: &Path, paths: &Paths, weight_file: &Path) {
 pub fn replace_instance(xdg_config: &Path, state_dir: &Path, paths: &Paths, cfg: &LocalConfig) {
     // `kindling auth link --replace` clears local.toml instances after linking.
     save_local_config(paths, cfg).unwrap();
-    let replace_out = auth_command(
-        xdg_config,
-        state_dir,
-        &["auth", "link", "--replace", "--state-dir"],
-    )
-    .stdin(Stdio::null())
-    .output()
-    .unwrap();
-    assert!(
-        replace_out.status.success(),
-        "link --replace failed: {}",
-        String::from_utf8_lossy(&replace_out.stderr)
-    );
+    let replace_out = auth_link(xdg_config, state_dir, &["--replace"]);
+    crate::assert_success(&replace_out, "link --replace");
     let after_replace = kindling::local_state::load_local_config(paths)
         .unwrap()
         .unwrap();
@@ -302,26 +216,8 @@ pub fn link_legacy(xdg_config: &Path, state_dir: &Path, paths: &Paths, portal_ur
     // Legacy device-link flow via `--code` works when unlinked.
     let _ = fs::remove_file(paths.token_file());
     let _ = fs::remove_file(paths.machine_id_file());
-    let legacy_out = auth_command(
-        xdg_config,
-        state_dir,
-        &[
-            "auth",
-            "link",
-            "--code",
-            "--portal",
-            portal_url,
-            "--state-dir",
-        ],
-    )
-    .stdin(Stdio::null())
-    .output()
-    .unwrap();
-    assert!(
-        legacy_out.status.success(),
-        "legacy link --code failed: {}",
-        String::from_utf8_lossy(&legacy_out.stderr)
-    );
+    let legacy_out = auth_link(xdg_config, state_dir, &["--code", "--portal", portal_url]);
+    crate::assert_success(&legacy_out, "legacy link --code");
     assert_eq!(
         fs::read_to_string(paths.token_file()).unwrap().trim(),
         "kdm_legacy_token_1111"
@@ -334,29 +230,17 @@ pub fn link_legacy(xdg_config: &Path, state_dir: &Path, paths: &Paths, portal_ur
 
 pub fn require_login(xdg_config: &Path, state_dir: &Path) {
     // Without credentials, `serve -d`/`stop` suggest login.
-    let unauth_serve = auth_command(
-        xdg_config,
-        state_dir,
-        &["serve", "qwen3-8b", "-d", "--state-dir"],
-    )
-    .output()
-    .unwrap();
-    assert!(!unauth_serve.status.success());
-    let serve_err = String::from_utf8_lossy(&unauth_serve.stderr);
-    assert!(
-        serve_err.contains("kindling auth login") && serve_err.contains("Portal"),
-        "expected login + Portal guidance for serve -d, got: {serve_err}"
-    );
-
-    let unauth_stop = auth_command(xdg_config, state_dir, &["stop", "qwen3-8b", "--state-dir"])
-        .output()
-        .unwrap();
-    assert!(!unauth_stop.status.success());
-    let stop_err = String::from_utf8_lossy(&unauth_stop.stderr);
-    assert!(
-        stop_err.contains("kindling auth login") && stop_err.contains("Portal"),
-        "expected login + Portal guidance for stop, got: {stop_err}"
-    );
+    let serve = ["serve", "qwen3-8b", "-d", "--state-dir"];
+    let stop = ["stop", "qwen3-8b", "--state-dir"];
+    for args in [&serve[..], &stop[..]] {
+        let output = auth_command(xdg_config, state_dir, args).output().unwrap();
+        assert!(!output.status.success());
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("kindling auth login") && err.contains("Portal"),
+            "{args:?}: {err}"
+        );
+    }
 }
 
 pub fn forward_serve(xdg_config: &Path, state_dir: &Path, portal_state: &MockPortalState) {
@@ -378,12 +262,7 @@ pub fn forward_serve(xdg_config: &Path, state_dir: &Path, portal_state: &MockPor
     )
     .output()
     .unwrap();
-    assert!(
-        fwd_serve.status.success(),
-        "forwarded serve -d failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&fwd_serve.stdout),
-        String::from_utf8_lossy(&fwd_serve.stderr)
-    );
+    crate::assert_success(&fwd_serve, "forwarded serve -d");
     let serve_stdout = String::from_utf8_lossy(&fwd_serve.stdout);
     assert!(
         serve_stdout.contains("inst_portal01"),
@@ -410,12 +289,7 @@ pub fn forward_stop(xdg_config: &Path, state_dir: &Path, portal_state: &MockPort
     let fwd_stop = auth_command(xdg_config, state_dir, &["stop", "qwen3-8b", "--state-dir"])
         .output()
         .unwrap();
-    assert!(
-        fwd_stop.status.success(),
-        "forwarded stop failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&fwd_stop.stdout),
-        String::from_utf8_lossy(&fwd_stop.stderr)
-    );
+    crate::assert_success(&fwd_stop, "forwarded stop");
     {
         let patches = portal_state.patch_instance_calls.lock().unwrap();
         assert_eq!(patches.len(), 1);
@@ -423,10 +297,4 @@ pub fn forward_stop(xdg_config: &Path, state_dir: &Path, portal_state: &MockPort
         assert_eq!(patches[0].1, "inst_portal01");
         assert_eq!(patches[0].2["desired"], "stopped");
     }
-}
-
-fn auth_command(config: &Path, state: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(kindling_bin());
-    cmd.args(args).arg(state).env("XDG_CONFIG_HOME", config);
-    cmd
 }

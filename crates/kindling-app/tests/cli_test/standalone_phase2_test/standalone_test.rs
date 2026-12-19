@@ -34,11 +34,7 @@ async fn bare_run_compatible() {
 fn one_shot_run() {
     let (base, state_dir) = standalone_paths("run-oneshot");
     let out = run_once(&base, &state_dir);
-    assert!(
-        out.status.success(),
-        "kindling run <model> <prompt> failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::assert_success(&out, "kindling run <model> <prompt>");
     let _ = fs::remove_dir_all(&base);
 }
 

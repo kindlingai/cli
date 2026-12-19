@@ -73,17 +73,8 @@ pub fn cmd_args(cmd: &TokioCommand) -> Vec<String> {
 }
 
 pub async fn attach_managers(paths: &Paths) -> (Arc<MentatManager>, Arc<LoaderManager>) {
-    let fake_mentatd = find_test_binary("fake_mentatd");
+    let mentat = mentat_manager(paths);
     let fake_loader = find_test_binary("fake_model_loader");
-
-    let mentat = MentatManager::with_deps(ManagerDeps::custom(
-        paths.clone(),
-        "http://127.0.0.1:9".to_string(),
-        "metal".to_string(),
-        Arc::new(StaticComponentResolver { bin: fake_mentatd }),
-        true,
-        Arc::new(mock_lan_ifaces),
-    ));
     let loader = LoaderManager::with_deps(ManagerDeps::custom(
         paths.clone(),
         "http://127.0.0.1:9".to_string(),
@@ -112,4 +103,36 @@ pub fn mesh_cluster() -> ClusterSpec {
             peer_port: Some(29510),
         }),
     }
+}
+
+pub fn mentat_manager(paths: &Paths) -> Arc<MentatManager> {
+    let fake_mentatd = find_test_binary("fake_mentatd");
+
+    MentatManager::with_deps(ManagerDeps::custom(
+        paths.clone(),
+        "http://127.0.0.1:9".to_string(),
+        "metal".to_string(),
+        Arc::new(StaticComponentResolver { bin: fake_mentatd }),
+        true,
+        Arc::new(mock_lan_ifaces),
+    ))
+}
+
+pub fn local_mentat() -> (kindling_core::proto::DesiredMentat, u16, u16) {
+    let (ctrl_port, http_port) = pick_two_distinct_ports();
+    let valid_spec = kindling_core::proto::DesiredMentat {
+        version: "0.28.0".to_string(),
+        bind: "127.0.0.1".to_string(),
+        port: ctrl_port,
+        http_port: Some(http_port),
+        universe: Some("kd-acct1".to_string()),
+        peers: vec![
+            "192.168.1.20:6379".to_string(),
+            "10.99.0.5:6379".to_string(),
+            "8.8.8.8:6379".to_string(),
+            "not-an-addr".to_string(),
+        ],
+        secret: "mentat-only-secret-value-0123456789abcdef".to_string(),
+    };
+    (valid_spec, ctrl_port, http_port)
 }

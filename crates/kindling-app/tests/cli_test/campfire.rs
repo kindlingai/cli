@@ -10,43 +10,17 @@ use kindling::hw_runner::{
 use kindling::local_state::load_local_config;
 use kindling::paths::Paths;
 pub(crate) use kindling_testkit::campfire::*;
-use kindling_testkit::kindling_bin;
+
 use reqwest::Client;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
 use std::sync::Mutex;
 use std::time::Duration;
 pub fn run_claim(dir: &Path, encoder: &Path, command: Vec<&str>) -> String {
-    let out = Command::new(kindling_bin())
-        .args(command)
-        .args([
-            "--backend",
-            "cuda",
-            "--url",
-            "https://campfire.example/",
-            "--job",
-            "demo",
-            "--cache-gb",
-            "7",
-            "--shared-hess-cache",
-        ])
-        .arg(dir.join("shared"))
-        .arg("--state-dir")
-        .arg(dir)
-        .arg("--exlr8enc")
-        .arg(encoder)
-        .env("CAMPFIRE_KEY", "test")
-        .env("HF_ENDPOINT", "http://root:7762/hf/")
-        .env("HF_TOKEN", "must-not-reach-mirror")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = claim_command(dir, encoder, command).output().unwrap();
+    crate::assert_success(&out, "campfire claim");
 
     String::from_utf8(out.stdout).unwrap()
 }
@@ -75,28 +49,11 @@ pub fn check_claim(dir: &Path, stdout: &str, watch: bool) {
 }
 
 pub fn offline_probe(dir: &Path) -> Value {
-    // Offline --probe --json with no auth env and --no-default-watch
-    let out = Command::new(kindling_bin())
-        .args([
-            "campfire",
-            "hw",
-            "--probe",
-            "--json",
-            "--no-default-watch",
-            "--state-dir",
-            &dir.display().to_string(),
-        ])
-        .env_remove("CAMPFIRE_KEY")
-        .env_remove("EXLR8ENC_KEY")
+    let out = probe_command(dir, &["--no-default-watch"])
         .env("KINDLING_CREDENTIALS_FILE", dir.join("missing.json"))
         .output()
-        .expect("failed to run kindling campfire hw --probe --json");
-
-    assert!(
-        out.status.success(),
-        "probe failed: stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        .unwrap();
+    crate::assert_success(&out, "probe");
     let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "invalid probe JSON: {e}\n{}",
@@ -107,37 +64,16 @@ pub fn offline_probe(dir: &Path) -> Value {
 }
 
 pub fn check_probe(parsed: &Value) {
-    assert!(
-        parsed
-            .get("agent_version")
-            .and_then(Value::as_str)
-            .is_some()
-    );
-    assert!(parsed.get("executor").and_then(Value::as_str).is_some());
-    assert!(
-        parsed
-            .pointer("/device/class")
-            .and_then(Value::as_str)
-            .is_some()
-    );
-    assert!(
-        parsed
-            .pointer("/device/backend")
-            .and_then(Value::as_str)
-            .is_some()
-    );
-    assert!(
-        parsed
-            .pointer("/device/os")
-            .and_then(Value::as_str)
-            .is_some()
-    );
-    assert!(
-        parsed
-            .pointer("/device/cpu_arch")
-            .and_then(Value::as_str)
-            .is_some()
-    );
+    for path in [
+        "/agent_version",
+        "/executor",
+        "/device/class",
+        "/device/backend",
+        "/device/os",
+        "/device/cpu_arch",
+    ] {
+        assert!(parsed.pointer(path).is_some_and(Value::is_string), "{path}");
+    }
     assert_eq!(
         parsed.pointer("/watch/busy").and_then(Value::as_bool),
         Some(false)
@@ -147,21 +83,8 @@ pub fn check_probe(parsed: &Value) {
 pub fn check_busy(dir: &Path, busy_file: &Path) {
     // Offline `--probe --json` with pause file: busy.
     fs::write(busy_file, b"1").unwrap();
-    let out_busy = Command::new(kindling_bin())
-        .args([
-            "campfire",
-            "hw",
-            "--probe",
-            "--json",
-            "--pause-on",
-            &format!("file:{}", busy_file.display()),
-            "--state-dir",
-            &dir.display().to_string(),
-        ])
-        .env_remove("CAMPFIRE_KEY")
-        .env_remove("EXLR8ENC_KEY")
-        .output()
-        .unwrap();
+    let file = format!("file:{}", busy_file.display());
+    let out_busy = probe_command(dir, &["--pause-on", &file]).output().unwrap();
     assert!(out_busy.status.success());
     let parsed_busy: Value = serde_json::from_slice(&out_busy.stdout).unwrap();
     assert_eq!(

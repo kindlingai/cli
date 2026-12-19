@@ -346,3 +346,29 @@ pub async fn bench_endpoint(
         .await
         .expect("run kindling recipes bench endpoint mode")
 }
+
+pub fn bench_artifacts(command: &mut Command, root: &Path) -> std::process::Output {
+    let out_path = root.join("result.json");
+    let telemetry_out = root.join("artifacts/telemetry.json");
+    let card_out = root.join("artifacts/card.txt");
+    command
+        .args([
+            "--tasks",
+            "2",
+            "--warmup-tasks",
+            "1",
+            "--history-words",
+            "0",
+            "--slots",
+            "4",
+            "--json",
+            "--out",
+            out_path.to_str().unwrap(),
+            "--telemetry-out",
+            telemetry_out.to_str().unwrap(),
+            "--card-out",
+            card_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run kindling bench recipe mode")
+}

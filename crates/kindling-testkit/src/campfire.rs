@@ -308,3 +308,39 @@ pub async fn run_bundle(bundle_dir: &Path, out_dir: &Path, log_path: &Path) -> J
     .await
     .unwrap()
 }
+
+pub fn claim_command(dir: &Path, encoder: &Path, command: Vec<&str>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(kindling_bin());
+    cmd.args(command)
+        .args([
+            "--backend",
+            "cuda",
+            "--url",
+            "https://campfire.example/",
+            "--job",
+            "demo",
+            "--cache-gb",
+            "7",
+            "--shared-hess-cache",
+        ])
+        .arg(dir.join("shared"))
+        .arg("--state-dir")
+        .arg(dir)
+        .arg("--exlr8enc")
+        .arg(encoder)
+        .env("CAMPFIRE_KEY", "test")
+        .env("HF_ENDPOINT", "http://root:7762/hf/")
+        .env("HF_TOKEN", "must-not-reach-mirror");
+    cmd
+}
+
+pub fn probe_command(dir: &Path, flags: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(kindling_bin());
+    cmd.args(["campfire", "hw", "--probe", "--json"])
+        .args(flags)
+        .arg("--state-dir")
+        .arg(dir)
+        .env_remove("CAMPFIRE_KEY")
+        .env_remove("EXLR8ENC_KEY");
+    cmd
+}

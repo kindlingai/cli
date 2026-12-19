@@ -1,19 +1,11 @@
 pub(crate) use kindling_testkit::components::*;
-use kindling_testkit::kindling_bin;
+use kindling_testkit::{kindling_bin, standalone::run_cli};
 use std::path::Path;
 use std::process::Command;
 pub fn check_empty(root: &Path) {
     // Empty state: lists 5 components, verify exits 0.
-    let status_out = Command::new(kindling_bin())
-        .args(["system", "components", "status", "--state-dir"])
-        .arg(root)
-        .output()
-        .expect("run kindling components status");
-    assert!(
-        status_out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&status_out.stderr)
-    );
+    let status_out = run_cli(root, &["system", "components", "status", "--state-dir"]);
+    crate::assert_success(&status_out, "components status");
     let stdout = String::from_utf8_lossy(&status_out.stdout);
     for comp in ["tesserax", "model-loader", "mentat", "exlr8enc", "realmark"] {
         assert!(
@@ -22,25 +14,17 @@ pub fn check_empty(root: &Path) {
         );
     }
 
-    let verify_empty = Command::new(kindling_bin())
-        .args(["system", "components", "verify", "--state-dir"])
-        .arg(root)
-        .output()
-        .expect("run kindling components verify");
+    let verify_empty = run_cli(root, &["system", "components", "verify", "--state-dir"]);
     assert!(verify_empty.status.success());
-    assert!(
-        String::from_utf8_lossy(&verify_empty.stdout).contains("No components installed"),
-        "stdout: {}",
-        String::from_utf8_lossy(&verify_empty.stdout)
-    );
+    let empty = String::from_utf8_lossy(&verify_empty.stdout);
+    assert!(empty.contains("No components installed"), "{empty}");
 }
 
 pub fn check_active(root: &Path) {
-    let status_json = Command::new(kindling_bin())
-        .args(["system", "components", "status", "--json", "--state-dir"])
-        .arg(root)
-        .output()
-        .expect("run kindling components status --json");
+    let status_json = run_cli(
+        root,
+        &["system", "components", "status", "--json", "--state-dir"],
+    );
     assert!(status_json.status.success());
     let parsed: serde_json::Value =
         serde_json::from_slice(&status_json.stdout).expect("valid JSON status");
@@ -53,11 +37,7 @@ pub fn check_active(root: &Path) {
 }
 
 pub fn reject_unsigned(root: &Path) {
-    let verify_fail = Command::new(kindling_bin())
-        .args(["system", "components", "verify", "--state-dir"])
-        .arg(root)
-        .output()
-        .expect("run kindling components verify on unsigned component");
+    let verify_fail = run_cli(root, &["system", "components", "verify", "--state-dir"]);
     assert!(
         !verify_fail.status.success(),
         "unsigned component must fail verify"
@@ -77,10 +57,6 @@ pub fn update_output(root: &Path, origin: &str) -> String {
         .arg(root)
         .output()
         .expect("run kindling update for package manager");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::assert_success(&output, "update");
     String::from_utf8_lossy(&output.stdout).into_owned()
 }

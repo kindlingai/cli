@@ -1,7 +1,7 @@
 use super::*;
 pub(crate) use kindling_testkit::standalone::serving::*;
 /// Polls `ps --json` until one instance runs.
-async fn wait_running(state_dir: &std::path::Path) -> Value {
+async fn wait_running(state_dir: &Path) -> Value {
     for _ in 0..150 {
         let out = run_cli(state_dir, &["ps", "--json", "--state-dir"]);
         if let Ok(ps) = serde_json::from_slice::<Value>(&out.stdout)
@@ -14,7 +14,7 @@ async fn wait_running(state_dir: &std::path::Path) -> Value {
     panic!("timed out waiting for running instance");
 }
 
-pub fn check_lists(base: &std::path::Path, repo: &std::path::Path, new: &[(&str, &str)]) {
+pub fn check_lists(base: &Path, repo: &Path, new: &[(&str, &str)]) {
     let git = |args: &[&str]| {
         let mut git = Command::new("git");
         git.args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -51,7 +51,7 @@ pub fn check_lists(base: &std::path::Path, repo: &std::path::Path, new: &[(&str,
     assert_eq!(v2_ids(&out), ["demo-rtx-5090", "demo-mac-m4"]);
 }
 
-pub fn run_variant(base: &std::path::Path, repo: &std::path::Path, new: &[(&str, &str)]) {
+pub fn run_variant(base: &Path, repo: &Path, new: &[(&str, &str)]) {
     let dir = repo.join("demo").display().to_string();
     let run = ["run", "demo", "hi", "--variant", "bit300", "--slots", "2"];
     let (out, calls) = run_v2(base, new, &run);
@@ -68,7 +68,7 @@ pub fn run_variant(base: &std::path::Path, repo: &std::path::Path, new: &[(&str,
     assert!(serve.contains("--slots 2"), "{serve}");
 }
 
-pub fn run_refusals(base: &std::path::Path, new: &[(&str, &str)]) {
+pub fn run_refusals(base: &Path, new: &[(&str, &str)]) {
     let no_fit = [("FAKE_VERSION", "0.8.5"), ("FAKE_RECIPE_FITS", "0")];
     let (out, calls) = run_v2(base, &no_fit, &["run", "demo", "hi"]);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -83,7 +83,7 @@ pub fn run_refusals(base: &std::path::Path, new: &[(&str, &str)]) {
     assert!(String::from_utf8_lossy(&out.stderr).contains("with --variant, not --profile"));
 }
 
-pub fn check_lookup(base: &std::path::Path, new: &[(&str, &str)]) {
+pub fn check_lookup(base: &Path, new: &[(&str, &str)]) {
     // Older engine: today's v1 lookup, which lacks a `demo` id.
     let old = [("FAKE_VERSION", "0.8.4")];
     let (out, calls) = run_v2(base, &old, &["run", "demo", "hi"]);
@@ -93,15 +93,11 @@ pub fn check_lookup(base: &std::path::Path, new: &[(&str, &str)]) {
     // A pinned Hugging Face ref skips the version probe.
     let pinned = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
     let (out, calls) = run_v2(base, new, &["run", pinned, "hi"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::assert_success(&out, "run pinned model");
     assert!(!calls.contains("--version"), "{calls}");
 }
 
-pub fn doctor_class(base: &std::path::Path, new: &[(&str, &str)]) {
+pub fn doctor_class(base: &Path, new: &[(&str, &str)]) {
     let (out, _) = run_v2(base, new, &["doctor", "--model", "demo"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -123,7 +119,7 @@ pub fn doctor_class(base: &std::path::Path, new: &[(&str, &str)]) {
     assert!(report.get("model").is_none());
 }
 
-pub fn doctor_tips(base: &std::path::Path, new: &[(&str, &str)]) {
+pub fn doctor_tips(base: &Path, new: &[(&str, &str)]) {
     // A failing or hung engine leaves a tip.
     for (env, tip) in [
         (("FAKE_RECIPE_FAIL", "1"), "could not resolve"),
@@ -138,7 +134,7 @@ pub fn doctor_tips(base: &std::path::Path, new: &[(&str, &str)]) {
     }
 }
 
-pub fn serve_refusals(base: &std::path::Path, new: &[(&str, &str)]) {
+pub fn serve_refusals(base: &Path, new: &[(&str, &str)]) {
     // Refusals happen before any daemon is involved.
     let (out, calls) = run_v2(base, &[("FAKE_VERSION", "0.8.4")], &["serve", "demo", "-d"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("no recipe `demo`"));
@@ -159,7 +155,7 @@ pub fn serve_refusals(base: &std::path::Path, new: &[(&str, &str)]) {
     assert!(calls.contains(" recipe --json --vram-gib 8\n"), "{calls}");
 }
 
-pub fn discrete_lookup(base: &std::path::Path, new: &[(&str, &str)]) {
+pub fn discrete_lookup(base: &Path, new: &[(&str, &str)]) {
     // A discrete GPU keeps today's v1 lookup.
     let discrete = json!({
         "os": "linux", "arch": "x86_64", "device": "Fake GPU 32GB", "backend": "cuda",
@@ -174,12 +170,7 @@ pub fn discrete_lookup(base: &std::path::Path, new: &[(&str, &str)]) {
     assert!(!calls.contains(" recipe"), "{calls}");
 }
 
-pub fn serve_resolved(
-    base: &std::path::Path,
-    repo: &std::path::Path,
-    port: &str,
-    new: &[(&str, &str)],
-) {
+pub fn serve_resolved(base: &Path, repo: &Path, port: &str, new: &[(&str, &str)]) {
     let serve = ["serve", "demo", "-d", "--port", port, "--slots", "2"];
     let (out, calls) = run_v2(base, new, &serve);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -200,7 +191,7 @@ pub fn serve_resolved(
     );
 }
 
-pub fn check_spawn(daemon_calls: &std::path::Path, state_dir: &std::path::Path) {
+pub fn check_spawn(daemon_calls: &Path, state_dir: &Path) {
     let spawned = fs::read_to_string(daemon_calls).unwrap();
     let serve_line = spawned.lines().find(|l| l.contains(" serve ")).unwrap();
     for knob in [
@@ -212,14 +203,10 @@ pub fn check_spawn(daemon_calls: &std::path::Path, state_dir: &std::path::Path) 
     }
 
     let logs = run_cli(state_dir, &["logs", "demo", "-n", "5", "--state-dir"]);
-    assert!(
-        logs.status.success(),
-        "{}",
-        String::from_utf8_lossy(&logs.stderr)
-    );
+    crate::assert_success(&logs, "logs");
 }
 
-fn stored(state_dir: &std::path::Path, key: &str) -> toml::Value {
+fn stored(state_dir: &Path, key: &str) -> toml::Value {
     let raw = fs::read_to_string(state_dir.join("local.toml")).unwrap();
     let cfg: toml::Table = raw.parse().unwrap();
     let instances = cfg["instances"].as_array().unwrap();
@@ -230,7 +217,7 @@ fn stored(state_dir: &std::path::Path, key: &str) -> toml::Value {
         .unwrap_or(toml::Value::from(""))
 }
 
-pub async fn check_stored(state_dir: &std::path::Path) -> toml::Value {
+pub async fn check_stored(state_dir: &Path) -> toml::Value {
     let ps = wait_running(state_dir).await;
     assert_eq!(ps["instances"][0]["model_name"], "demo");
     // Store the engine's chosen recipe, knobs and need.
@@ -263,25 +250,21 @@ pub async fn check_stored(state_dir: &std::path::Path) -> toml::Value {
     stored(state_dir, "id")
 }
 
-fn stop(state_dir: &std::path::Path, args: &[&str]) {
+fn stop(state_dir: &Path, args: &[&str]) {
     let out = Command::new(kindling_bin())
         .args(args)
         .arg("--state-dir")
         .arg(state_dir)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::assert_success(&out, "serve");
 }
 
 pub async fn restart_offline(
-    base: &std::path::Path,
-    state_dir: &std::path::Path,
-    repo: &std::path::Path,
-    daemon_calls: &std::path::Path,
+    base: &Path,
+    state_dir: &Path,
+    repo: &Path,
+    daemon_calls: &Path,
     daemon: &mut ChildGuard,
 ) -> ChildGuard {
     stop(state_dir, &["system", "daemon", "stop"]);
@@ -296,8 +279,8 @@ pub async fn restart_offline(
 }
 
 pub async fn replace_kv(
-    base: &std::path::Path,
-    state_dir: &std::path::Path,
+    base: &Path,
+    state_dir: &Path,
     port: &str,
     new: &[(&str, &str)],
     id: toml::Value,
@@ -313,11 +296,7 @@ pub async fn replace_kv(
         "1000",
     ];
     let (out, _) = run_v2(base, new, &again);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::assert_success(&out, "replace kv");
     assert_eq!(stored(state_dir, "id"), id);
     assert_eq!(stored(state_dir, "budget_bytes").as_integer(), Some(0));
     assert_eq!(
@@ -327,7 +306,7 @@ pub async fn replace_kv(
     wait_running(state_dir).await;
 }
 
-pub fn stop_demo(state_dir: &std::path::Path) {
+pub fn stop_demo(state_dir: &Path) {
     stop(state_dir, &["stop", "demo"]);
     let out = run_cli(state_dir, &["ps", "--json", "--state-dir"]);
     let ps: Value = serde_json::from_slice(&out.stdout).unwrap();

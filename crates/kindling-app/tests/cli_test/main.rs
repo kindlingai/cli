@@ -28,3 +28,14 @@ mod portal_checks;
 mod standalone;
 
 mod tune;
+
+#[cfg(unix)]
+fn assert_success(output: &std::process::Output, action: &str) {
+    assert!(
+        output.status.success(),
+        "{action} failed ({:?})\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

@@ -42,7 +42,7 @@ pub async fn wait_terminal(portal: &MockTunePortal) {
             .ws_frames()
             .await
             .iter()
-            .any(|f| f.get("type").and_then(Value::as_str) == Some("finished"))
+            .any(|f| f["type"] == "finished")
     })
     .await;
     assert!(saw_ws_finished, "expected WS finished frame");
@@ -51,53 +51,33 @@ pub async fn wait_terminal(portal: &MockTunePortal) {
 pub fn check_tune_args(tune_log: &Path) {
     // Verify CLI flags passed to `tesserax tune`.
     let args_logged = fs::read_to_string(tune_log).expect("read tune args log");
-    assert!(
-        args_logged.contains("--events-jsonl"),
-        "args: {args_logged}"
-    );
-    assert!(args_logged.contains("--output"), "args: {args_logged}");
-    assert!(args_logged.contains("journal="), "args: {args_logged}");
-    assert!(args_logged.contains("--regime auto"), "args: {args_logged}");
-    assert!(
-        args_logged.contains("--stages rules,launch,shape"),
-        "args: {args_logged}"
-    );
-    assert!(
-        args_logged.contains("--max-trials 10"),
-        "args: {args_logged}"
-    );
-    assert!(
-        args_logged.contains("max_seconds=300"),
-        "args: {args_logged}"
-    );
-    assert!(
-        args_logged.contains("allow_lossy=false"),
-        "args: {args_logged}"
-    );
+    for flag in [
+        "--events-jsonl",
+        "--output",
+        "journal=",
+        "--regime auto",
+        "--stages rules,launch,shape",
+        "--max-trials 10",
+        "max_seconds=300",
+        "allow_lossy=false",
+    ] {
+        assert!(args_logged.contains(flag), "missing {flag}: {args_logged}");
+    }
 }
 
 pub async fn check_frames(portal: &MockTunePortal) {
     // WS frames: status, fetch_progress, monotonic seq events, finished.
     let frames = portal.ws_frames().await;
-    assert!(
-        frames.iter().any(|f| {
-            f.get("type").and_then(Value::as_str) == Some("status")
-                && f.get("status").and_then(Value::as_str) == Some("fetching")
-        }),
-        "missing fetching status frame: {frames:?}"
-    );
-    assert!(
-        frames.iter().any(|f| {
-            f.get("type").and_then(Value::as_str) == Some("fetch_progress")
-                && f.get("total").and_then(Value::as_u64) == Some(1024)
-        }),
-        "missing fetch_progress frame: {frames:?}"
-    );
-
-    let event_frames: Vec<&Value> = frames
-        .iter()
-        .filter(|f| f.get("type").and_then(Value::as_str) == Some("event"))
-        .collect();
+    for (kind, field, value) in [
+        ("status", "status", serde_json::json!("fetching")),
+        ("fetch_progress", "total", serde_json::json!(1024)),
+    ] {
+        let found = frames
+            .iter()
+            .any(|f| f["type"] == kind && f[field] == value);
+        assert!(found, "missing {kind} frame: {frames:?}");
+    }
+    let event_frames: Vec<&Value> = frames.iter().filter(|f| f["type"] == "event").collect();
     let kinds: Vec<&str> = event_frames
         .iter()
         .filter_map(|f| f.get("kind").and_then(Value::as_str))
@@ -125,22 +105,10 @@ pub async fn check_frames(portal: &MockTunePortal) {
         assert_eq!(*seq, (idx as u64) + 1, "expected monotonic seqs: {seqs:?}");
     }
 
-    let ws_fin = frames
-        .iter()
-        .find(|f| f.get("type").and_then(Value::as_str) == Some("finished"))
-        .unwrap();
-    assert_eq!(
-        ws_fin.get("status").and_then(Value::as_str),
-        Some("completed")
-    );
-    assert_eq!(
-        ws_fin.get("verdict").and_then(Value::as_str),
-        Some("proven")
-    );
-    assert_eq!(
-        ws_fin.get("auto_applied").and_then(Value::as_bool),
-        Some(true)
-    );
+    let ws_fin = frames.iter().find(|f| f["type"] == "finished").unwrap();
+    assert_eq!(ws_fin["status"], "completed");
+    assert_eq!(ws_fin["verdict"], "proven");
+    assert_eq!(ws_fin["auto_applied"], true);
 }
 
 pub async fn check_report(portal: &MockTunePortal) {
@@ -148,55 +116,32 @@ pub async fn check_report(portal: &MockTunePortal) {
     let finish_list = portal.finish_payloads().await;
     assert_eq!(finish_list.len(), 1);
     let fin = &finish_list[0];
-    assert_eq!(fin.get("status").and_then(Value::as_str), Some("completed"));
-    assert_eq!(fin.get("verdict").and_then(Value::as_str), Some("proven"));
-    assert_eq!(
-        fin.get("primary_gain_pct").and_then(Value::as_f64),
-        Some(12.5)
-    );
-    assert_eq!(fin.get("evaluated_trials").and_then(Value::as_u64), Some(2));
-    assert_eq!(fin.get("skipped_trials").and_then(Value::as_u64), Some(0));
-    assert_eq!(
-        fin.get("base_hash").and_then(Value::as_str),
-        Some("basehash123")
-    );
-    assert_eq!(
-        fin.get("schema_hash").and_then(Value::as_str),
-        Some("schemahash456")
-    );
-    assert_eq!(fin.get("chip").and_then(Value::as_str), Some("sm_121"));
-    assert!(
-        fin.get("overlay_toml")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.contains("gemm_q4:bm"))
-    );
-    assert!(fin.get("overlay_json").is_some_and(Value::is_object));
-    assert!(fin.get("scorecard").is_some_and(Value::is_array));
-    assert!(fin.get("wins").is_some_and(Value::is_array));
-    assert!(fin.get("guard_stats").is_some_and(Value::is_object));
+    for (field, value) in [
+        ("status", "completed"),
+        ("verdict", "proven"),
+        ("base_hash", "basehash123"),
+        ("schema_hash", "schemahash456"),
+        ("chip", "sm_121"),
+    ] {
+        assert_eq!(fin[field], value, "{field}");
+    }
+    assert_eq!(fin["primary_gain_pct"].as_f64(), Some(12.5));
+    assert_eq!(fin["evaluated_trials"].as_u64(), Some(2));
+    assert_eq!(fin["skipped_trials"].as_u64(), Some(0));
+    assert!(fin["overlay_toml"].as_str().unwrap().contains("gemm_q4:bm"));
+    assert!(fin["overlay_json"].is_object());
+    assert!(fin["scorecard"].is_array());
+    assert!(fin["wins"].is_array());
+    assert!(fin["guard_stats"].is_object());
 }
 
 pub async fn wait_paused(portal: &MockTunePortal, daemon: &DaemonProc) {
     // Tune stops the serving instance and sync reports `tune`.
     let saw_paused = wait_for(Duration::from_secs(10), || async {
         let syncs = portal.sync_payloads().await;
-        syncs.iter().any(|s| {
-            let tune_active = s
-                .get("tune")
-                .and_then(|t| t.get("run_id"))
-                .and_then(Value::as_str)
-                == Some("tr_quiesce_01");
-            let inst_running = s
-                .get("instances")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter().any(|i| {
-                        i.get("instance_id").and_then(Value::as_str) == Some("inst00000001")
-                            && i.get("state").and_then(Value::as_str) == Some("running")
-                    })
-                });
-            tune_active && !inst_running
-        })
+        syncs
+            .iter()
+            .any(|s| s["tune"]["run_id"] == "tr_quiesce_01" && !running(s, "inst00000001"))
     })
     .await;
     assert!(
@@ -226,16 +171,7 @@ pub async fn check_uninterrupted(portal: &MockTunePortal, sync_before_tune: usiz
     let syncs = portal.sync_payloads().await;
     let after_dispatch = &syncs[sync_before_tune..];
     assert!(
-        after_dispatch.iter().all(|s| {
-            s.get("instances")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter().any(|i| {
-                        i.get("instance_id").and_then(Value::as_str) == Some("inst00000002")
-                            && i.get("state").and_then(Value::as_str) == Some("running")
-                    })
-                })
-        }),
+        after_dispatch.iter().all(|s| running(s, "inst00000002")),
         "expected instance to remain running with pause_running=false"
     );
 }
@@ -243,10 +179,11 @@ pub async fn check_uninterrupted(portal: &MockTunePortal, sync_before_tune: usiz
 pub async fn wait_trying(portal: &MockTunePortal, daemon: &DaemonProc) {
     // Wait for the slow tune's `trying` WS event.
     let saw_trying = wait_for(Duration::from_secs(15), || async {
-        portal.ws_frames().await.iter().any(|f| {
-            f.get("type").and_then(Value::as_str) == Some("event")
-                && f.get("kind").and_then(Value::as_str) == Some("trying")
-        })
+        portal
+            .ws_frames()
+            .await
+            .iter()
+            .any(|f| f["type"] == "event" && f["kind"] == "trying")
     })
     .await;
     assert!(
@@ -263,24 +200,16 @@ pub async fn check_cancelled(portal: &MockTunePortal) {
             .ws_frames()
             .await
             .iter()
-            .any(|f| f.get("type").and_then(Value::as_str) == Some("finished"))
+            .any(|f| f["type"] == "finished")
     })
     .await;
     let frames = portal.ws_frames().await;
-    assert!(
-        frames.iter().any(|f| {
-            f.get("type").and_then(Value::as_str) == Some("event")
-                && f.get("kind").and_then(Value::as_str) == Some("cancelled")
-        }),
-        "expected cancelled event frame on WS: {frames:?}"
-    );
-    assert!(
-        frames.iter().any(|f| {
-            f.get("type").and_then(Value::as_str) == Some("finished")
-                && f.get("status").and_then(Value::as_str) == Some("cancelled")
-        }),
-        "expected finished(cancelled) frame on WS: {frames:?}"
-    );
+    for (kind, field) in [("event", "kind"), ("finished", "status")] {
+        let cancelled = frames
+            .iter()
+            .any(|f| f["type"] == kind && f[field] == "cancelled");
+        assert!(cancelled, "missing cancelled {kind} frame: {frames:?}");
+    }
 }
 
 pub async fn wait_restart(portal: &MockTunePortal) {
@@ -291,4 +220,11 @@ pub async fn wait_restart(portal: &MockTunePortal) {
     })
     .await;
     assert!(resumed, "expected paused instance to resume after cancel");
+}
+
+fn running(sync: &Value, id: &str) -> bool {
+    sync["instances"].as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|i| i["instance_id"] == id && i["state"] == "running")
+    })
 }

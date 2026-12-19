@@ -1,11 +1,11 @@
 use kindling::control::is_socket_reachable;
 use kindling_testkit::kindling_bin;
 pub(crate) use kindling_testkit::standalone::*;
-use kindling_testkit::{fake_tesserax_bin, pick_free_port};
+
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::Write;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,36 +18,7 @@ fn v2_ids(out: &std::process::Output) -> Vec<String> {
 }
 
 pub async fn start_standalone(state_dir: &Path, proxy_port: u16) -> (ChildGuard, PathBuf) {
-    let tesserax = fake_tesserax_bin();
-
-    // Seed local.toml with a free test proxy port.
-    fs::write(
-        state_dir.join("local.toml"),
-        format!("version = 1\n\n[settings]\nbind = \"127.0.0.1\"\nport = {proxy_port}\n"),
-    )
-    .unwrap();
-
-    // Tokenless with unreachable Portal proves standalone auth-free operation.
-    let child = Command::new(kindling_bin())
-        .args(["system", "daemon", "run", "--state-dir"])
-        .arg(state_dir)
-        .arg("--tesserax")
-        .arg(&tesserax)
-        .env("KINDLING_PORTAL_URL", "http://127.0.0.1:1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn standalone daemon");
-    let daemon = ChildGuard(child);
-
-    let sock = state_dir.join("control.sock");
-    let _ = tokio::time::timeout(Duration::from_secs(10), async {
-        while !is_socket_reachable(&sock).await {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let (daemon, sock) = spawn_local(state_dir, proxy_port, false).await;
     assert!(
         is_socket_reachable(&sock).await,
         "control.sock did not become reachable"
@@ -84,11 +55,7 @@ pub fn serve_alpha(base: &Path, state_dir: &Path, proxy_port: u16) -> PathBuf {
         .arg(state_dir)
         .output()
         .unwrap();
-    assert!(
-        serve_out.status.success(),
-        "serve -d failed: {}",
-        String::from_utf8_lossy(&serve_out.stderr)
-    );
+    crate::assert_success(&serve_out, "serve -d");
     recipe_file
 }
 
@@ -138,19 +105,11 @@ pub fn stop_alpha(state_dir: &Path) {
         state_dir,
         &["logs", "standalone-alpha", "-n", "10", "--state-dir"],
     );
-    assert!(
-        logs_out.status.success(),
-        "logs standalone-alpha failed: {}",
-        String::from_utf8_lossy(&logs_out.stderr)
-    );
+    crate::assert_success(&logs_out, "logs standalone-alpha");
 
     // `kindling stop standalone-alpha` removes it via control.sock.
     let stop_out = run_cli(state_dir, &["stop", "standalone-alpha", "--state-dir"]);
-    assert!(
-        stop_out.status.success(),
-        "stop failed: {}",
-        String::from_utf8_lossy(&stop_out.stderr)
-    );
+    crate::assert_success(&stop_out, "stop");
 
     let ps_after = run_cli(state_dir, &["ps", "--json", "--state-dir"]);
     let ps_after_json: Value = serde_json::from_slice(&ps_after.stdout).unwrap();
@@ -177,26 +136,8 @@ pub fn reject_linked(state_dir: &Path, recipe_file: &Path) {
 
 pub fn daemon_token(state_dir: &Path) {
     // `hf-token` works via control.sock when linked, silent when piped.
-    let mut hf_set = Command::new(kindling_bin())
-        .args(["models", "hf-token", "set", "--state-dir"])
-        .arg(state_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    hf_set
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"hf_daemon_routed_token_555\n")
-        .unwrap();
-    let hf_set_out = hf_set.wait_with_output().unwrap();
-    assert!(
-        hf_set_out.status.success(),
-        "hf-token set via daemon failed: {}",
-        String::from_utf8_lossy(&hf_set_out.stderr)
-    );
+    let hf_set_out = pipe_hf(state_dir, b"hf_daemon_routed_token_555\n", Stdio::piped());
+    crate::assert_success(&hf_set_out, "hf-token set via daemon");
     assert!(
         hf_set_out.stderr.is_empty(),
         "piped hf-token set should not emit an interactive prompt: {}",
@@ -242,65 +183,16 @@ pub fn stopped_status(state_dir: &Path) {
 }
 
 pub async fn start_legacy(state_dir: &Path, proxy_port: u16) -> ChildGuard {
-    let tesserax = fake_tesserax_bin();
-
-    fs::write(
-        state_dir.join("local.toml"),
-        format!("version = 1\n\n[settings]\nbind = \"127.0.0.1\"\nport = {proxy_port}\n"),
-    )
-    .unwrap();
-
-    // Legacy systemd/launchd invocation: `kindling run --state-dir <dir>` with non-TTY stdin.
-    let child = Command::new(kindling_bin())
-        .args(["run", "--state-dir"])
-        .arg(state_dir)
-        .arg("--tesserax")
-        .arg(&tesserax)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn legacy kindling run");
-    let daemon = ChildGuard(child);
-
-    let sock = state_dir.join("control.sock");
-    let _ = tokio::time::timeout(Duration::from_secs(10), async {
-        while !is_socket_reachable(&sock).await {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let (daemon, sock) = spawn_local(state_dir, proxy_port, true).await;
     assert!(is_socket_reachable(&sock).await);
     daemon
 }
 
 pub fn serve_profile(state_dir: &Path, recipe_file: &Path, log: &Path) {
-    let out = Command::new(kindling_bin())
-        .arg("serve")
-        .arg(recipe_file)
-        .args([
-            "-d",
-            "--profile",
-            "fast",
-            "--budget-gb",
-            "8",
-            "--default-reasoning-effort",
-            "high",
-            "--port",
-        ])
-        .arg(pick_free_port().to_string())
-        .arg("--state-dir")
-        .arg(state_dir)
-        .arg("--tesserax")
-        .arg(fake_tesserax_bin())
-        .env("FAKE_DUMP_ENV", log)
+    let out = profile_command(state_dir, recipe_file, log)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "serve -d failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::assert_success(&out, "serve -d");
 }
 
 pub fn stored_profile(state_dir: &Path) {
@@ -318,27 +210,22 @@ pub fn stored_profile(state_dir: &Path) {
 }
 
 pub fn profile_verbs(log: &Path) {
-    // The daemon must pass the profile to every verb.
-    for verb in ["size", "fetch", "serve"] {
+    for flag in [
+        "--profile fast size",
+        "--profile fast fetch",
+        "--profile fast serve",
+        "--default-reasoning-effort high",
+    ] {
         assert!(
-            wait_for_log_line(log, &format!("--profile fast {verb}")),
-            "tesserax never ran `{verb}` with --profile fast: {:?}",
+            wait_for_log_line(log, flag),
+            "missing {flag}: {:?}",
             fs::read_to_string(log)
         );
     }
-    assert!(
-        wait_for_log_line(log, "--default-reasoning-effort high"),
-        "tesserax never received the reasoning effort: {:?}",
-        fs::read_to_string(log)
-    );
 }
 
 pub fn check_live(out: std::process::Output, state_dir: &Path, log: &Path) {
-    assert!(
-        out.status.success(),
-        "serve -d failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    crate::assert_success(&out, "serve -d");
     let local = fs::read_to_string(state_dir.join("local.toml")).unwrap();
     assert!(local.contains("workload = \"live\""), "{local}");
     assert!(
@@ -364,29 +251,9 @@ pub fn check_preflight(log: &Path) {
 
 pub fn list_legacy(state_dir: &Path, mock_url: &str, tesserax: &Path) {
     // `kindling recipes list --backend cuda --hardware geforce --json`
-    let list_out = Command::new(kindling_bin())
-        .args([
-            "recipes",
-            "list",
-            "--repo",
-            mock_url,
-            "--backend",
-            "cuda",
-            "--hardware",
-            "geforce",
-            "--json",
-            "--state-dir",
-        ])
-        .arg(state_dir)
-        .env("KINDLING_TESSERAX_BIN", tesserax)
-        .env("FAKE_VERSION", "0.8.3")
-        .output()
-        .unwrap();
-    assert!(
-        list_out.status.success(),
-        "recipes list failed: {}",
-        String::from_utf8_lossy(&list_out.stderr)
-    );
+    let filters = ["--backend", "cuda", "--hardware", "geforce"];
+    let list_out = recipe_list(state_dir, mock_url, tesserax, "0.8.3", &filters);
+    crate::assert_success(&list_out, "recipes list");
     // The default fake engine is too old for v2.
     let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
     let arr = listed.as_array().unwrap();
@@ -396,27 +263,8 @@ pub fn list_legacy(state_dir: &Path, mock_url: &str, tesserax: &Path) {
 
 pub fn check_index(state_dir: &Path, mock_url: &str, tesserax: &Path) {
     // index.v2.json is fetched and cached like index.json.
-    let list_v2 = Command::new(kindling_bin())
-        .args([
-            "recipes",
-            "list",
-            "--repo",
-            mock_url,
-            "--json",
-            "--state-dir",
-        ])
-        .arg(state_dir)
-        .env("KINDLING_TESSERAX_BIN", tesserax)
-        .env("FAKE_VERSION", "0.8.5")
-        .output()
-        .unwrap();
-    let listed: Value = serde_json::from_slice(&list_v2.stdout).unwrap();
-    let ids: Vec<&str> = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["id"].as_str().unwrap())
-        .collect();
+    let list_v2 = recipe_list(state_dir, mock_url, tesserax, "0.8.5", &[]);
+    let ids = v2_ids(&list_v2);
     // The engine cannot read this repo, so no v2 row.
     assert_eq!(ids, ["demo-rtx-5090", "demo-mac-m4"]);
     let cache = fs::read_dir(state_dir.join("cache/recipes")).unwrap();
@@ -440,19 +288,16 @@ pub fn check_index(state_dir: &Path, mock_url: &str, tesserax: &Path) {
 
 pub fn show_recipe(state_dir: &Path, mock_url: &str) {
     // `kindling recipes show demo-rtx-5090 --json`
-    let show_out = Command::new(kindling_bin())
-        .args([
-            "recipes",
-            "show",
-            "demo-rtx-5090",
-            "--repo",
-            mock_url,
-            "--json",
-            "--state-dir",
-        ])
-        .arg(state_dir)
-        .output()
-        .unwrap();
+    let args = [
+        "recipes",
+        "show",
+        "demo-rtx-5090",
+        "--repo",
+        mock_url,
+        "--json",
+        "--state-dir",
+    ];
+    let show_out = run_cli(state_dir, &args);
     assert!(show_out.status.success());
     let shown: Value = serde_json::from_slice(&show_out.stdout).unwrap();
     assert_eq!(shown["entry"]["id"], "demo-rtx-5090");
@@ -484,11 +329,7 @@ pub fn size_recipe(state_dir: &Path, out_dir: &Path, tesserax: &Path) {
         .arg(tesserax)
         .output()
         .unwrap();
-    assert!(
-        size_out.status.success(),
-        "recipes size failed: {}",
-        String::from_utf8_lossy(&size_out.stderr)
-    );
+    crate::assert_success(&size_out, "recipes size");
     let size_json: Value = serde_json::from_slice(&size_out.stdout).unwrap();
     assert_eq!(size_json["fits"], true);
     assert_eq!(size_json["device_backend"], "cuda");
@@ -505,11 +346,7 @@ pub fn check_pinned(base: &Path, mock_url: &str, tesserax: &Path) {
         .env("FAKE_VERSION", "0.8.5")
         .output()
         .unwrap();
-    assert!(
-        run_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run_out.stderr)
-    );
+    crate::assert_success(&run_out, "run pinned model");
     let cached = fs::read_dir(pinned_state.join("cache/recipes"))
         .into_iter()
         .flatten();
@@ -524,3 +361,13 @@ pub fn check_pinned(base: &Path, mock_url: &str, tesserax: &Path) {
 pub(crate) mod catalog;
 
 pub(crate) mod serving;
+
+pub fn wait_for_log_line(log: &Path, needle: &str) -> bool {
+    for _ in 0..300 {
+        if fs::read_to_string(log).is_ok_and(|t| t.lines().any(|l| l.contains(needle))) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}

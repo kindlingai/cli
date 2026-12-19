@@ -5,37 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 pub fn bench_recipe(root: &Path) -> (Value, String) {
     let (mut command, recipe_toml) = recipe_command(root, "bench-demo");
-    let out_path = root.join("result.json");
-    let telemetry_out = root.join("artifacts/telemetry.json");
-    let card_out = root.join("artifacts/card.txt");
-    let output = command
-        .args([
-            "--tasks",
-            "2",
-            "--warmup-tasks",
-            "1",
-            "--history-words",
-            "0",
-            "--slots",
-            "4",
-            "--json",
-            "--out",
-            out_path.to_str().unwrap(),
-            "--telemetry-out",
-            telemetry_out.to_str().unwrap(),
-            "--card-out",
-            card_out.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run kindling bench recipe mode");
-
-    assert!(
-        output.status.success(),
-        "expected exit 0, got {:?}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = bench_artifacts(&mut command, root);
+    crate::assert_success(&output, "bench recipe");
 
     // Stdout must be one strict kindling-bench-v1 JSON object.
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
@@ -134,13 +105,7 @@ pub fn check_termination(root: &Path) {
 }
 
 pub fn endpoint_report(output: std::process::Output) -> Value {
-    assert!(
-        output.status.success(),
-        "expected exit 0, got {:?}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::assert_success(&output, "expected exit 0");
 
     let parsed: Value = serde_json::from_slice(&output.stdout).expect("valid JSON stdout");
     parsed

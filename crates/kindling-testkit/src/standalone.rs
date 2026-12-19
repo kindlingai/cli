@@ -48,7 +48,7 @@ slots = 2
     )
 }
 
-pub fn mock_index() -> String {
+fn mock_index() -> String {
     crate::recipe_index(
         None,
         &[r#"{
@@ -89,16 +89,6 @@ pub fn profiled_recipe(name: &str) -> String {
         "{}\n[profile.fast.serve]\ntask = \"embed\"\n",
         sample_recipe(name)
     )
-}
-
-pub fn wait_for_log_line(log: &Path, needle: &str) -> bool {
-    for _ in 0..300 {
-        if fs::read_to_string(log).is_ok_and(|t| t.lines().any(|l| l.contains(needle))) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    false
 }
 
 pub fn live_recipe(name: &str) -> String {
@@ -254,4 +244,97 @@ pub fn request_daemon_stop(state_dir: &Path) {
         .args(["system", "daemon", "stop", "--state-dir"])
         .arg(state_dir)
         .output();
+}
+
+pub async fn spawn_local(state_dir: &Path, proxy_port: u16, legacy: bool) -> (ChildGuard, PathBuf) {
+    use kindling_commands::control::is_socket_reachable;
+    let tesserax = fake_tesserax_bin();
+
+    // Seed local.toml with a free test proxy port.
+    fs::write(
+        state_dir.join("local.toml"),
+        format!("version = 1\n\n[settings]\nbind = \"127.0.0.1\"\nport = {proxy_port}\n"),
+    )
+    .unwrap();
+
+    let mut cmd = Command::new(kindling_bin());
+    if !legacy {
+        cmd.args(["system", "daemon"])
+            .env("KINDLING_PORTAL_URL", "http://127.0.0.1:1");
+    }
+    let child = cmd
+        .args(["run", "--state-dir"])
+        .arg(state_dir)
+        .arg("--tesserax")
+        .arg(&tesserax)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn standalone daemon");
+    let daemon = ChildGuard(child);
+
+    let sock = state_dir.join("control.sock");
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while !is_socket_reachable(&sock).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    (daemon, sock)
+}
+
+pub fn pipe_hf(state_dir: &Path, input: &[u8], stderr: Stdio) -> std::process::Output {
+    use std::io::Write;
+    let mut child = Command::new(kindling_bin())
+        .args(["models", "hf-token", "set", "--state-dir"])
+        .arg(state_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+pub fn recipe_list(
+    state_dir: &Path,
+    url: &str,
+    bin: &Path,
+    version: &str,
+    filters: &[&str],
+) -> std::process::Output {
+    Command::new(kindling_bin())
+        .args(["recipes", "list", "--repo", url])
+        .args(filters)
+        .args(["--json", "--state-dir"])
+        .arg(state_dir)
+        .env("KINDLING_TESSERAX_BIN", bin)
+        .env("FAKE_VERSION", version)
+        .output()
+        .unwrap()
+}
+
+pub fn profile_command(state_dir: &Path, recipe_file: &Path, log: &Path) -> Command {
+    let mut cmd = Command::new(kindling_bin());
+    cmd.arg("serve")
+        .arg(recipe_file)
+        .args([
+            "-d",
+            "--profile",
+            "fast",
+            "--budget-gb",
+            "8",
+            "--default-reasoning-effort",
+            "high",
+            "--port",
+        ])
+        .arg(pick_free_port().to_string())
+        .arg("--state-dir")
+        .arg(state_dir)
+        .arg("--tesserax")
+        .arg(fake_tesserax_bin())
+        .env("FAKE_DUMP_ENV", log);
+    cmd
 }

@@ -1,41 +1,14 @@
 use super::*;
 pub(crate) use kindling_testkit::standalone::catalog::*;
-pub fn seed_history(repo_dir: &std::path::Path) {
-    fs::write(repo_dir.join("index.json"), mock_index()).unwrap();
-    fs::write(
-        repo_dir.join("demo/rtx-5090/1x/exlr8/recipe.toml"),
-        sample_recipe("demo-model"),
-    )
-    .unwrap();
-    fs::write(
-        repo_dir.join("demo/rtx-5090/1x/exlr8/.env.example"),
-        "FOO=bar\n",
-    )
-    .unwrap();
-
-    let run_git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(repo_dir)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
+pub fn seed_history(repo_dir: &Path) {
+    history_repo(repo_dir);
+    let run_git = |args: &[&str]| crate::assert_success(&history_git(repo_dir, args), "git");
     run_git(&["init", "-b", "main"]);
     run_git(&["add", "."]);
     run_git(&["commit", "-m", "initial recipe"]);
 }
 
-pub fn list_models(state_dir: &std::path::Path) {
+pub fn list_models(state_dir: &Path) {
     // `kindling models ls --json`
     let ls_out = run_cli(state_dir, &["models", "ls", "--json", "--state-dir"]);
     assert!(ls_out.status.success());
@@ -43,7 +16,7 @@ pub fn list_models(state_dir: &std::path::Path) {
     assert_eq!(models.as_array().unwrap().len(), 2);
 }
 
-pub fn pull_model(base: &std::path::Path, state_dir: &std::path::Path, tesserax: &std::path::Path) {
+pub fn pull_model(base: &Path, state_dir: &Path, tesserax: &Path) {
     // `kindling models pull <recipe.toml>`
     let recipe_file = base.join("pull-recipe.toml");
     fs::write(&recipe_file, sample_recipe("pull-demo")).unwrap();
@@ -56,14 +29,10 @@ pub fn pull_model(base: &std::path::Path, state_dir: &std::path::Path, tesserax:
         .arg(tesserax)
         .output()
         .unwrap();
-    assert!(
-        pull_out.status.success(),
-        "models pull failed: {}",
-        String::from_utf8_lossy(&pull_out.stderr)
-    );
+    crate::assert_success(&pull_out, "models pull");
 }
 
-pub fn remove_model(state_dir: &std::path::Path, w_alpha: &std::path::Path) {
+pub fn remove_model(state_dir: &Path, w_alpha: &Path) {
     // `kindling models rm kindlingai/alpha`
     let rm_out = run_cli(
         state_dir,
@@ -73,26 +42,13 @@ pub fn remove_model(state_dir: &std::path::Path, w_alpha: &std::path::Path) {
     assert!(!w_alpha.exists());
 }
 
-pub fn manage_token(state_dir: &std::path::Path) {
+pub fn manage_token(state_dir: &Path) {
     // `kindling models hf-token set|status|clear`
-    let set_out = Command::new(kindling_bin())
-        .args([
-            "models",
-            "hf-token",
-            "set",
-            "--token",
-            "hf_super_secret_token_987",
-            "--state-dir",
-        ])
-        .arg(state_dir)
-        .output()
-        .unwrap();
+    let token = "hf_super_secret_token_987";
+    let args = ["models", "hf-token", "set", "--token", token, "--state-dir"];
+    let set_out = run_cli(state_dir, &args);
     assert!(set_out.status.success());
-    let tok_mode = fs::metadata(state_dir.join("hf_token"))
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
+    let tok_mode = kindling_testkit::assets::mode_of(&state_dir.join("hf_token"));
     assert_eq!(tok_mode, 0o600);
 
     let st_out = run_cli(
@@ -109,29 +65,17 @@ pub fn manage_token(state_dir: &std::path::Path) {
     assert!(!state_dir.join("hf_token").exists());
 }
 
-pub fn pipe_token(state_dir: &std::path::Path) {
+pub fn pipe_token(state_dir: &Path) {
     // Without --token, set reads the token from stdin.
-    let mut child = Command::new(kindling_bin())
-        .args(["models", "hf-token", "set", "--state-dir"])
-        .arg(state_dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(b"hf_stdin_token\n")
-        .unwrap();
-    assert!(child.wait_with_output().unwrap().status.success());
+    let output = pipe_hf(state_dir, b"hf_stdin_token\n", Stdio::inherit());
+    assert!(output.status.success());
     assert_eq!(
         fs::read(state_dir.join("hf_token")).unwrap(),
         b"hf_stdin_token\n"
     );
 }
 
-pub fn check_doctor(state_dir: &std::path::Path, tesserax: &std::path::Path) {
+pub fn check_doctor(state_dir: &Path, tesserax: &Path) {
     // `kindling doctor --json` and `kindling hw --json`
     for subcmd in ["doctor", "hw"] {
         let doc_out = Command::new(kindling_bin())
@@ -141,11 +85,7 @@ pub fn check_doctor(state_dir: &std::path::Path, tesserax: &std::path::Path) {
             .arg(tesserax)
             .output()
             .unwrap();
-        assert!(
-            doc_out.status.success(),
-            "{subcmd} --json failed: {}",
-            String::from_utf8_lossy(&doc_out.stderr)
-        );
+        crate::assert_success(&doc_out, subcmd);
         let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
         assert_eq!(doc_json["os"], std::env::consts::OS);
         assert_eq!(doc_json["arch"], std::env::consts::ARCH);
@@ -158,11 +98,7 @@ pub fn check_doctor(state_dir: &std::path::Path, tesserax: &std::path::Path) {
     }
 }
 
-pub fn fetch_recipe(
-    base: &std::path::Path,
-    state_dir: &std::path::Path,
-    mock_url: &str,
-) -> PathBuf {
+pub fn fetch_recipe(base: &Path, state_dir: &Path, mock_url: &str) -> PathBuf {
     // `kindling recipes fetch demo-rtx-5090 --out <out_dir>`
     let out_dir = base.join("fetched-recipe");
     let fetch_out = Command::new(kindling_bin())
@@ -172,22 +108,14 @@ pub fn fetch_recipe(
         .arg(state_dir)
         .output()
         .unwrap();
-    assert!(
-        fetch_out.status.success(),
-        "recipes fetch failed: {}",
-        String::from_utf8_lossy(&fetch_out.stderr)
-    );
+    crate::assert_success(&fetch_out, "recipes fetch");
     assert!(out_dir.join("recipe.toml").is_file());
     assert!(out_dir.join(".env").is_file());
     assert!(out_dir.join("README.md").is_file());
     out_dir
 }
 
-pub fn fetch_history(
-    out_dir: &std::path::Path,
-    repo_dir: &std::path::Path,
-    state_dir: &std::path::Path,
-) {
+pub fn fetch_history(out_dir: &Path, repo_dir: &Path, state_dir: &Path) {
     let fetch_out = Command::new(kindling_bin())
         .args(["recipes", "fetch", "demo-rtx-5090", "--out"])
         .arg(out_dir)
@@ -197,9 +125,5 @@ pub fn fetch_history(
         .arg(state_dir)
         .output()
         .unwrap();
-    assert!(
-        fetch_out.status.success(),
-        "recipes fetch --history failed: {}",
-        String::from_utf8_lossy(&fetch_out.stderr)
-    );
+    crate::assert_success(&fetch_out, "recipes fetch --history");
 }

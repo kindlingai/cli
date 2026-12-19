@@ -1,5 +1,3 @@
-use kindling::components::ManagerDeps;
-
 use kindling::loader::{LoaderManager, LoaderP2pOptions, build_loader_serve_args};
 use kindling::mentat::{MentatManager, MentatState, validate_mentat_network};
 use kindling::paths::Paths;
@@ -7,7 +5,6 @@ use kindling::proto::{
     DesiredInstance, DesiredMentat, DesiredModelLoader, DesiredState, LoaderState, MentatStatus,
 };
 
-use kindling_testkit::find_test_binary;
 use kindling_testkit::kindling_bin;
 pub(crate) use kindling_testkit::mentat::*;
 use kindling_testkit::pick_free_port;
@@ -21,8 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub fn test_manager(paths: &Paths) -> (Arc<MentatManager>, DesiredMentat) {
-    let fake_mentatd = find_test_binary("fake_mentatd");
-    let resolver = Arc::new(StaticComponentResolver { bin: fake_mentatd });
     let ifaces = mock_lan_ifaces();
 
     // Verify pure validation rejects 0.0.0.0, public, and non-local IPs.
@@ -45,14 +40,7 @@ pub fn test_manager(paths: &Paths) -> (Arc<MentatManager>, DesiredMentat) {
             "{bind}"
         );
     }
-    let mgr = MentatManager::with_deps(ManagerDeps::custom(
-        paths.clone(),
-        "http://127.0.0.1:9".to_string(),
-        "metal".to_string(),
-        resolver,
-        true,
-        Arc::new(mock_lan_ifaces),
-    ));
+    let mgr = mentat_manager(paths);
     (mgr, base_spec)
 }
 
@@ -75,21 +63,7 @@ pub async fn reject_binds(mgr: &Arc<MentatManager>, paths: &Paths, base_spec: &D
 
 pub async fn start_mentat(mgr: &Arc<MentatManager>) -> (DesiredMentat, u16, u16) {
     // Drops off-network peers. Secret file 0600, never leaked.
-    let (ctrl_port, http_port) = pick_two_distinct_ports();
-    let valid_spec = DesiredMentat {
-        version: "0.28.0".to_string(),
-        bind: "127.0.0.1".to_string(),
-        port: ctrl_port,
-        http_port: Some(http_port),
-        universe: Some("kd-acct1".to_string()),
-        peers: vec![
-            "192.168.1.20:6379".to_string(),
-            "10.99.0.5:6379".to_string(),
-            "8.8.8.8:6379".to_string(),
-            "not-an-addr".to_string(),
-        ],
-        secret: "mentat-only-secret-value-0123456789abcdef".to_string(),
-    };
+    let (valid_spec, ctrl_port, http_port) = local_mentat();
     mgr.apply_desired(Some(valid_spec.clone())).await;
 
     wait_mentat(mgr).await;
@@ -172,57 +146,37 @@ pub fn check_discovery_args() {
     let listen: SocketAddrV4 = "192.168.1.10:7762".parse().unwrap();
     let static_peers = vec!["192.168.1.20:7762".to_string()];
 
-    // Active Mentat replaces static peers.
-    let mentat_args = build_loader_serve_args(
-        store,
-        catalog,
-        selection,
-        listen,
-        &static_peers,
-        Some("http://127.0.0.1:6380"),
-        Some("5G"),
-        &LoaderP2pOptions::default(),
-    );
-    assert!(
-        mentat_args
-            .windows(2)
-            .any(|w| w == ["--discovery", "mentat"])
-    );
-    assert!(
-        mentat_args
-            .windows(2)
-            .any(|w| w == ["--mentat-url", "http://127.0.0.1:6380"])
-    );
-    assert!(
-        mentat_args
-            .windows(2)
-            .any(|w| w == ["--selection", "/tmp/loader-store/selection.toml"])
-    );
-    assert!(mentat_args.windows(2).any(|w| w == ["--min-free", "5G"]));
-    assert!(!mentat_args.iter().any(|a| a == "--peers"));
+    let argv = |host, min| {
+        build_loader_serve_args(
+            store,
+            catalog,
+            selection,
+            listen,
+            &static_peers,
+            host,
+            min,
+            &LoaderP2pOptions::default(),
+        )
+    };
+    let url = "http://127.0.0.1:6380";
+    let args = argv(Some(url), Some("5G"));
+    for pair in [
+        ["--discovery", "mentat"],
+        ["--mentat-url", url],
+        ["--selection", "/tmp/loader-store/selection.toml"],
+        ["--min-free", "5G"],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
+    }
+    assert!(!args.iter().any(|a| a == "--peers"));
+    assert_static(&argv(None, None));
+}
 
-    // Inactive Mentat uses static peers.
-    let static_args = build_loader_serve_args(
-        store,
-        catalog,
-        selection,
-        listen,
-        &static_peers,
-        None,
-        None,
-        &LoaderP2pOptions::default(),
-    );
-    assert!(
-        static_args
-            .windows(2)
-            .any(|w| w == ["--discovery", "static"])
-    );
-    assert!(
-        static_args
-            .windows(2)
-            .any(|w| w == ["--peers", "192.168.1.20:7762"])
-    );
-    assert!(!static_args.iter().any(|a| a == "--mentat-url"));
+fn assert_static(args: &[String]) {
+    for pair in [["--discovery", "static"], ["--peers", "192.168.1.20:7762"]] {
+        assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
+    }
+    assert!(!args.iter().any(|a| a == "--mentat-url"));
 }
 
 pub async fn start_static(paths: &Paths, loader: &Arc<LoaderManager>) -> DesiredModelLoader {
@@ -250,23 +204,8 @@ pub async fn start_static(paths: &Paths, loader: &Arc<LoaderManager>) -> Desired
     let started_static: Value =
         serde_json::from_str(&fs::read_to_string(paths.loader_dir().join("started.json")).unwrap())
             .unwrap();
-    let argv_static: Vec<String> = started_static["args"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect();
-    assert!(
-        argv_static
-            .windows(2)
-            .any(|w| w == ["--discovery", "static"])
-    );
-    assert!(
-        argv_static
-            .windows(2)
-            .any(|w| w == ["--peers", "192.168.1.20:7762"])
-    );
-    assert!(!argv_static.iter().any(|a| a == "--mentat-url"));
+    let argv: Vec<String> = serde_json::from_value(started_static["args"].clone()).unwrap();
+    assert_static(&argv);
     loader_spec
 }
 
@@ -323,11 +262,10 @@ pub async fn switch_discovery(
 }
 
 pub fn init_mesh(root: &Path, paths: &Paths, ctrl_port: u16, http_port: u16) {
-    // Mesh initialization writes private credentials and configuration.
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "mesh",
+    let init_json = system_json(
+        root,
+        "mesh",
+        &[
             "init",
             "--bind",
             "127.0.0.1",
@@ -335,18 +273,8 @@ pub fn init_mesh(root: &Path, paths: &Paths, ctrl_port: u16, http_port: u16) {
             &ctrl_port.to_string(),
             "--http-port",
             &http_port.to_string(),
-            "--state-dir",
-            root.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .expect("run kindling mesh init");
-    assert!(
-        out.status.success(),
-        "mesh init failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        ],
     );
-    let init_json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(init_json["config"]["bind"], "127.0.0.1");
     assert_eq!(init_json["config"]["port"], ctrl_port);
     assert_eq!(init_json["config"]["http_port"], http_port);
@@ -365,20 +293,7 @@ pub fn init_mesh(root: &Path, paths: &Paths, ctrl_port: u16, http_port: u16) {
 }
 
 pub fn check_mesh_off(root: &Path) {
-    // Mesh starts in the off state.
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "mesh",
-            "status",
-            "--state-dir",
-            root.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .expect("run kindling mesh status");
-    assert!(out.status.success());
-    let status_off: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let status_off = system_json(root, "mesh", &["status"]);
     assert_eq!(status_off["initialized"], true);
     assert_eq!(status_off["state"], "off");
     assert_eq!(status_off["secret_present"], true);
@@ -386,78 +301,39 @@ pub fn check_mesh_off(root: &Path) {
 
 pub fn start_mesh(root: &Path, fake_mentatd: &Path) {
     // `kindling system mesh up` with fake_mentatd -> running.
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "mesh",
+    system(
+        root,
+        "mesh",
+        &[
             "up",
             "--peers",
             "127.0.0.1:6399",
             "--mentat-bin",
             fake_mentatd.to_str().unwrap(),
-            "--state-dir",
-            root.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run kindling mesh up");
-    assert!(
-        out.status.success(),
-        "mesh up failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        ],
+        false,
     );
-
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "mesh",
-            "status",
-            "--state-dir",
-            root.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .expect("run kindling system mesh status running");
-    assert!(out.status.success());
-    let status_on: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let status_on = system_json(root, "mesh", &["status"]);
     assert_eq!(status_on["state"], "running");
     assert_eq!(status_on["peers_seen"], 1);
 }
 
 pub fn start_mesh_loader(root: &Path, fake_loader: &Path, loader_port: u16, http_port: u16) {
     // `loader up` auto-detects standalone Mentat for discovery.
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "loader",
+    let listen = format!("127.0.0.1:{loader_port}");
+    system(
+        root,
+        "loader",
+        &[
             "up",
             "--listen",
-            &format!("127.0.0.1:{loader_port}"),
+            &listen,
             "--loader-bin",
             fake_loader.to_str().unwrap(),
-            "--state-dir",
-            root.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run kindling loader up");
-    assert!(
-        out.status.success(),
-        "loader up failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        ],
+        false,
     );
-
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "loader",
-            "status",
-            "--state-dir",
-            root.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .expect("run kindling loader status");
-    assert!(out.status.success());
-    let loader_status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let loader_status = system_json(root, "loader", &["status"]);
     assert_eq!(loader_status["state"], "running");
     assert_eq!(loader_status["discovery"], "mentat");
     assert_eq!(
@@ -465,48 +341,32 @@ pub fn start_mesh_loader(root: &Path, fake_loader: &Path, loader_port: u16, http
         format!("http://127.0.0.1:{http_port}")
     );
 
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "loader",
-            "peers",
-            "--state-dir",
-            root.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .expect("run kindling loader peers");
-    assert!(out.status.success());
-    let peers_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let peers_json = system_json(root, "loader", &["peers"]);
     assert_eq!(peers_json["discovery"], "mentat");
     assert_eq!(peers_json["peers"].as_array().unwrap().len(), 1);
 }
 
 pub fn stop_mesh(root: &Path) {
-    // Tear down loader and mesh cleanly.
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "loader",
-            "down",
-            "--state-dir",
-            root.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run kindling system loader down");
-    assert!(out.status.success());
+    for component in ["loader", "mesh"] {
+        system(root, component, &["down"], false);
+    }
+}
 
-    let out = StdCommand::new(kindling_bin())
-        .args([
-            "system",
-            "mesh",
-            "down",
-            "--state-dir",
-            root.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run kindling system mesh down");
-    assert!(out.status.success());
+fn system(root: &Path, component: &str, args: &[&str], json: bool) -> Vec<u8> {
+    let mut cmd = StdCommand::new(kindling_bin());
+    cmd.args(["system", component])
+        .args(args)
+        .arg("--state-dir")
+        .arg(root);
+    if json {
+        cmd.arg("--json");
+    }
+    let output = cmd.output().unwrap();
+    crate::assert_success(&output, component);
+    output.stdout
+}
+fn system_json(root: &Path, component: &str, args: &[&str]) -> Value {
+    serde_json::from_slice(&system(root, component, args, true)).unwrap()
 }
 
 pub fn check_legacy() {
@@ -526,15 +386,8 @@ pub fn check_legacy() {
 
 pub fn check_redaction() {
     // DesiredMentat Debug must redact secret.
-    let dm = DesiredMentat {
-        version: "0.28.0".to_string(),
-        bind: "192.168.1.10".to_string(),
-        port: 6379,
-        http_port: None,
-        universe: None,
-        peers: vec![],
-        secret: "top-secret-should-never-print".to_string(),
-    };
+    let mut dm = kindling_testkit::catalog::mentat_network("192.168.1.10", &[]);
+    dm.secret = "top-secret-should-never-print".into();
     let dbg = format!("{dm:?}");
     assert!(!dbg.contains("top-secret-should-never-print"));
     assert!(dbg.contains("[REDACTED]"));

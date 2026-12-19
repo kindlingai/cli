@@ -444,3 +444,42 @@ pub fn seed_credentials(xdg_config: &Path, portal_url: &str) {
     )
     .unwrap();
 }
+
+use crate::kindling_bin;
+use std::process::{Command, Output, Stdio};
+
+pub fn auth_command(config: &Path, state: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(kindling_bin());
+    cmd.args(args).arg(state).env("XDG_CONFIG_HOME", config);
+    cmd
+}
+
+pub fn auth_link(config: &Path, state: &Path, flags: &[&str]) -> Output {
+    let mut cmd = Command::new(kindling_bin());
+    cmd.args(["auth", "link"])
+        .args(flags)
+        .arg("--state-dir")
+        .arg(state)
+        .env("XDG_CONFIG_HOME", config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+pub fn auth_login(config: &Path, portal: &str, campfire: &str, args: &[&str]) -> Output {
+    Command::new(kindling_bin())
+        .args(["auth", "login"])
+        .args(args)
+        .args(["--portal", portal])
+        .env("XDG_CONFIG_HOME", config)
+        .env("KINDLING_CAMPFIRE_URL", campfire)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+pub fn auth_identity(config: &Path, state: &Path) -> Output {
+    auth_command(config, state, &["auth", "whoami", "--json", "--state-dir"])
+        .output()
+        .unwrap()
+}
