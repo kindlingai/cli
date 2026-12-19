@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.4](https://github.com/kindlingai/cli/compare/v0.7.3...v0.7.4) (2026-12-18)
+
+
+### Features
+
+* **cli:** add peer-to-peer weight distribution controls and recipe plumbing ([#129](https://github.com/kindlingai/cli/issues/129)) ([5cdd230](https://github.com/kindlingai/cli/commit/5cdd230e7490ed203bd7463f1c9896ce1b7ed9ea))
+
 ## [0.7.3](https://github.com/kindlingai/cli/compare/v0.7.2...v0.7.3) (2026-12-18)
 
 
