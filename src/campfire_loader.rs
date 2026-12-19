@@ -185,7 +185,7 @@ impl CampfireLoader {
             .arg(format!("file:{}", busy.display()))
             .args(["--pause-poll", "0.5", "--pause-idle"])
             .arg(idle.to_string());
-        // Without HF_TOKEN, exlr8enc also reads user token files.
+        // Without HF_TOKEN, exlr8enc reads `$HF_HOME/token` or login token.
         if self.endpoint != "https://huggingface.co" {
             cmd.env_remove("HF_TOKEN").env("HF_HOME", "/dev/null");
         }

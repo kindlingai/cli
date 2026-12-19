@@ -151,7 +151,7 @@ impl From<&StandaloneLoaderConfig> for LoaderP2pOptions {
     }
 }
 
-/// Catalog from pinned weights; gated repos never emit magnets.
+/// From pinned weights. Private/gated repos never emit magnets.
 pub fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
     let mut entries: BTreeMap<(String, String), LoaderCatalogSource> = BTreeMap::new();
     for inst in desired_instances {

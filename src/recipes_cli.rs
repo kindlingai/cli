@@ -567,7 +567,7 @@ pub struct FetchResult {
     pub copied_env: bool,
 }
 
-/// Fetches a recipe folder, with `@kindlingai/recipe` parity.
+/// Like `@kindlingai/recipe`: `--history`, `--ref`, `--repo`, `.env.example`->`.env`.
 pub async fn fetch_recipe_folder(
     paths: &Paths,
     target: &str,
@@ -581,6 +581,7 @@ pub async fn fetch_recipe_folder(
     let index = fetch_index(paths, repo, git_ref).await?;
     let entry = find_recipe(&index, target)?.clone();
 
+    // Default destination is `./<id>`.
     let dest = match out_dir {
         Some(p) => p,
         None => PathBuf::from(&entry.id),
@@ -947,7 +948,7 @@ pub struct ResolvedRecipe {
     pub entry: Option<RecipeEntry>,
 }
 
-/// Resolves a CLI target into recipe text and `model_name`.
+/// Target: TOML path, dir, `owner/repo@<40-hex>`, or recipe ID.
 pub async fn resolve_recipe_target(
     paths: &Paths,
     target: &str,

@@ -406,7 +406,7 @@ impl Supervisor {
         self.tune_quiesced.load(Ordering::SeqCst)
     }
 
-    /// Stops active instances and blocks new ones until guard drops.
+    /// Stops and blocks instances. Keeps `last_desired`/`halted`.
     pub async fn acquire_tune_quiesce(self: &Arc<Self>) -> TuneQuiesceGuard {
         let lock_guard = Arc::clone(&self.tune_quiesce_lock).lock_owned().await;
         let stopped_any = {
@@ -441,6 +441,7 @@ impl Supervisor {
             had_active
         };
 
+        // Let VRAM teardown settle.
         if stopped_any {
             tokio::time::sleep(TUNE_QUIESCE_SETTLE).await;
         }
@@ -2389,7 +2390,7 @@ impl Supervisor {
             return false;
         }
 
-        // Keep budget during backoff until retries run out.
+        // Keep budget. Next attempt clears reason. Retry limit: terminal.
         self.update_instance(id, |m| {
             if m.state == InstanceState::Running {
                 m.state = InstanceState::Loading;

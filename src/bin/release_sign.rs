@@ -22,12 +22,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Derive an ML-DSA-87 public key from a hex seed.
+    /// Derive a 2,592-byte ML-DSA-87 public key from 32-byte seed.
     Pubkey {
         /// File containing the 64-hex-char seed (default: KINDLING_RELEASE_SIGNING_KEY env var).
         #[arg(long, conflicts_with = "stdin")]
         seed_file: Option<PathBuf>,
-        /// Read the hex seed from stdin (avoids history/env exposure).
+        /// Read the 64-hex-char seed from stdin (avoids history/env exposure).
         #[arg(long)]
         stdin: bool,
         /// Output path for the raw ML-DSA-87 public key bytes.

@@ -183,7 +183,7 @@ pub fn tesserax_supports_mentat(tesserax_version: &str) -> bool {
 /// First `tesserax` release accepting live recipes in `serve`/`size`.
 pub const MIN_TESSERAX_LIVE_VERSION: &str = "0.8.0";
 
-/// `>= 0.8.0`; the installed runtime decides, not compiled `TESSERAX_VERSION`.
+/// `>= 0.8.0`. `TESSERAX_VERSION` never outruns releases, so ask runtime.
 pub fn tesserax_supports_live(tesserax_version: &str) -> bool {
     let clean = tesserax_version.trim().trim_start_matches('v');
     let (Ok(cur), Ok(min)) = (
@@ -211,7 +211,7 @@ pub fn should_use_mentat_cluster<'a>(
     Some((spec, addr))
 }
 
-/// Multi-node flags: `--mentat` when available, else static `--rank`/`--peers`/`--verbs`.
+/// `--mentat`: needs `cluster.mentat`, running Mentat, >= 0.6.12. Else static.
 pub fn append_cluster_flags(
     cmd: &mut Command,
     cluster: &ClusterSpec,
@@ -297,7 +297,7 @@ pub async fn probe_size(
     parse_size_json(&stdout)
 }
 
-/// Admission check (a): budgets + headroom <= device memory.
+/// (a) active + new budget + headroom <= device memory.
 pub fn budget_fits(
     active_budget_sum: u64,
     budget_bytes: u64,
@@ -323,8 +323,9 @@ pub fn effective_headroom_bytes(headroom_bytes: u64, probe: &MachineProbe) -> u6
     }
 }
 
-/// Live free memory for check (c), like `tesserax size`.
+/// Free memory for check (c): docs/internals.md#live-free-memory
 pub fn effective_free_bytes(probe: &MachineProbe) -> u64 {
+    // Unified non-Metal: the lower of device and host free.
     if probe.inventory.shares_host_memory && probe.inventory.backend != "metal" {
         match probe.device_free_bytes {
             Some(df) => df.min(probe.host_available_bytes),
@@ -346,7 +347,7 @@ pub fn live_free_fits(need: u64, headroom_bytes: u64, probe: &MachineProbe) -> b
     need.saturating_add(headroom_bytes) <= effective_free_bytes(probe)
 }
 
-/// Check (c), aligned with tessera's `frontend/command/src/size.rs`.
+/// Metal-aware (c), as tessera's `frontend/command/src/size.rs`.
 pub fn live_free_fits_for_admission(
     need: u64,
     headroom_bytes: u64,
@@ -356,13 +357,15 @@ pub fn live_free_fits_for_admission(
 ) -> (bool, u64, u64) {
     let eff_headroom = effective_headroom_bytes(headroom_bytes, probe);
     let eff_free = if probe.inventory.backend == "metal" {
-        // `machine` omits reclaimable file cache, so trust `size`.
+        // `machine` clamps free to host, omitting reclaimable cache.
         let metal_free = size_out
             .device
             .free
             .unwrap_or(probe.inventory.device_memory_bytes);
+        // `size` free already excludes OS headroom. Subtract active budgets.
         metal_free.saturating_sub(active_budget_sum)
     } else {
+        // CUDA/ROCm: strict `need + headroom <= free`.
         effective_free_bytes(probe)
     };
     let fits = need.saturating_add(eff_headroom) <= eff_free;
@@ -374,7 +377,7 @@ pub fn has_numeric_knob_override(knobs: &InstanceKnobs) -> bool {
     knobs.max_model_len.is_some() || knobs.slots.is_some() || knobs.kv_cache_tokens.is_some()
 }
 
-/// Rules (b), (c). Numeric overrides may exceed budget if fitting.
+/// (b), (c). docs/internals.md#guard-admission-checks
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_size_admission(
     knobs: &InstanceKnobs,
@@ -388,6 +391,7 @@ pub fn evaluate_size_admission(
     let eff_headroom = effective_headroom_bytes(headroom_bytes, fresh_probe);
 
     if size_out.need > budget_bytes {
+        // Explicit numeric knobs may exceed budget if capacity fits.
         if has_numeric_knob_override(knobs) {
             if !budget_fits(active_budget_sum, size_out.need, eff_headroom, total_bytes) {
                 let detail = format!(
@@ -562,7 +566,7 @@ pub fn all_repos_cached(paths: &Paths, repos: &[String]) -> bool {
     })
 }
 
-/// Pre-fetch disk check. Unknown size (`0`, gated) defers to live.
+/// Needs `disk_bytes` + 5 GiB. `0` (gated): check live.
 pub fn check_disk_space(
     paths: &Paths,
     repos: &[String],
@@ -661,7 +665,7 @@ fn parse_kv_u64(line: &str, keys: &[&str]) -> Option<u64> {
     None
 }
 
-/// Live total (and done) bytes from a `tesserax fetch` line.
+/// Line formats: docs/internals.md#guard-fetch-progress-lines
 pub fn parse_fetch_progress_line(raw: &str) -> Option<LiveFetchSample> {
     let clean = strip_ansi(raw);
     let line = clean.trim();
@@ -933,14 +937,15 @@ fn delete_loader_weights(paths: &Paths, model_name: &str) -> bool {
     removed
 }
 
-/// Low-memory threshold: headroom/2, Metal-aware (512 MiB floor).
+/// Low-memory threshold: docs/internals.md#guard-low-memory-watchdog
 pub fn watchdog_threshold_bytes(headroom_bytes: u64, probe: Option<&MachineProbe>) -> u64 {
     let raw_half = headroom_bytes / 2;
     match probe {
         Some(p) if p.inventory.backend == "metal" => {
-            // macOS keeps reclaimable cache in RAM.
+            // macOS keeps file cache and reserves non-Metal RAM already.
             let eff_half = effective_headroom_bytes(headroom_bytes, p) / 2;
             eff_half
+                // 512 MiB floor. `raw_half` cap keeps headroom 0 off.
                 .max(METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES)
                 .min(raw_half)
         }
@@ -1000,6 +1005,7 @@ pub async fn run_watchdog_with_donate(
             break;
         }
 
+        // Sampled every 2 s. 3 low samples act.
         let headroom = supervisor.settings().await.headroom_bytes;
         let threshold = watchdog_threshold_bytes(headroom, probe.as_ref());
         let avail = memory_reader.host_available_bytes();

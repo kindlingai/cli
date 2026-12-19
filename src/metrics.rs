@@ -48,7 +48,7 @@ fn merge_voice(dst: &mut VoiceBucket, src: &VoiceBucket) {
     dst.sessions = add_safe(dst.sessions, src.sessions);
 }
 
-/// One scrape's voice series. `None` keeps the previous reading.
+/// `None` (absent/malformed) keeps previous reading, not a reset.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct VoiceReading {
     hist: Option<[u64; 11]>,
@@ -357,7 +357,7 @@ fn apply_scraped(inner: &mut MetricsInner, id: &str, scrape: &Scrape, current_st
 
     if dp > 0 || dg > 0 || dc > 0 || dv != VoiceBucket::default() {
         let inst = inner.instances.entry(id.to_string()).or_default();
-        // Attribute to `current_start` unless only older buckets show activity.
+        // Prefer active `current_start`, else latest active unsealed bucket.
         let current_has_activity = inst
             .active
             .get(&current_start)
@@ -619,10 +619,12 @@ impl MetricsStore {
         let inner = self.lock_inner();
         let mut out = PendingSyncBuckets::default();
         for (id, inst) in &inner.instances {
+            // Sealed (`start < current_start`) buckets.
             for b in &inst.unsent {
                 out.sealed_acks.push((id.clone(), b.start));
                 out.buckets.push(b.clone());
             }
+            // Changed live buckets, kept until their 300 s ends.
             for b in inst.active.values() {
                 if b.has_activity() && b.revision > b.last_acked_revision {
                     out.active_acks.push((id.clone(), b.start, b.revision));
@@ -743,6 +745,7 @@ fn parse_prometheus_voice(text: &str) -> VoiceReading {
         }
     }
 
+    // Missing or shrinking cumulative cell: drop the whole histogram.
     if let Some(cum) = cum.into_iter().collect::<Option<Vec<u64>>>()
         && cum.windows(2).all(|w| w[0] <= w[1])
     {

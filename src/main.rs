@@ -116,7 +116,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run a model, or start the daemon in service mode.
+    /// Run interactively/one-shot, or start daemon (service mode, no model).
     Run {
         /// Recipe ID, recipe TOML/directory, or pinned HF `owner/name@<sha>`.
         model: Option<String>,
@@ -146,7 +146,7 @@ enum Commands {
         /// Override served model name.
         #[arg(long)]
         name: Option<String>,
-        /// Default reasoning effort for requests (e.g. `low`, `high`).
+        /// Default reasoning effort for requests that set none (`low`, `high`).
         #[arg(long)]
         default_reasoning_effort: Option<String>,
         /// Override recipes repository (e.g. `owner/repo`, local path, or HTTP URL).
@@ -168,11 +168,11 @@ enum Commands {
         #[arg(long)]
         tesserax: Option<PathBuf>,
     },
-    /// Serve a model over an OpenAI-compatible API (`-d` detaches).
+    /// Serve an OpenAI-compatible HTTP API, foreground or detached via daemon.
     Serve {
         /// Recipe ID, recipe TOML/directory, or pinned HF `owner/name@<sha>`.
         model: String,
-        /// Run in the background via the local Kindling daemon.
+        /// Run detached via the local daemon (`local.toml`/`control.sock`).
         #[arg(short = 'd', long = "detach")]
         detach: bool,
         /// Bind host address.
@@ -199,7 +199,7 @@ enum Commands {
         /// Override served model name.
         #[arg(long)]
         name: Option<String>,
-        /// Default reasoning effort for requests (e.g. `low`, `high`).
+        /// Default reasoning effort for requests that set none (`low`, `high`).
         #[arg(long)]
         default_reasoning_effort: Option<String>,
         /// Memory budget GiB (0 = auto). Portal-linked `-d` rejects it.
@@ -269,7 +269,7 @@ enum Commands {
         #[command(subcommand)]
         action: ModelCommands,
     },
-    /// Benchmark a recipe or OpenAI-compatible endpoint with Realmark.
+    /// Benchmark a recipe (managed tesserax) or OpenAI-compatible endpoint (Realmark).
     Bench(Box<BenchCliArgs>),
     /// Manage your Kindling account credentials and machine Portal link.
     Auth {
@@ -320,7 +320,7 @@ enum Commands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Remove the Kindling service, binary symlink and optionally state.
+    /// Stop and remove service, binary symlink, optionally state directory.
     Uninstall {
         /// Delete the state directory (credentials, logs, cached weights, and versions).
         #[arg(long)]
@@ -411,7 +411,7 @@ enum SystemCommands {
 
 #[derive(Subcommand)]
 enum AuthCommands {
-    /// Sign in to your Kindling account, separate from machine linking.
+    /// Sign in. CLI credentials are stored apart from machine link.
     Login {
         /// Use device code flow (RFC 8628), not a browser callback.
         #[arg(long, alias = "no-browser")]
@@ -450,7 +450,7 @@ enum AuthCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Link this machine to Portal for managed deployment and sync.
+    /// Link to Portal for managed deployment and fleet sync.
     Link(LinkArgs),
     /// Unlink from Portal and go standalone (keeps cached weights).
     Unlink {
@@ -903,7 +903,7 @@ enum RecipeCommands {
         /// Destination directory (overrides positional dir).
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Create a git repo with the recipe's history there.
+        /// Create a git repo with the recipe's own history there.
         #[arg(long)]
         history: bool,
         /// Override recipes repository (`owner/repo`, local path, or HTTP URL).
@@ -1034,7 +1034,7 @@ enum WeightsDirCommands {
 
 #[derive(Subcommand)]
 enum HfTokenCommands {
-    /// Store a Hugging Face token (mode 0600).
+    /// Store a Hugging Face token (0600): prompt, stdin or `--token`.
     Set {
         /// Token value. Omitted: masked TTY prompt or one stdin line.
         #[arg(long)]
@@ -1128,10 +1128,10 @@ enum ComponentCommands {
         /// Target platform for online staging export (e.g. linux-x64, darwin-arm64).
         #[arg(long)]
         platform: Option<String>,
-        /// Compute backend for online staging export (cuda, rocm, host, ...).
+        /// Staging export backend (cuda, rocm, metal, intel, host).
         #[arg(long)]
         backend: Option<String>,
-        /// Fetch from the release server instead of exporting local cache.
+        /// Fetch signed components from release server, not local cache.
         #[arg(long)]
         online: bool,
         /// Channel to resolve when fetching unpinned versions online.
@@ -1583,8 +1583,9 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
     let stop_file = paths.root().join(SUPERVISOR_STOP_FILE);
     let _ = fs::remove_file(&stop_file);
     let mut delay = Duration::from_secs(2);
-    // shortcut: supervisor keeps its old exe, re-exec if pruning matters
+    // shortcut: old supervisor exe pins one `versions/<v>`. Re-exec if needed
     loop {
+        // Looping here because self-update exits 0 on purpose.
         let current = paths.current_dir().join(kindling::paths::KINDLING_BIN);
         let exe = if current.is_file() {
             current

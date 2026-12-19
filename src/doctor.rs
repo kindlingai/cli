@@ -345,7 +345,7 @@ fn linux_user_unit_installed() -> bool {
     user_unit_path().is_some_and(|p| p.exists())
 }
 
-/// Old installers wrote these keys even on systemd < 254.
+/// Old installers wrote these even on systemd < 254 (22.04).
 #[cfg(any(target_os = "linux", test))]
 fn restart_backoff_tip_for(
     mode: InstallMode,

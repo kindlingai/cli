@@ -88,12 +88,15 @@ pub fn detect_backend_from_fs(
         return "host";
     }
 
+    // NVIDIA: `/dev/nvidia*` or `nvidia-smi`.
     if has_nvidia_device(dev_dir) || nvidia_smi.is_file() {
         return "cuda";
     }
+    // AMD: `/dev/kfd`.
     if dev_dir.join("kfd").exists() {
         return "rocm";
     }
+    // Intel: a `renderD*` node with PCI vendor `0x8086`.
     if has_intel_drm_render_node(dev_dir, sys_drm_dir) {
         return "intel";
     }
@@ -207,7 +210,7 @@ pub const GPU_ENV_PASS_THROUGH: &[&str] = &[
     "SYCL_CACHE_PERSISTENT",
 ];
 
-/// Variables a Windows child needs to start; rest dropped.
+/// Windows start needs: loader, temp, shell lookups. Rest dropped.
 pub const WINDOWS_ENV_PASS_THROUGH: &[&str] = &[
     "SystemRoot",
     "SystemDrive",
@@ -222,7 +225,7 @@ pub const WINDOWS_ENV_PASS_THROUGH: &[&str] = &[
     "ProgramData",
 ];
 
-/// Clears the child env, keeping `HOME` and system `PATH`.
+/// Only `HOME`, system `PATH`. Windows adds pass-throughs, `USERPROFILE`.
 pub fn apply_base_env(cmd: &mut std::process::Command, home: &Path) {
     cmd.env_clear();
     cmd.env("HOME", home);
@@ -392,7 +395,7 @@ async fn run_cli_json(bin: &Path, home: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Engine surface from `--cli-json`; old or failing engines: none.
+/// `--cli-json`. Old/failing engines get [`EngineSurface::without_engine`](crate::surface::EngineSurface::without_engine).
 pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::EngineSurface {
     use crate::surface::EngineSurface;
 
@@ -412,7 +415,7 @@ pub async fn read_engine_surface(bin: &Path, paths: &Paths) -> crate::surface::E
     }
 }
 
-/// Adopts `bin` for routes and recipe keys, re-asking if changed.
+/// Call before validating/routing: adopts `bin` if it changed.
 pub async fn use_engine(bin: &Path, paths: &Paths) {
     type Stamp = (PathBuf, Option<std::time::SystemTime>, u64);
     static ASKED: std::sync::Mutex<Option<Stamp>> = std::sync::Mutex::new(None);

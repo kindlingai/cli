@@ -180,6 +180,7 @@ pub fn is_loopback_bind(bind: &str) -> bool {
 
 /// Client API key from bearer auth, `x-api-key` or WebSocket protocol.
 pub fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
+    // `Authorization: Bearer`, scheme case-insensitive.
     if let Some(auth) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
         && let Some((scheme, rest)) = auth.trim().split_once(char::is_whitespace)
         && scheme.eq_ignore_ascii_case("bearer")
@@ -195,6 +196,7 @@ pub fn extract_api_key(headers: &HeaderMap) -> Option<&str> {
             return Some(token);
         }
     }
+    // `openai-insecure-api-key.<token>` subprotocol entry.
     for val in headers.get_all(SEC_WEBSOCKET_PROTOCOL) {
         if let Ok(raw) = val.to_str() {
             for entry in raw.split(',') {
@@ -214,6 +216,7 @@ pub fn authenticate_key(headers: &HeaderMap, keys: &[DecodedApiKey]) -> Option<S
     let token = extract_api_key(headers)?;
     let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
     let mut matched: Option<&str> = None;
+    // No early exit: timing must not leak matches.
     for key in keys {
         if bool::from(digest.ct_eq(&key.sha256)) {
             matched = Some(key.id.as_str());
@@ -671,7 +674,7 @@ pub async fn handle_request(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
 
-    // 1. Local control endpoint: loopback peers only, no CORS.
+    // 1. Control endpoint: non-loopback gets 404. Never CORS.
     if path == "/kindling/status" {
         let Some(provider) = ctx
             .status
@@ -939,7 +942,7 @@ fn is_voice_write(method: &Method, path: &str) -> bool {
         && !matches!(*method, Method::GET | Method::HEAD)
 }
 
-/// Full voice sessions. Older cards mark live models only `realtime`.
+/// `conversation` flag decides. Older cards: live with `realtime`.
 fn conversation_capable(ep: &Upstream) -> bool {
     match ep
         .model_card
@@ -954,6 +957,7 @@ fn conversation_capable(ep: &Upstream) -> bool {
 
 /// Live models answer chat, plus speech if their card says.
 fn serves_route(ep: &Upstream, workload: &str, route_pattern: &str) -> bool {
+    // Streaming diarizing transcribers also answer `/v1/diarize`.
     ep.workload == workload
         || (route_pattern == "/v1/diarize" && serves_diarize(ep))
         || (ep.workload == "live"
@@ -979,6 +983,7 @@ fn advertised_route(ep: &Upstream, path: &str) -> Option<String> {
         if !is_safe_advertised_route(route) {
             continue;
         }
+        // Exact path or a `/` sub-path.
         if path == route
             || path
                 .strip_prefix(route)
@@ -1016,6 +1021,7 @@ fn resolve_local<'a>(
     let first = candidates.first()?;
     match model {
         Some(m) => pick_upstream_with_health(candidates, m, health, &[], affinity_key, now),
+        // No model: only if all share one name.
         None if candidates.iter().all(|c| c.model_name == first.model_name) => {
             pick_upstream_with_health(
                 candidates,
@@ -1065,6 +1071,7 @@ fn pick_upstream_with_health<'a>(
         .filter(|u| health.is_healthy(&u.instance_id, now))
         .collect();
     if !healthy.is_empty() {
+        // Sticky: rendezvous with bounded load, else least in-flight.
         if healthy.len() > 1
             && healthy.iter().any(|u| u.sticky)
             && let Some(key) = affinity_key
@@ -1113,6 +1120,7 @@ fn extract_affinity_key(
     headers: &HeaderMap,
     json_body: Option<&Value>,
 ) -> Option<String> {
+    // 1. Session headers.
     for hdr in [
         "x-session-id",
         "x-litellm-session-id",
@@ -1129,6 +1137,7 @@ fn extract_affinity_key(
         }
     }
 
+    // 2. Explicit JSON fields.
     let body = json_body?;
     for key in ["prompt_cache_key", "session_id"] {
         if let Some(val) = body
@@ -1150,10 +1159,12 @@ fn extract_affinity_key(
         return Some(format!("key:{val}"));
     }
 
+    // 3. Prompt prefix, on generation routes.
     if let Some(prefix) = extract_prompt_prefix_fingerprint(route_pattern, body) {
         return Some(prefix);
     }
 
+    // 4. User identifier.
     if let Some(val) = body
         .get("user")
         .and_then(Value::as_str)
@@ -1925,7 +1936,7 @@ async fn forward_to_upstream(
         mut body,
     } = selected;
 
-    // LAN router forwarding: 3s connect timeout, no local metrics.
+    // LAN forwarding: 3s connect, 502 on error, no metrics.
     if target.instance_id.is_none() {
         let Some(req_body) = body.take_body() else {
             return json_response(
@@ -2124,6 +2135,7 @@ fn sse_data_has_token(route: &str, payload: &str) -> bool {
     let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
         return true;
     };
+    // Pre-prefill metadata frames do not count as tokens.
     match route {
         "/v1/chat/completions" => {
             let Some(choices) = val.get("choices").and_then(Value::as_array) else {

@@ -120,6 +120,7 @@ pub async fn resolve_campfire_key(
     paths: &Paths,
     client: &Client,
 ) -> Result<ResolvedCampfireKey> {
+    // 1. Explicit `--key-file`.
     if let Some(path) = key_file {
         let key = read_trimmed_secret(path).ok_or_else(|| {
             anyhow::anyhow!("Campfire key file {} is missing or empty", path.display())
@@ -131,6 +132,7 @@ pub async fn resolve_campfire_key(
         });
     }
 
+    // 2. Environment.
     for env_var in ["EXLR8ENC_KEY", "CAMPFIRE_KEY"] {
         if let Ok(val) = std::env::var(env_var) {
             let trimmed = val.trim();
@@ -144,6 +146,7 @@ pub async fn resolve_campfire_key(
         }
     }
 
+    // 3. CLI `credentials.json`: `campfire_key`, else trade `kdu_*`.
     for cred_path in default_credentials_paths() {
         let Some(mut creds) = load_credentials_file(&cred_path)? else {
             continue;
@@ -187,6 +190,7 @@ pub async fn resolve_campfire_key(
         }
     }
 
+    // 4. `<state>/donate/key` from earlier donate setup.
     let donate_key_path = paths.donate_dir().join("key");
     if let Some(key) = read_trimmed_secret(&donate_key_path) {
         return Ok(ResolvedCampfireKey {

@@ -33,7 +33,7 @@ pub const DEFAULT_AUTH_URL: &str = "https://auth.kindlingai.dev";
 pub const CLI_TOKEN_ENV: &str = "KINDLING_CLI_TOKEN";
 pub const PKCE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// User CLI credentials (`0600`), separate from the machine token.
+/// User CLI credentials (`0600`), apart from `<state>/token`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CliCredentials {
     pub token: String,
@@ -183,7 +183,7 @@ struct PortalErrorBody {
     message: Option<String>,
 }
 
-/// `$XDG_CONFIG_HOME` or `~/.config` credentials path.
+/// `$XDG_CONFIG_HOME/kindling/credentials.json`, else under `~/.config`.
 pub fn credentials_path() -> Result<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
@@ -191,6 +191,7 @@ pub fn credentials_path() -> Result<PathBuf> {
         return Ok(PathBuf::from(xdg).join("kindling").join("credentials.json"));
     }
     let home = std::env::var_os("HOME").filter(|v| !v.is_empty());
+    // Windows also accepts `USERPROFILE`.
     #[cfg(windows)]
     let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
     let home = home.context("No home directory; set XDG_CONFIG_HOME to locate credentials.json")?;
@@ -246,7 +247,7 @@ pub fn delete_credentials_at(path: &Path) -> Result<bool> {
     }
 }
 
-/// Portal URL: `--portal`, debug env, stored creds, then default.
+/// `--portal`, debug `KINDLING_PORTAL_URL`, stored, then default.
 pub fn resolve_cli_portal_url(explicit: Option<&str>, creds: Option<&CliCredentials>) -> String {
     if let Some(url) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return url.trim_end_matches('/').to_string();
@@ -911,9 +912,11 @@ pub async fn resolve_linked_machine_id(
     user_token: &str,
     status_machine_id: Option<&str>,
 ) -> Result<String> {
+    // 1. `<state>/machine_id`
     if let Some(id) = read_trimmed_secret(&paths.machine_id_file()) {
         return Ok(id);
     }
+    // 2. Daemon status: `control.sock` or `/kindling/status`.
     if let Some(id) = status_machine_id.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = write_atomic(
             &paths.machine_id_file(),
@@ -922,6 +925,7 @@ pub async fn resolve_linked_machine_id(
         );
         return Ok(id.to_string());
     }
+    // 3. `desired.json` `local_network.self_id`.
     if let Some(persisted) = crate::sync::load_persisted_desired(paths)
         && let Some(ln) = persisted.desired.local_network
         && !ln.self_id.trim().is_empty()

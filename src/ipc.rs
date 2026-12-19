@@ -73,8 +73,9 @@ mod imp {
     impl Listener {
         /// Creates the first pipe instance for `path`.
         pub fn bind(path: &Path, _mode: u32) -> io::Result<Self> {
-            // shortcut: default DACL, ignores `mode`, add ACL for groups
+            // shortcut: ignores `mode`, add ACL to group-restrict system mode
             let name = pipe_name(&control_path(path)?);
+            // Default DACL: owner, SYSTEM, admins full. Others read.
             let server = ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&name)?;

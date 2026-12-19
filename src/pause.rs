@@ -1052,7 +1052,7 @@ async fn eval_single_rule(
     }
 }
 
-/// Explicit busy/idle hint from a 2xx body; `None` if generic.
+/// Busy/idle hint. `None` (generic 2xx) is treated as busy.
 fn inspect_http_load_hint(body: &str) -> Option<bool> {
     let trimmed = body.trim();
     if trimmed.is_empty() {

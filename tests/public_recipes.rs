@@ -1,4 +1,4 @@
-//! Public recipes consumption, offline. Corpus: `RECIPES_DIR=... -- --ignored`.
+//! Public recipes consumption: docs/internals.md#tests-public-recipes
 
 use kindling::paths::{InstallMode, Paths};
 use kindling::recipe::{validate_profile_choice, validate_recipe};

@@ -111,7 +111,7 @@ pub fn kill_children_on_exit() {
 const RESTART_MIN: Duration = Duration::from_secs(2);
 const RESTART_MAX: Duration = Duration::from_secs(60);
 
-/// Crash backoff: 2s doubling to 60s, reset after 60s.
+/// 2s doubling to 60s, reset after 60s run (systemd-like).
 pub fn next_restart_delay(prev: Duration, ran: Duration) -> Duration {
     if ran >= RESTART_MAX {
         RESTART_MIN

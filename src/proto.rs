@@ -204,7 +204,7 @@ pub enum LoadPhase {
     Reading,
 }
 
-/// Fetch bytes or load step count. Phase fields: loading only.
+/// Fetch bytes/load steps (`total` 0: unknown). Phases: loading only.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FetchProgress {
     pub done: u64,
@@ -483,6 +483,7 @@ pub fn default_headroom_bytes(device_memory_bytes: u64, shares_host_memory: bool
     if !shares_host_memory {
         return 0;
     }
+    // Unknown size gets 2 GiB. Tiny devices `device / 2`.
     if device_memory_bytes == 0 {
         return DEFAULT_HEADROOM_BYTES;
     }

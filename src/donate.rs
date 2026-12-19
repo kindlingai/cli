@@ -232,7 +232,7 @@ struct GateState {
     restart_not_before_s: Option<i64>,
 }
 
-/// Gates donation encoding, signalling pauses via `<dir>/busy`. Spawns nothing.
+/// Decides when donation may run. docs/internals.md#donate-gate
 pub struct DonateGate {
     dir: PathBuf,
     probe: MachineProbe,
@@ -359,7 +359,7 @@ impl DonateGate {
         let _ = fs::remove_file(self.busy_file());
     }
 
-    /// Installs a changed spec, clearing sticky failures and backoff.
+    /// New spec (`None`: off). Clears sticky failures and backoff.
     pub async fn apply(&self, spec: Option<GateSpec>) {
         let mut st = self.inner.lock().await;
         self.set_active(spec.is_some());
@@ -451,7 +451,7 @@ impl DonateGate {
         st.last_active_tick_s = Some(st.allowed_at_s);
     }
 
-    /// One evaluation for externally run encoders, never stopping them.
+    /// One evaluation for external encoders: docs/internals.md#donate-gate
     pub async fn tick(&self, shutdown: &mut watch::Receiver<bool>) -> DonateState {
         let running = matches!(
             self.state().await,
@@ -691,7 +691,7 @@ impl DonateGate {
             return Err(BlockReason::DutyCycle);
         }
 
-        // 4. Active + DONATE_BUDGET + headroom fit device and host.
+        // 4. Active + DONATE_BUDGET + headroom <= device memory.
         let eff_headroom = effective_headroom_bytes(snap.headroom_bytes, &self.probe);
         let needed_total = snap
             .active_budget_sum
@@ -700,6 +700,7 @@ impl DonateGate {
         if needed_total > snap.total_memory_bytes {
             return Err(BlockReason::Memory);
         }
+        // Host available memory must cover DONATE_BUDGET too.
         if self.memory_reader.host_available_bytes() < DONATE_BUDGET {
             return Err(BlockReason::Memory);
         }

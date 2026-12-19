@@ -62,7 +62,7 @@ pub fn weights_dir_status(paths: &Paths) -> WeightsDirStatus {
     }
 }
 
-/// Persists an existing cache dir, normalizing inner `hf/` upward.
+/// Saves `<state>/weights_dir`. Inner `hf/` becomes parent (`true`).
 pub fn set_weights_dir(paths: &Paths, raw_path: &Path) -> Result<(PathBuf, bool)> {
     if !raw_path.exists() {
         bail!("weights directory does not exist: {}", raw_path.display());
@@ -703,6 +703,7 @@ fn read_masked_token<R: Read, W: Write>(
             utf8_expected = 0;
         }
 
+        // Handles Backspace, Ctrl-U/C/D. Skips bracketed paste markers.
         match b {
             b'\r' | b'\n' => {
                 writer.write_all(b"\n")?;

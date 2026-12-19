@@ -1,4 +1,4 @@
-//! `validate_recipe` vectors. Opt-in corpus: `RECIPES_DIR=... -- --ignored`.
+//! `validate_recipe` vectors. `RECIPES_DIR=<dir> cargo test --test recipe_validator -- --ignored`
 
 use kindling::proto::InstanceKnobs;
 use kindling::recipe::{parse_knobs, validate_knobs, validate_profile_choice, validate_recipe};

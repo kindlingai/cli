@@ -35,7 +35,7 @@ impl Paths {
         Ok(Self { root, install_mode })
     }
 
-    /// State dir for inspecting daemons: explicit, else user, else system.
+    /// `status`/`whoami`/`logs`: explicit, else live user, else system.
     pub fn resolve_cli_state_dir(explicit: Option<PathBuf>) -> Result<Self> {
         let detected_mode = detect_install_mode();
         if let Some(dir) = explicit {
@@ -60,7 +60,7 @@ impl Paths {
         ))
     }
 
-    /// Paths for running tesserax as this user, avoiding unwritable caches.
+    /// Keeps system dir only while its recipe cache is writable.
     pub fn for_local_run(self) -> Result<Self> {
         let user_dir = default_state_dir(InstallMode::User)?;
         Ok(local_run_paths(self, detect_install_mode(), user_dir))
@@ -94,7 +94,7 @@ impl Paths {
         self.root.join("weights_dir")
     }
 
-    /// External Tessera cache dir and its source (`env`/`config`).
+    /// `env` (`KINDLING_WEIGHTS_DIR`) or `config` (`<state>/weights_dir`).
     pub fn configured_weights_dir(&self) -> Option<(PathBuf, &'static str)> {
         if let Ok(env_val) = std::env::var(WEIGHTS_DIR_ENV) {
             let trimmed = env_val.trim();
@@ -445,7 +445,7 @@ pub fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// Atomically retargets `link`: symlink rename, or Windows junction swap.
+/// `target` is parent-relative. Symlink rename. Windows junction via `.old`.
 pub fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
     let parent = link.parent().unwrap_or_else(|| Path::new("."));
     let name = link

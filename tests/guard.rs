@@ -979,7 +979,7 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
     assert_eq!(watchdog_threshold_bytes(8 * GIB, Some(&cuda_box)), 4 * GIB);
     assert_eq!(watchdog_threshold_bytes(0, Some(&cuda_box)), 0);
     assert_eq!(watchdog_threshold_bytes(8 * GIB, None), 4 * GIB);
-    // 16 GB Metal, headroom 4 GiB: 512 MiB emergency floor.
+    // 4.2 GiB reserved. Headroom 4 GiB: 512 MiB floor.
     assert_eq!(
         watchdog_threshold_bytes(4 * GIB, Some(&mac_m5)),
         METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES
@@ -989,7 +989,7 @@ fn guard_unit_helpers_effective_free_cgroup_and_repo_validation() {
     let m5_default_thresh = watchdog_threshold_bytes(m5_default_hr, Some(&mac_m5));
     assert!(m5_default_thresh >= METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES);
     assert!(m5_default_thresh < (2.6 * GIB as f64) as u64);
-    // Legacy 8 GiB headroom: 1.9 GiB threshold (< 2.6 GiB).
+    // Legacy 8 GiB headroom: effective 3.8, threshold 1.9 GiB.
     let m5_legacy_thresh = watchdog_threshold_bytes(8 * GIB, Some(&mac_m5));
     assert!(m5_legacy_thresh < (2.6 * GIB as f64) as u64);
     // - headroom 0 disables watchdog even on Metal.
@@ -1247,7 +1247,7 @@ async fn guard_metal_admission_uses_unclamped_size_free_and_blocks_overcommit() 
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();
 
-    // Live M2 Max: `machine` free 5.9 GiB, `size` 25 GiB.
+    // 32 GB M2 Max: `machine` clamps to 5.9, `size` 25.
     let metal_machine = r#"{"os":"macos","arch":"aarch64","device":"Apple M2 Max","backend":"metal","device_arch":"applegpu_g14s","driver":"","shares_host_memory":true,"device_memory_gb":25.0,"device_free_gb":5.9,"host_memory_gb":32.0,"host_available_gb":5.9}"#;
     let need_str = 11_132_104_192u64.to_string(); // 10.37 GiB
     let metal_free_str = (25 * GIB).to_string();
@@ -1271,7 +1271,7 @@ async fn guard_metal_admission_uses_unclamped_size_free_and_blocks_overcommit() 
         MetricsStore::new(),
     );
 
-    // 11 GiB fits (effective headroom 1 GiB); 14 GiB NoFit.
+    // Reserve 7: effective 1. 11 fits (a), (c). 14 NoFit.
     let first = make_instance("aaaa99990001", "qwen4-mac", 1, 11 * GIB, GIB, false);
     let second = make_instance("aaaa99990002", "second-mac", 1, 14 * GIB, GIB, false);
     sup.apply_desired(DesiredState {

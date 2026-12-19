@@ -380,7 +380,7 @@ pub async fn resolve_component_channel_or_fallback(
     }
 }
 
-/// Ensures the signed component is installed and returns its path.
+/// Installs signed `<state>/components/<name>/<version>/<bin>` (0755), returns path.
 pub async fn ensure(
     portal_url: &str,
     paths: &Paths,
@@ -740,7 +740,7 @@ fn validate_tar_entry_path(raw_path: &Path) -> Result<Vec<String>, ComponentErro
     Ok(normals)
 }
 
-/// Extracts exactly `expected_files`, rejecting traversal, links and duplicates.
+/// Extracts `expected_files` (0755). Rejects traversal, links, duplicates.
 pub fn extract_tarball_binaries(
     tarball_bytes: &[u8],
     version_dir: &Path,

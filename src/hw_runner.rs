@@ -42,7 +42,7 @@ impl ExecutorKind {
         }
     }
 
-    /// Claim value: k8s counts as docker, Metal as native.
+    /// Claim value: k8s runs OCI like docker. Metal is native.
     pub fn claim_wire_str(self) -> &'static str {
         match self {
             Self::Docker | Self::K8s => "docker",
@@ -1986,7 +1986,7 @@ fn resolve_k8s_namespace(explicit: Option<&str>) -> String {
     "campfire-hw".to_string()
 }
 
-/// Executes one claimed lease end to end.
+/// Verify, gate, run (Docker/Metal/K8s), handle preemption, upload.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_claimed_lease(
     lease: &HwLease,

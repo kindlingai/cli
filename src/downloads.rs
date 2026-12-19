@@ -1,4 +1,4 @@
-//! Single-PC pinned HF downloads into the managed launch cache.
+//! Single-PC pinned HF downloads. docs/internals.md#downloads-pinned-pc-downloads
 
 use crate::guard::{
     DiskReader, check_live_disk_space, dir_size_bytes, parse_fetch_progress_line,
@@ -30,7 +30,7 @@ const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const MAX_LINE_BYTES: usize = 8192;
 const BACKOFF_SECS: [u64; 5] = [30, 60, 120, 300, 600];
 
-/// A portal pin. Bad fields fail validation, never the sync.
+/// Portal pin. Unknown/missing fields fail validation, never the sync.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DownloadPin {
     #[serde(default)]

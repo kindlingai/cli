@@ -1,4 +1,4 @@
-//! Routes and recipe keys from `tesserax --cli-json`. Never copy.
+//! Never copy these lists. docs/internals.md#surface-engine-clijson
 
 use serde::Deserialize;
 use std::collections::BTreeSet;

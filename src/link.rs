@@ -81,7 +81,7 @@ pub struct DirectMachineLinkResponse {
     pub adopted: Option<serde_json::Value>,
 }
 
-/// Root linking service state works but risks root-owned leftovers.
+/// Files get chowned to service user. Root may leave leftovers.
 pub fn warn_if_root_link(paths: &Paths) {
     #[cfg(unix)]
     {

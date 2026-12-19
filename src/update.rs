@@ -1,4 +1,4 @@
-// shortcut: no auto rollback, add boot-health rollback as fleet grows
+// shortcut: canary only, add boot-health rollback before fleet grows
 
 use crate::components::{self, COMPONENT_TESSERAX, is_supported_component_backend};
 use crate::install_origin::{InstallOrigin, detect_install_origin};
@@ -53,7 +53,7 @@ impl SignatureAlgorithm {
     }
 }
 
-/// Trusted ML-DSA-87 keys (rotatable) plus optional legacy Ed25519.
+/// Rotatable ML-DSA-87. Legacy Ed25519 bridges the PQC cutover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseKeyring {
     pub mldsa87: Vec<Box<[u8; ML_DSA_87_PUBKEY_LEN]>>,
@@ -179,7 +179,7 @@ pub fn semver_gt(candidate: &str, current: &str) -> Result<bool> {
     Ok(cand > cur)
 }
 
-/// Verifies ML-DSA-87 or legacy Ed25519 signature with any key.
+/// ML-DSA-87 or legacy Ed25519 over exact bytes, any key.
 pub fn verify_manifest_signature(
     manifest_bytes: &[u8],
     sig_text: &str,
@@ -293,7 +293,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Stages `kindling` (+ legacy `tesserax`), rejecting anything else.
+/// Only regular top-level `kindling` (+ legacy `tesserax`) files.
 pub fn unpack_and_stage_version(
     paths: &Paths,
     version: &str,
@@ -740,7 +740,7 @@ pub async fn run_cli_update(
     })
 }
 
-/// Applies updates when idle; package installs only update components.
+/// Idle (unless `now`): apply, stop instances, exit 0.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_update_watcher(
     client: Client,
@@ -754,6 +754,7 @@ pub async fn run_update_watcher(
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
 ) {
+    // Package/external installs skip binary swap. Components still update.
     let origin = detect_install_origin(&paths);
     run_update_watcher_full(
         client,

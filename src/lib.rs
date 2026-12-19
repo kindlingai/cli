@@ -67,6 +67,7 @@ pub fn resolve_installed_tesserax_version(
     {
         return ver.to_string();
     }
+    // Else the current component version, or compiled `TESSERAX_VERSION`.
     components::read_component_current_version(paths, components::COMPONENT_TESSERAX)
         .unwrap_or_else(|| tesserax_version().to_string())
 }

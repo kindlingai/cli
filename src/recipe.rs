@@ -63,7 +63,7 @@ const ALLOWED_PROFILE_FILTER: &[&str] = &[
     "integrated",
 ];
 
-/// Whether the engine lets shared recipes set `[serve].key`.
+/// Allowed keys and values: docs/internals.md#recipe-serve-values
 fn is_allowed_serve_key(key: &str, keys: &RecipeKeys) -> bool {
     keys.serve.contains(key)
 }
@@ -388,7 +388,7 @@ fn is_kv_size(s: &str) -> bool {
         && num.bytes().any(|b| matches!(b, b'1'..=b'9'))
 }
 
-/// Like Tessera's `safe_kv_store`: only host-memory KV (`ram:`, `mem:`, `cache:`).
+/// Host-memory KV only: docs/internals.md#recipe-kv-store-values
 fn is_safe_kv_store(spec: &str) -> bool {
     let entries: Vec<&str> = spec
         .split(';')
@@ -473,7 +473,7 @@ pub fn is_valid_moe(val: &str) -> bool {
     matches!(first, b'1'..=b'9') && bytes.all(|b| b.is_ascii_digit())
 }
 
-/// Mirrors Tessera's bounded KV parser (`serve/src/task/bounded/mod.rs`).
+/// Grammar: docs/internals.md#recipe-bounded-kv-values
 fn is_valid_bounded_kv(spec: &str) -> bool {
     let spec = spec.trim();
     if matches!(spec, "off" | "none" | "full") {
@@ -516,6 +516,7 @@ fn is_valid_bounded_kv(spec: &str) -> bool {
     if sinks + merged + window + slack > u64::from(u32::MAX) {
         return false;
     }
+    // `S`, `W`, `H` non-zero. `M` too for `merge`.
     if sinks == 0 || window == 0 || slack == 0 {
         return false;
     }

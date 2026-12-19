@@ -799,7 +799,7 @@ fn emit_report(args: &BenchCliArgs, report: &BenchReport) -> Result<()> {
     Ok(())
 }
 
-/// Runs `kindling bench`, returning the process exit code.
+/// Runs `kindling [recipes] bench`, returning the exit code.
 pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
     let validated = validate_args(&args)?;
     let paths = Paths::resolve_cli_state_dir(args.state_dir.clone())?;

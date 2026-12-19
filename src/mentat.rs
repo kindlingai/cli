@@ -602,8 +602,9 @@ impl MentatManager {
             let mut cmd = Command::new(&bin_path);
             cmd.args(&args);
 
-            // Minimal env; never pass the mesh secret directly.
+            // Only PATH, HOME, `MENTAT_SECRET_FILE`, optional `MENTAT_UNIVERSE`.
             crate::machine::apply_base_env(cmd.as_std_mut(), &mentat_dir);
+            // Never pass the secret via argv or `MENTAT_SECRET`.
             cmd.env("MENTAT_SECRET_FILE", &secret_path);
             if let Some(ref universe) = spec.universe {
                 let u = universe.trim();
@@ -738,7 +739,7 @@ fn default_mesh_universe() -> String {
     DEFAULT_MENTAT_UNIVERSE.to_string()
 }
 
-/// `<state>/mentat/mesh.toml`; the `0600` secret lives beside it.
+/// `<state>/mentat/mesh.toml`. Secret in `<state>/mentat/secret` (`0600`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MeshConfig {
     #[serde(default = "default_mesh_version")]

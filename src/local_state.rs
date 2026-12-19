@@ -334,7 +334,7 @@ impl LocalConfig {
         }
     }
 
-    /// Upserts by id or name, bumping `start_seq` to restart.
+    /// Upserts by id (name if new), bumping `start_seq` to restart.
     pub fn upsert_instance(&mut self, mut inst: LocalInstance) -> LocalInstance {
         if !is_valid_instance_id(&inst.id) {
             inst.id = generate_instance_id();
@@ -356,7 +356,7 @@ impl LocalConfig {
         inst
     }
 
-    /// Removes by ID, model name, recipe source, or ID prefix.
+    /// Exact ID, model/source (any case), or unique ID prefix.
     pub fn remove_matching(&mut self, target: &str) -> Result<Vec<LocalInstance>> {
         let needle = target.trim();
         if needle.is_empty() {
@@ -438,7 +438,7 @@ impl LocalConfig {
     }
 }
 
-/// Coerces into `served_model_name` form `[A-Za-z0-9._-]{1,64}`.
+/// Coerces into `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
 pub fn sanitize_model_name(raw: &str) -> String {
     let base = raw
         .split('@')
@@ -469,7 +469,7 @@ pub fn sanitize_model_name(raw: &str) -> String {
     }
 }
 
-/// Recipe's workload for `profile`; unknown profiles error.
+/// Workload of `[serve].task`. Typos error before any daemon.
 pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<String> {
     // shortcut: ignores host filters, `live_for` rejects mixed `live`.
     let table: toml::Table = recipe_toml.parse().context("recipe is not valid TOML")?;
@@ -488,6 +488,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
             );
         }
     }
+    // Profile falls back to the default. Absent task: `llm`.
     let profile = profile.or(table.get("default_profile").and_then(|v| v.as_str()));
     match effective_task(&table, profile).as_deref() {
         None | Some("generate" | "chat") => Ok("llm".to_string()),

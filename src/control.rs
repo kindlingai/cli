@@ -203,7 +203,7 @@ pub async fn run_control_server(ctx: ControlContext, mut shutdown: watch::Receiv
     }
 
     let mode = match ctx.paths.install_mode() {
-        // 0666: peer credentials gate admins and service group (403).
+        // 0666: peer credentials admit admins/service group. Others 403.
         InstallMode::System => 0o666,
         InstallMode::User => 0o600,
     };
@@ -335,7 +335,7 @@ fn user_group_ids(user: &nix::unistd::User) -> Vec<u32> {
     for _ in 0..4 {
         let cap = ngroups as usize;
         let mut buf: Vec<GidElem> = vec![0; cap];
-        // SAFETY: NUL-terminated `cname`; at most `ngroups` entries written.
+        // SAFETY: NUL `cname`. Writes at most `ngroups` into `buf`.
         let rc =
             unsafe { libc::getgrouplist(cname.as_ptr(), base_gid, buf.as_mut_ptr(), &mut ngroups) };
         if rc >= 0 {
