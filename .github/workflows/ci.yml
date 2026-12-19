@@ -67,4 +67,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           node scripts/npm-stage-test.mjs
-          shellcheck scripts/update-homebrew.sh
+          shellcheck scripts/update-homebrew.sh scripts/tessera-cli-json.sh scripts/check-workload-literals.sh
+
+      - name: Check pinned Tessera cli.json and workload literals
+        if: runner.os == 'Linux'
+        run: |
+          command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
+          scripts/tessera-cli-json.sh --check
+          scripts/check-workload-literals.sh

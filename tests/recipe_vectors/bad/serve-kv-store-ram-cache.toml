@@ -1,0 +1,7 @@
+name = "bad-serve-kv-store-ram-cache"
+
+[weights]
+hf = "kindlingai/test@0123456789abcdef0123456789abcdef01234567"
+
+[serve]
+kv_store = "cache:spare,kind=spare_ram,floor=2G; ram:,size=8G,cache=spare"

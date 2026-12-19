@@ -281,10 +281,10 @@ fn recipe_cluster_keys_validation_and_cluster_spec_validation() {
         );
         assert!(validate_recipe(&toml).is_err(), "moe={bad_moe} must fail");
     }
+    // `parts` is in Tessera's REMOTE_ALLOW, so a shared recipe may set it; the rest are not.
     for forbidden in [
         "rank = 0",
         "peers = \"10.0.0.1:29500\"",
-        "parts = \"1,1\"",
         "verbs = \"mlx5_0\"",
         "ring = \"eth0\"",
         "sums = \"invalid\"",

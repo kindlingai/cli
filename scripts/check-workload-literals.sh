@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Fails when non-test code spells out three or more Tessera workload names in one literal:
+# on one line, inside one `[...]`, or on three consecutive lines. The workload names come from
+# the pinned schema/tessera/cli.json; read them from `crate::surface` instead of copying them.
+# Inline `#[cfg(test)]` modules (from that line to the end of the file) are skipped.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+names="$(jq -r '[.routes[].workload | select(. != null)] | unique | join("|")' schema/tessera/cli.json)"
+if [[ -z "$names" ]]; then
+  echo "no workloads in schema/tessera/cli.json" >&2
+  exit 1
+fi
+w="\"(?:$names)\""
+patterns=(
+  "(?:${w}[^\n]*){3}"
+  "\[[^\[\]]*${w}[^\[\]]*${w}[^\[\]]*${w}[^\[\]]*\]"
+  "(?:^[^\n]*${w}[^\n]*\n){3}"
+)
+
+status=0
+while IFS= read -r file; do
+  body="$(awk '/^[[:space:]]*#\[cfg\(test\)\]/ { exit } { print }' "$file")"
+  for pattern in "${patterns[@]}"; do
+    if hits="$(printf '%s\n' "$body" | rg -n -U --pcre2 "$pattern")"; then
+      echo "$file: literal with three or more workload names:" >&2
+      printf '%s\n' "$hits" | sed 's/^/  /' >&2
+      status=1
+    fi
+  done
+done < <(git ls-files 'src/*.rs' 'build.rs')
+
+if [[ "$status" -ne 0 ]]; then
+  echo "Workloads come from tesserax --cli-json (crate::surface); do not hand-list them." >&2
+fi
+exit "$status"

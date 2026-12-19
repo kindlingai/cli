@@ -1685,11 +1685,12 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
     );
 
     let resolved_tesserax = resolve_tesserax_bin_with_override(&paths, tesserax.as_deref());
-    let (tesserax_bin, probe, tesserax_ver) = match resolved_tesserax {
+    let (tesserax_bin, probe, tesserax_ver, workload_routes) = match resolved_tesserax {
         Some(bin) => {
             let probe = probe_machine(&bin, &paths).await?;
             let version = runtime_tesserax_version(&paths, &bin).await;
-            (bin, probe, version)
+            let routes = kindling::machine::read_workload_routes(&bin, &paths).await;
+            (bin, probe, version, routes)
         }
         None => {
             eprintln!(
@@ -1699,6 +1700,7 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
                 paths.tesserax_bin(),
                 fallback_native_probe(),
                 resolve_installed_tesserax_version(&paths, None),
+                kindling::surface::WorkloadRoutes::pinned().clone(),
             )
         }
     };
@@ -1770,7 +1772,8 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
         Arc::clone(&active_link),
         Arc::clone(&idle),
     )
-    .with_donate(Arc::clone(&donate));
+    .with_donate(Arc::clone(&donate))
+    .with_workload_routes(Arc::new(workload_routes));
     let proxy_task = tokio::spawn(run_proxy(proxy_ctx, shutdown_rx.clone()));
 
     let control_ctx = ControlContext::new(

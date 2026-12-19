@@ -430,16 +430,18 @@ fn recipe_vectors_ok_and_bad() {
         ok_count += 1;
     }
     assert_eq!(
-        ok_count, 19,
-        "expected 10 single-node public recipes + 5 built-ins + 1 weight-streaming + 1 cluster + 1 bounded-kv + 1 live = 19 ok vectors"
+        ok_count, 26,
+        "expected 10 single-node public recipes + 5 built-ins + 1 weight-streaming + 1 cluster + 1 bounded-kv + 1 live + 7 Tessera value-rule = 26 ok vectors"
     );
 
     let mut bad_count = 0;
+    let mut bad_names = std::collections::BTreeSet::new();
     for entry in fs::read_dir(base.join("bad")).expect("read bad vectors") {
         let path = entry.unwrap().path();
         if path.extension().and_then(|s| s.to_str()) != Some("toml") {
             continue;
         }
+        bad_names.insert(path.file_name().unwrap().to_string_lossy().into_owned());
         let text = fs::read_to_string(&path).unwrap();
         let res = validate_recipe(&text);
         assert!(
@@ -450,9 +452,24 @@ fn recipe_vectors_ok_and_bad() {
         bad_count += 1;
     }
     assert!(
-        bad_count >= 25,
-        "expected at least 25 bad recipe vectors, got {bad_count}"
+        bad_count >= 44,
+        "expected at least 44 bad recipe vectors, got {bad_count}"
     );
+
+    // managed.txt names bad vectors that only managed readers reject; each must exist.
+    let managed = fs::read_to_string(base.join("managed.txt")).expect("read managed.txt");
+    let managed: Vec<&str> = managed
+        .lines()
+        .map(|l| l.split('#').next().unwrap().trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(!managed.is_empty());
+    for name in &managed {
+        assert!(
+            bad_names.contains(*name),
+            "managed.txt lists {name}, which is not a bad vector"
+        );
+    }
 
     // Verify profile repos are collected into ValidatedRecipe.repos and strict edge cases fail.
     let profile_repos = validate_recipe(

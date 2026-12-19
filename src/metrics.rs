@@ -1,4 +1,5 @@
 use crate::proto::{RouteBucket, UsageBucket, VoiceBucket};
+use crate::surface::WorkloadRoutes;
 use reqwest::Client;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -8,12 +9,10 @@ use tokio::sync::watch;
 pub const BUCKET_SECS: u64 = 300;
 pub const MAX_UNSENT_BUCKETS_PER_INSTANCE: usize = 288;
 
-/// Returns true for text generation routes whose decode time and TTFT should be tracked.
+/// Whether `route` generates text in the pinned Tessera route table, so its decode time and TTFT
+/// are tracked. The proxy asks [`crate::proxy::ProxyContext::workload_routes`] instead.
 pub fn is_generation_route(route: &str) -> bool {
-    matches!(
-        route,
-        "/v1/chat/completions" | "/v1/completions" | "/v1/messages" | "/v1/responses"
-    )
+    WorkloadRoutes::pinned().is_generation(route)
 }
 
 /// 12 finite upper bounds in ms; index 12 is +inf.

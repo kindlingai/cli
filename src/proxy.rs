@@ -2,12 +2,13 @@ use crate::DAEMON_VERSION;
 use crate::donate::DonateManager;
 use crate::link::ActiveLink;
 use crate::machine::MachineProbe;
-use crate::metrics::{MetricsStore, is_generation_route, now_epoch_ms};
+use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{
     DesiredSettings, HealthInstance, HealthResponse, LocalStatus, RouterRoute, RouterSpec,
 };
 use crate::supervisor::{DecodedApiKey, Supervisor};
+use crate::surface::WorkloadRoutes;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::stream;
@@ -417,6 +418,8 @@ pub struct ProxyContext {
     pub retry_policy: RetryPolicy,
     pub health: Arc<UpstreamHealth>,
     pub max_multipart_body_bytes: usize,
+    /// Which workload answers a request path; the daemon reads it from `tesserax --cli-json`.
+    pub workload_routes: Arc<WorkloadRoutes>,
 }
 
 impl ProxyContext {
@@ -463,7 +466,14 @@ impl ProxyContext {
             retry_policy,
             health: UpstreamHealth::new(),
             max_multipart_body_bytes: DEFAULT_MAX_MULTIPART_BODY_BYTES,
+            workload_routes: Arc::new(WorkloadRoutes::pinned().clone()),
         }
+    }
+
+    /// Routes requests by the installed engine's route table instead of the pinned one.
+    pub fn with_workload_routes(mut self, routes: Arc<WorkloadRoutes>) -> Self {
+        self.workload_routes = routes;
+        self
     }
 
     pub fn with_donate(mut self, donate: Arc<DonateManager>) -> Self {
@@ -631,28 +641,10 @@ pub fn is_sse_content_type(headers: &HeaderMap) -> bool {
         })
 }
 
-pub fn match_workload_route(method: &Method, path: &str) -> Option<(&'static str, &'static str)> {
-    match path {
-        "/v1/chat/completions" => Some(("llm", "/v1/chat/completions")),
-        "/v1/completions" => Some(("llm", "/v1/completions")),
-        "/v1/messages" => Some(("llm", "/v1/messages")),
-        "/v1/responses" => Some(("llm", "/v1/responses")),
-        p if p.starts_with("/v1/responses/") => Some(("llm", "/v1/responses")),
-        "/tokenize" => Some(("llm", "/tokenize")),
-        "/v1/embeddings" => Some(("embed", "/v1/embeddings")),
-        "/v1/images/generations" => Some(("image", "/v1/images/generations")),
-        "/v1/audio/transcriptions" => Some(("transcribe", "/v1/audio/transcriptions")),
-        "/v1/diarize" => Some(("diarize", "/v1/diarize")),
-        "/v1/audio/speech" => Some(("speech", "/v1/audio/speech")),
-        "/v1/audio/voices" => Some(("speech", "/v1/audio/voices")),
-        p if p.starts_with("/v1/audio/voices/") => Some(("speech", "/v1/audio/voices")),
-        "/v1/detect" => Some(("detect", "/v1/detect")),
-        "/v1/systemone" => Some(("decide", "/v1/systemone")),
-        _ => {
-            let _ = method;
-            None
-        }
-    }
+/// `(workload, route)` for `path` in the pinned Tessera route table. The proxy itself uses
+/// [`ProxyContext::workload_routes`], which the daemon reads from the installed engine.
+pub fn match_workload_route(_method: &Method, path: &str) -> Option<(&'static str, &'static str)> {
+    WorkloadRoutes::pinned().matches(path)
 }
 
 struct Target {
@@ -814,7 +806,7 @@ async fn handle_non_status_request(
     let all_endpoints = ctx.route.endpoints().await;
     ctx.health.prune(&all_endpoints);
     let (workload, route_pattern, local_candidates): (String, String, Vec<Upstream>) =
-        if let Some((w, pat)) = match_workload_route(&method, &path) {
+        if let Some((w, pat)) = ctx.workload_routes.matches(&path) {
             let candidates = all_endpoints
                 .into_iter()
                 .filter(|ep| serves_route(ep, w, pat) || advertised_route(ep, &path).is_some())
@@ -2089,7 +2081,8 @@ async fn forward_to_upstream(
         let status_u16 = status.as_u16();
         let (resp_parts, resp_body) = upstream_resp.into_parts();
         let is_streaming = is_sse_content_type(&resp_parts.headers);
-        let is_gen_2xx = is_generation_route(&route_pattern) && (200..=299).contains(&status_u16);
+        let is_gen_2xx =
+            ctx.workload_routes.is_generation(&route_pattern) && (200..=299).contains(&status_u16);
 
         if meter && is_gen_2xx && !is_streaming {
             let headers_epoch_ms =
@@ -2939,6 +2932,37 @@ mod tests {
             .header(UPGRADE, "websocket")
             .body(full_body(Bytes::new()))
             .unwrap()
+    }
+
+    /// A route the installed engine adds reaches its workload with no cli change.
+    #[tokio::test]
+    async fn engine_route_table_routes_new_workloads() {
+        let port = echo_server("nv").await;
+        let eps = vec![model_ep("i-nv", "novel-model", "novel", None, port)];
+        let get = |uri: &str| {
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(full_body(Bytes::new()))
+                .unwrap()
+        };
+
+        // The pinned table does not know `/v1/novel`.
+        let pinned = routed_ctx(eps.clone(), "127.0.0.1");
+        let (st, _) = call(&pinned, get("/v1/novel/run")).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        let engine = crate::surface::WorkloadRoutes::from_cli_json(
+            br#"{"schema":1,"routes":[
+                {"method":"POST","path":"/v1/novel","workload":"novel","generation":false},
+                {"method":null,"path":"/v1/novel/","workload":"novel","generation":false}
+            ]}"#,
+        )
+        .unwrap();
+        let ctx = routed_ctx(eps, "127.0.0.1").with_workload_routes(Arc::new(engine));
+        let (st, body) = call(&ctx, get("/v1/novel/run")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body, "nv GET /v1/novel/run HTTP/1.1");
     }
 
     #[tokio::test]

@@ -381,21 +381,12 @@ pub fn apply_tesserax_env(
     }
 }
 
-#[cfg(any(windows, test))]
-async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
+/// Runs `tesserax --cli-json` and returns its stdout.
+async fn run_cli_json(bin: &Path, home: &Path) -> Result<Vec<u8>> {
     use std::process::Stdio;
     use std::time::Duration;
 
-    #[derive(Deserialize)]
-    struct Surface {
-        env: Vec<String>,
-    }
-
-    // Resolve the current junction once so the probe and launch target the same build.
-    let bin = bin
-        .canonicalize()
-        .context("cannot resolve tesserax; pass its full path")?;
-    let mut probe = Command::new(&bin);
+    let mut probe = Command::new(bin);
     apply_base_env(probe.as_std_mut(), home);
     probe
         .arg("--cli-json")
@@ -410,8 +401,48 @@ async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
         "--cli-json exited with {}",
         output.status
     );
-    let surface: Surface =
-        serde_json::from_slice(&output.stdout).context("invalid --cli-json output")?;
+    Ok(output.stdout)
+}
+
+/// The installed engine's route table from `tesserax --cli-json`. Engines older than schema 1
+/// (no `routes`) and engines that fail to answer get the pinned table.
+pub async fn read_workload_routes(bin: &Path, paths: &Paths) -> crate::surface::WorkloadRoutes {
+    use crate::surface::WorkloadRoutes;
+
+    match run_cli_json(bin, paths.root()).await {
+        Ok(stdout) => WorkloadRoutes::from_cli_json(&stdout).unwrap_or_else(|| {
+            eprintln!(
+                "kindling: {} --cli-json has no routes (schema < {}); using the routes of tessera {}",
+                bin.display(),
+                crate::surface::MIN_SURFACE_SCHEMA,
+                crate::surface::pinned_tessera_version()
+            );
+            WorkloadRoutes::pinned().clone()
+        }),
+        Err(err) => {
+            eprintln!(
+                "kindling: {} --cli-json failed ({err:#}); using the routes of tessera {}",
+                bin.display(),
+                crate::surface::pinned_tessera_version()
+            );
+            WorkloadRoutes::pinned().clone()
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
+    #[derive(Deserialize)]
+    struct Surface {
+        env: Vec<String>,
+    }
+
+    // Resolve the current junction once so the probe and launch target the same build.
+    let bin = bin
+        .canonicalize()
+        .context("cannot resolve tesserax; pass its full path")?;
+    let stdout = run_cli_json(&bin, home).await?;
+    let surface: Surface = serde_json::from_slice(&stdout).context("invalid --cli-json output")?;
     anyhow::ensure!(
         surface
             .env
@@ -591,6 +622,42 @@ mod tests {
             if supported {
                 assert_eq!(resolved.unwrap(), bin.canonicalize().unwrap());
             }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workload_routes_come_from_engine_cli_json() {
+        use crate::surface::WorkloadRoutes;
+
+        let root = temp_root("cli-json-routes");
+        let paths = Paths::resolve(Some(root.clone())).unwrap();
+        let bin = root.join("tesserax");
+        let write = |body: &str| {
+            fs::write(
+                &bin,
+                format!("#!/bin/sh\n[ \"$1\" = --cli-json ] || exit 2\n{body}\n"),
+            )
+            .unwrap();
+            crate::paths::set_mode(&bin, 0o700).unwrap();
+        };
+
+        write(
+            r#"echo '{"schema":1,"routes":[{"method":"POST","path":"/v1/brand-new","workload":"novel","generation":false}]}'"#,
+        );
+        let routes = read_workload_routes(&bin, &paths).await;
+        assert_eq!(
+            routes.matches("/v1/brand-new"),
+            Some(("novel", "/v1/brand-new"))
+        );
+        assert_eq!(routes.matches("/v1/chat/completions"), None);
+
+        // Pre-schema-1 engines, and engines that fail, use the pinned table.
+        for body in [r#"echo '{"env":[]}'"#, "exit 1"] {
+            write(body);
+            let routes = read_workload_routes(&bin, &paths).await;
+            assert_eq!(&routes, WorkloadRoutes::pinned(), "{body}");
         }
         fs::remove_dir_all(root).unwrap();
     }
