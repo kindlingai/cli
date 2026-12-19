@@ -571,29 +571,30 @@ async fn two_daemon_cluster() {
     ));
 
     // 1. Both daemons reach Armed and report need_bytes + net inventory.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let s0 = sup0.statuses().await;
-        let s1 = sup1.statuses().await;
-        if s0.first().is_some_and(|s| s.state == InstanceState::Armed)
-            && s1.first().is_some_and(|s| s.state == InstanceState::Armed)
-        {
-            assert!(
-                s0[0].need_bytes.is_some(),
-                "expected need_bytes on Armed rank 0"
-            );
-            assert!(
-                s1[0].need_bytes.is_some(),
-                "expected need_bytes on Armed rank 1"
-            );
-            break;
+    let mut s0 = Vec::new();
+    let mut s1 = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            s0 = sup0.statuses().await;
+            s1 = sup1.statuses().await;
+            if s0.first().is_some_and(|s| s.state == InstanceState::Armed)
+                && s1.first().is_some_and(|s| s.state == InstanceState::Armed)
+            {
+                assert!(
+                    s0[0].need_bytes.is_some(),
+                    "expected need_bytes on Armed rank 0"
+                );
+                assert!(
+                    s1[0].need_bytes.is_some(),
+                    "expected need_bytes on Armed rank 1"
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for Armed: r0={s0:?} r1={s1:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for Armed: r0={s0:?} r1={s1:?}"));
 
     // Verify SyncRequest carried `net` inventory.
     {
@@ -622,26 +623,27 @@ async fn two_daemon_cluster() {
     }
 
     // Wait for rank 0 Running, follower Loading (no endpoint).
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let s0 = sup0.statuses().await;
-        let s1 = sup1.statuses().await;
-        if s0
-            .first()
-            .is_some_and(|s| s.state == InstanceState::Running)
-            && s1
+    let mut s0 = Vec::new();
+    let mut s1 = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            s0 = sup0.statuses().await;
+            s1 = sup1.statuses().await;
+            if s0
                 .first()
-                .is_some_and(|s| s.state == InstanceState::Loading)
-            && follower_pid_file.exists()
-        {
-            break;
+                .is_some_and(|s| s.state == InstanceState::Running)
+                && s1
+                    .first()
+                    .is_some_and(|s| s.state == InstanceState::Loading)
+                && follower_pid_file.exists()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for cluster launch: r0={s0:?} r1={s1:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for cluster launch: r0={s0:?} r1={s1:?}"));
     assert_eq!(sup0.running_endpoints().await.len(), 1);
     assert!(
         sup1.running_endpoints().await.is_empty(),
@@ -657,23 +659,24 @@ async fn two_daemon_cluster() {
     let _ = fs::remove_file(&follower_pid_file);
     assert!(kindling::osproc::kill_pid(follower_pid));
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let s0 = sup0.statuses().await;
-        let s1 = sup1.statuses().await;
-        if s0.first().is_some_and(|s| {
-            s.state == InstanceState::Failed && s.reason == Some(InstanceReason::RankExit)
-        }) && s1.first().is_some_and(|s| {
-            s.state == InstanceState::Failed && s.reason == Some(InstanceReason::RankExit)
-        }) {
-            break;
+    let mut s0 = Vec::new();
+    let mut s1 = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            s0 = sup0.statuses().await;
+            s1 = sup1.statuses().await;
+            if s0.first().is_some_and(|s| {
+                s.state == InstanceState::Failed && s.reason == Some(InstanceReason::RankExit)
+            }) && s1.first().is_some_and(|s| {
+                s.state == InstanceState::Failed && s.reason == Some(InstanceReason::RankExit)
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for rank_exit: r0={s0:?} r1={s1:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for rank_exit: r0={s0:?} r1={s1:?}"));
     // Confirm halted.json persisted need_bytes and no local restart occurs.
     let halted0: Value =
         serde_json::from_str(&fs::read_to_string(paths0.halted_file()).unwrap()).unwrap();
@@ -695,25 +698,26 @@ async fn two_daemon_cluster() {
             entry.1.instances = vec![inst];
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let s0 = sup0.statuses().await;
-        let s1 = sup1.statuses().await;
-        if s0
-            .first()
-            .is_some_and(|s| s.start_seq == 2 && s.state == InstanceState::Running)
-            && s1
+    let mut s0 = Vec::new();
+    let mut s1 = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            s0 = sup0.statuses().await;
+            s1 = sup1.statuses().await;
+            if s0
                 .first()
-                .is_some_and(|s| s.start_seq == 2 && s.state == InstanceState::Loading)
-        {
-            break;
+                .is_some_and(|s| s.start_seq == 2 && s.state == InstanceState::Running)
+                && s1
+                    .first()
+                    .is_some_and(|s| s.start_seq == 2 && s.state == InstanceState::Loading)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for start_seq=2 relaunch: r0={s0:?} r1={s1:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for start_seq=2 relaunch: r0={s0:?} r1={s1:?}"));
 
     let _ = stop_tx.send(true);
     let _ = portal_stop_tx.send(true);
@@ -756,17 +760,20 @@ async fn two_daemon_cluster() {
             ..Default::default()
         })
         .await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let st = sup_miss.statuses().await;
-        if st.first().is_some_and(|s| {
-            s.state == InstanceState::Failed && s.reason == Some(InstanceReason::MissedLaunch)
-        }) {
-            break;
+    let mut st = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            st = sup_miss.statuses().await;
+            if st.first().is_some_and(|s| {
+                s.state == InstanceState::Failed && s.reason == Some(InstanceReason::MissedLaunch)
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(Instant::now() < deadline, "expected missed_launch: {st:?}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected missed_launch: {st:?}"));
 
     // 6. Peer outside local network -> failed / invalid_recipe BEFORE writing recipe.toml.
     let bad_peer_inst = make_instance(
@@ -1046,17 +1053,16 @@ async fn ws_control_wakes() {
     let poke_sent = Instant::now();
     poke_tx.send("sync".to_string()).await.unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        if sync_times.lock().await.len() > before_count {
-            break;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if sync_times.lock().await.len() > before_count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "expected sync within 1 s of WS poke (interval_s=10)"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected sync within 1 s of WS poke (interval_s=10)"));
     assert!(poke_sent.elapsed() < Duration::from_secs(1));
 
     // A 401 machine_revoked poke disconnects WS and stops probing.
@@ -1116,25 +1122,27 @@ async fn realtime_ws_proxy() {
     let http_client = Client::builder().no_proxy().build().unwrap();
 
     // Wait for rt-model to come up.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Ok(resp) = http_client
-            .get(format!("http://127.0.0.1:{proxy_port}/v1/models"))
-            .bearer_auth(api_secret)
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(val) = resp.json::<Value>().await
-            && val["data"].as_array().is_some_and(|a| {
-                a.iter()
-                    .any(|m| m["id"] == "rt-model" && m["realtime"] == true)
-            })
-        {
-            break;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Ok(resp) = http_client
+                .get(format!("http://127.0.0.1:{proxy_port}/v1/models"))
+                .bearer_auth(api_secret)
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<Value>().await
+                && val["data"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|m| m["id"] == "rt-model" && m["realtime"] == true)
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for rt-model");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for rt-model"));
 
     // 1. settings.realtime == false -> 501.
     let r501 = http_client
@@ -1317,37 +1325,39 @@ async fn lan_router_forwards() {
     let client = Client::builder().no_proxy().build().unwrap();
 
     // Wait for both daemons to start their local models.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let ok_a = client
-            .get(format!("http://127.0.0.1:{port_a}/v1/models"))
-            .send()
-            .await
-            .ok()
-            .and_then(|r| r.status().is_success().then_some(r));
-        let ok_b = client
-            .get(format!("http://127.0.0.1:{port_b}/v1/models"))
-            .bearer_auth(fleet_key)
-            .send()
-            .await
-            .ok()
-            .and_then(|r| r.status().is_success().then_some(r));
-        if let (Some(ra), Some(rb)) = (ok_a, ok_b) {
-            let va: Value = ra.json().await.unwrap();
-            let vb: Value = rb.json().await.unwrap();
-            let has_local = va["data"]
-                .as_array()
-                .is_some_and(|arr| arr.iter().any(|m| m["id"] == "local-llm"));
-            let has_remote = vb["data"]
-                .as_array()
-                .is_some_and(|arr| arr.iter().any(|m| m["id"] == "remote-llm"));
-            if has_local && has_remote {
-                break;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let ok_a = client
+                .get(format!("http://127.0.0.1:{port_a}/v1/models"))
+                .send()
+                .await
+                .ok()
+                .and_then(|r| r.status().is_success().then_some(r));
+            let ok_b = client
+                .get(format!("http://127.0.0.1:{port_b}/v1/models"))
+                .bearer_auth(fleet_key)
+                .send()
+                .await
+                .ok()
+                .and_then(|r| r.status().is_success().then_some(r));
+            if let (Some(ra), Some(rb)) = (ok_a, ok_b) {
+                let va: Value = ra.json().await.unwrap();
+                let vb: Value = rb.json().await.unwrap();
+                let has_local = va["data"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|m| m["id"] == "local-llm"));
+                let has_remote = vb["data"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|m| m["id"] == "remote-llm"));
+                if has_local && has_remote {
+                    break;
+                }
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for A and B");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for A and B"));
 
     // 1. A's model list has remote-llm, never off-lan-llm.
     let models_a: Value = client

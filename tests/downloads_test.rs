@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
 
 const REPO: &str = "owner/name";
@@ -133,18 +133,18 @@ impl Rig {
     }
 
     async fn wait_state(&self, rev: &str, want: LocationState) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let got = self.location(rev).await;
-            if got.as_ref().map(|g| g.0) == Some(want) {
-                return;
+        let mut got = None;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                got = self.location(rev).await;
+                if got.as_ref().map(|g| g.0) == Some(want) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {want:?}, last {got:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {want:?}, last {got:?}"));
     }
 
     async fn finish(self) {
@@ -225,25 +225,25 @@ async fn removal_waits_idle() {
         ]),
         BTreeSet::new(),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let inv = rig.mgr.inventory().await;
-        let acks: Vec<_> = inv
-            .entries
-            .iter()
-            .flat_map(|e| &e.locations)
-            .filter(|l| l.state == LocationState::Removed)
-            .filter_map(|l| l.removal_id.clone())
-            .collect();
-        if acks.len() == 2 {
-            break;
+    let mut acks = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let inv = rig.mgr.inventory().await;
+            acks = inv
+                .entries
+                .iter()
+                .flat_map(|e| &e.locations)
+                .filter(|l| l.state == LocationState::Removed)
+                .filter_map(|l| l.removal_id.clone())
+                .collect();
+            if acks.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "missing acknowledgements: {acks:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing acknowledgements: {acks:?}"));
 
     // Removing a revision another pin selects stays blocked.
     rig.mgr.apply(
@@ -299,14 +299,13 @@ async fn unpin_cancels_download() {
         .apply(Some(&[pin("abc123def456", REV, false)]), BTreeSet::new());
     rig.wait_state(REV, LocationState::Downloading).await;
     rig.mgr.apply(Some(&[]), BTreeSet::new());
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while rig.location(REV).await.is_some() {
-        assert!(
-            Instant::now() < deadline,
-            "download kept running after unpin"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while rig.location(REV).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("download kept running after unpin"));
     assert!(!rig.rev_dir(REV).join(".complete").exists());
     rig.finish().await;
 }

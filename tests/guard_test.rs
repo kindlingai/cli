@@ -201,19 +201,23 @@ fn default_settings(headroom_bytes: u64) -> DesiredSettings {
 
 async fn wait_for_port_file(paths: &Paths, instance_id: &str) {
     let port_path = paths.instance_port_file(instance_id);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if let Ok(raw) = fs::read_to_string(&port_path)
-            && raw.trim().parse::<u16>().is_ok_and(|p| p > 0)
-        {
-            return;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(raw) = fs::read_to_string(&port_path)
+                && raw.trim().parse::<u16>().is_ok_and(|p| p > 0)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!(
-        "timed out waiting for fake_tesserax port file {}",
-        port_path.display()
-    );
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "timed out waiting for fake_tesserax port file {}",
+            port_path.display()
+        )
+    });
 }
 
 #[tokio::test]
@@ -458,21 +462,23 @@ async fn crash_visible_backoff() {
     .await;
 
     let mut saw_backoff = false;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let status = &sup.statuses().await[0];
-        if status.state == InstanceState::Running {
-            assert_eq!(status.reason, None);
-            break;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = &sup.statuses().await[0];
+            if status.state == InstanceState::Running {
+                assert_eq!(status.reason, None);
+                break;
+            }
+            if status.reason == Some(InstanceReason::Crashed) {
+                assert_eq!(status.state, InstanceState::Loading);
+                assert!(!paths.halted_file().exists());
+                saw_backoff = true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if status.reason == Some(InstanceReason::Crashed) {
-            assert_eq!(status.state, InstanceState::Loading);
-            assert!(!paths.halted_file().exists());
-            saw_backoff = true;
-        }
-        assert!(Instant::now() < deadline, "retry did not recover");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("retry did not recover"));
     sup.stop_all().await;
     let _ = fs::remove_dir_all(dir);
     assert!(saw_backoff);
@@ -534,23 +540,22 @@ async fn watchdog_stops_newest() {
 
     // Drop below 4 GiB until the newest instance is evicted.
     mem_reader.set(2 * GIB);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let statuses = sup.statuses().await;
-        let newer_st = statuses
-            .iter()
-            .find(|s| s.instance_id == "aaaa33330002")
-            .unwrap();
-        if newer_st.state == InstanceState::Stopped {
-            assert_eq!(newer_st.reason, Some(InstanceReason::LowMemory));
-            break;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let statuses = sup.statuses().await;
+            let newer_st = statuses
+                .iter()
+                .find(|s| s.instance_id == "aaaa33330002")
+                .unwrap();
+            if newer_st.state == InstanceState::Stopped {
+                assert_eq!(newer_st.reason, Some(InstanceReason::LowMemory));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for watchdog to stop newest instance"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for watchdog to stop newest instance"));
 
     // Raise memory immediately so the older instance stays alive.
     mem_reader.set(32 * GIB);
@@ -1075,20 +1080,24 @@ async fn metal_watchdog_oom() {
     .await;
     mem_reader.set(400 * (1u64 << 20)); // 400 MiB < 512 MiB emergency floor
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let statuses = sup.statuses().await;
-        if statuses[0].state == InstanceState::Stopped {
-            assert_eq!(statuses[0].reason, Some(InstanceReason::LowMemory));
-            break;
+    let mut statuses = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            statuses = sup.statuses().await;
+            if statuses[0].state == InstanceState::Stopped {
+                assert_eq!(statuses[0].reason, Some(InstanceReason::LowMemory));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(
-            Instant::now() < deadline,
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
             "timed out waiting for Metal watchdog emergency OOM eviction, got {:?}",
             statuses[0]
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+        )
+    });
 
     let _ = shutdown_tx.send(true);
     let _ = wd_handle.await;
@@ -1137,20 +1146,24 @@ async fn live_fetch_full() {
     })
     .await;
 
-    let deadline = Instant::now() + Duration::from_secs(4);
-    loop {
-        let st = sup.statuses().await;
-        if st[0].state == InstanceState::Failed {
-            assert_eq!(st[0].reason, Some(InstanceReason::DiskFull));
-            break;
+    let mut st = Vec::new();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            st = sup.statuses().await;
+            if st[0].state == InstanceState::Failed {
+                assert_eq!(st[0].reason, Some(InstanceReason::DiskFull));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(
-            Instant::now() < deadline,
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
             "timed out waiting for live DiskFull abort, state={:?}",
             st[0]
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+        )
+    });
 
     assert!(
         started.elapsed() < Duration::from_secs(4),
@@ -1211,20 +1224,22 @@ async fn fetch_total_progress() {
 
     // Observe FetchProgress.total populated from live stderr before fetch completes.
     let mut saw_live_total = false;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        let st = sup.statuses().await;
-        if let Some(ref prog) = st[0].progress
-            && prog.total == 2_000_000_000
-        {
-            saw_live_total = true;
-            break;
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let st = sup.statuses().await;
+            if let Some(ref prog) = st[0].progress
+                && prog.total == 2_000_000_000
+            {
+                saw_live_total = true;
+                break;
+            }
+            if paths.instance_port_file("aaaa88880001").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        if paths.instance_port_file("aaaa88880001").exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await;
     assert!(
         saw_live_total,
         "expected FetchProgress.total to reflect live reported 2.0 GB"
@@ -1767,19 +1782,18 @@ async fn load_progress_health() {
         what: &str,
         mut f: impl FnMut(&kindling::proto::InstanceStatus) -> bool,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let st = sup.statuses().await;
-            if f(&st[0]) {
-                return;
+        let mut st = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                st = sup.statuses().await;
+                if f(&st[0]) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}: {:?}",
-                st[0]
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}: {:?}", st[0]));
     }
 
     // Parent's count shows, unknown child ignored, no name leaks.

@@ -17,7 +17,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -300,81 +300,48 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(10_000);
-        let deadline = Instant::now() + Duration::from_millis(join_ms);
+        let mut peer_streams: Vec<TcpStream> = Vec::new();
+        let (rank_listener, follower_stream) =
+            tokio::time::timeout(Duration::from_millis(join_ms), async {
+                let rank_listener = match TcpListener::bind(&peers[my_rank]).await {
+                    Ok(l) => l,
+                    Err(err) => {
+                        eprintln!("failed to bind peer listener {}: {err}", peers[my_rank]);
+                        std::process::exit(1);
+                    }
+                };
 
-        let rank_listener = match TcpListener::bind(&peers[my_rank]).await {
-            Ok(l) => l,
-            Err(err) => {
-                eprintln!("failed to bind peer listener {}: {err}", peers[my_rank]);
-                std::process::exit(1);
-            }
-        };
-
-        if my_rank != 0
-            && let Some(dir) = &home
-        {
-            fs::write(dir.join("follower.pid"), std::process::id().to_string()).unwrap();
-        }
-        if my_rank == 0 {
-            let (loss_tx, loss_rx) = mpsc::channel::<()>(1);
-            let mut peer_streams: Vec<TcpStream> = Vec::new();
-            for peer_addr in peers.iter().skip(1) {
-                loop {
-                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                if my_rank != 0
+                    && let Some(dir) = &home
+                {
+                    fs::write(dir.join("follower.pid"), std::process::id().to_string()).unwrap();
+                }
+                if my_rank == 0 {
+                    for peer_addr in peers.iter().skip(1) {
+                        loop {
+                            if let Ok(stream) = TcpStream::connect(peer_addr).await {
+                                peer_streams.push(stream);
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                    }
+                    (rank_listener, None)
+                } else {
+                    let Ok((stream, _)) = rank_listener.accept().await else {
                         eprintln!("timed out");
                         std::process::exit(1);
                     };
-                    match tokio::time::timeout(remaining, TcpStream::connect(peer_addr)).await {
-                        Ok(Ok(stream)) => {
-                            peer_streams.push(stream);
-                            break;
-                        }
-                        Ok(Err(_)) => {
-                            let step = Duration::from_millis(25).min(remaining);
-                            if step.is_zero() {
-                                eprintln!("timed out");
-                                std::process::exit(1);
-                            }
-                            tokio::time::sleep(step).await;
-                        }
-                        Err(_) => {
-                            eprintln!("timed out");
-                            std::process::exit(1);
-                        }
-                    }
+                    (rank_listener, Some(stream))
                 }
-            }
-            for mut stream in peer_streams {
-                let tx = loss_tx.clone();
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 64];
-                    loop {
-                        match stream.read(&mut buf).await {
-                            Ok(0) | Err(_) => {
-                                let _ = tx.send(()).await;
-                                break;
-                            }
-                            Ok(_) => {}
-                        }
-                    }
-                });
-            }
-            peer_loss_rx = Some(loss_rx);
-            _rank_listener = Some(rank_listener);
-        } else {
-            // Follower: await rank 0, no HTTP, exit on close/SIGTERM.
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            })
+            .await
+            .unwrap_or_else(|_| {
                 eprintln!("timed out");
                 std::process::exit(1);
-            };
-            let mut stream = match tokio::time::timeout(remaining, rank_listener.accept()).await {
-                Ok(Ok((s, _))) => s,
-                _ => {
-                    eprintln!("timed out");
-                    std::process::exit(1);
-                }
-            };
-
+            });
+        if let Some(mut stream) = follower_stream {
+            // Follower: await rank 0, no HTTP, exit on close/SIGTERM.
             #[cfg(unix)]
             let mut sigterm =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -401,6 +368,25 @@ async fn cmd_serve(recipe_dir: Option<&std::path::Path>, args: &[String]) {
                     }
                 }
             }
+        } else {
+            let (loss_tx, loss_rx) = mpsc::channel::<()>(1);
+            for mut stream in peer_streams {
+                let tx = loss_tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 64];
+                    loop {
+                        match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => {
+                                let _ = tx.send(()).await;
+                                break;
+                            }
+                            Ok(_) => {}
+                        }
+                    }
+                });
+            }
+            peer_loss_rx = Some(loss_rx);
+            _rank_listener = Some(rank_listener);
         }
     }
 

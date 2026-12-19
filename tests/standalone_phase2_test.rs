@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -97,8 +97,7 @@ impl Drop for ChildGuard {
             nix::unistd::Pid::from_raw(self.0.id() as i32),
             nix::sys::signal::Signal::SIGTERM,
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
+        for _ in 0..125 {
             if let Ok(Some(_)) = self.0.try_wait() {
                 return;
             }
@@ -255,10 +254,12 @@ async fn daemon_serve_lifecycle() {
     let mut daemon = ChildGuard(child);
 
     let sock = state_dir.join("control.sock");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !is_socket_reachable(&sock).await {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while !is_socket_reachable(&sock).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert!(
         is_socket_reachable(&sock).await,
         "control.sock did not become reachable"
@@ -300,21 +301,23 @@ async fn daemon_serve_lifecycle() {
     // Wait for OpenAI proxy `/v1/models` to list `standalone-alpha`.
     let http = Client::builder().no_proxy().build().unwrap();
     let models_url = format!("http://127.0.0.1:{proxy_port}/v1/models");
-    let wait_deadline = Instant::now() + Duration::from_secs(15);
     let mut saw_model = false;
-    while Instant::now() < wait_deadline {
-        if let Ok(resp) = http.get(&models_url).send().await
-            && resp.status().is_success()
-            && let Ok(val) = resp.json::<Value>().await
-            && val["data"]
-                .as_array()
-                .is_some_and(|arr| arr.iter().any(|m| m["id"] == "standalone-alpha"))
-        {
-            saw_model = true;
-            break;
+    let _ = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Ok(resp) = http.get(&models_url).send().await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<Value>().await
+                && val["data"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|m| m["id"] == "standalone-alpha"))
+            {
+                saw_model = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await;
     assert!(
         saw_model,
         "standalone-alpha never appeared on OpenAI proxy /v1/models"
@@ -501,10 +504,12 @@ async fn bare_run_compatible() {
     let mut daemon = ChildGuard(child);
 
     let sock = state_dir.join("control.sock");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !is_socket_reachable(&sock).await {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while !is_socket_reachable(&sock).await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
     assert!(is_socket_reachable(&sock).await);
 
     let stop = Command::new(kindling_bin())
@@ -874,8 +879,7 @@ fn profiled_recipe(name: &str) -> String {
 }
 
 fn wait_for_log_line(log: &std::path::Path, needle: &str) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
+    for _ in 0..300 {
         if fs::read_to_string(log).is_ok_and(|t| t.lines().any(|l| l.contains(needle))) {
             return true;
         }

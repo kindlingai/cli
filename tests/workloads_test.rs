@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, watch};
 
@@ -162,24 +162,28 @@ fn fake_probe() -> kindling::machine::MachineProbe {
 async fn wait_for_running_models(proxy_port: u16, expected_models: &[&str]) {
     let client = Client::builder().no_proxy().build().unwrap();
     let url = format!("http://127.0.0.1:{proxy_port}/v1/models");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        if let Ok(resp) = client.get(&url).send().await
-            && resp.status().is_success()
-            && let Ok(val) = resp.json::<Value>().await
-            && let Some(arr) = val.get("data").and_then(|d| d.as_array())
-        {
-            let ids: Vec<&str> = arr
-                .iter()
-                .filter_map(|m| m.get("id").and_then(|i| i.as_str()))
-                .collect();
-            if expected_models.iter().all(|m| ids.contains(m)) {
-                return;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Ok(resp) = client.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<Value>().await
+                && let Some(arr) = val.get("data").and_then(|d| d.as_array())
+            {
+                let ids: Vec<&str> = arr
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(|i| i.as_str()))
+                    .collect();
+                if expected_models.iter().all(|m| ids.contains(m)) {
+                    return;
+                }
             }
+            tokio::time::sleep(Duration::from_millis(75)).await;
         }
-        tokio::time::sleep(Duration::from_millis(75)).await;
-    }
-    panic!("timed out waiting for models {expected_models:?} on port {proxy_port}");
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("timed out waiting for models {expected_models:?} on port {proxy_port}")
+    });
 }
 
 fn build_multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
@@ -892,26 +896,28 @@ async fn usage_before_rollover() {
     assert_eq!(resp.status(), 200);
     let _ = resp.text().await.unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(6);
     let mut saw_live_bucket = false;
-    while Instant::now() < deadline {
-        let syncs = received_syncs.lock().await;
-        if syncs.iter().any(|s| {
-            s.buckets.iter().any(|b| {
-                b.instance_id == "live00000001"
-                    && b.prompt_tokens == 12
-                    && b.generation_tokens == 24
-                    && b.routes
-                        .iter()
-                        .any(|r| r.route == "/v1/chat/completions" && r.r2xx == 1)
-            })
-        }) {
-            saw_live_bucket = true;
-            break;
+    let _ = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let syncs = received_syncs.lock().await;
+            if syncs.iter().any(|s| {
+                s.buckets.iter().any(|b| {
+                    b.instance_id == "live00000001"
+                        && b.prompt_tokens == 12
+                        && b.generation_tokens == 24
+                        && b.routes
+                            .iter()
+                            .any(|r| r.route == "/v1/chat/completions" && r.r2xx == 1)
+                })
+            }) {
+                saw_live_bucket = true;
+                break;
+            }
+            drop(syncs);
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        drop(syncs);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await;
     assert!(
         saw_live_bucket,
         "expected FakePortal to receive live in-progress usage bucket over agent sync"
@@ -919,13 +925,15 @@ async fn usage_before_rollover() {
 
     // An idle sync must not resend the bucket.
     let count_before = received_syncs.lock().await.len();
-    let idle_deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < idle_deadline {
-        if received_syncs.lock().await.len() > count_before {
-            break;
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if received_syncs.lock().await.len() > count_before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await;
     {
         let syncs = received_syncs.lock().await;
         assert!(syncs.len() > count_before, "expected follow-up idle sync");

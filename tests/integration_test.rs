@@ -328,8 +328,7 @@ impl DaemonProc {
                 nix::sys::signal::Signal::SIGTERM,
             );
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
+        for _ in 0..200 {
             if let Ok(Some(_)) = self.child.try_wait() {
                 return;
             }
@@ -389,24 +388,28 @@ fn sample_instance(id: &str, name: &str, start_seq: u64) -> DesiredInstance {
 
 async fn wait_for_models(client: &Client, proxy_port: u16, expected_models: &[&str]) {
     let url = format!("http://127.0.0.1:{proxy_port}/v1/models");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        if let Ok(resp) = client.get(&url).send().await
-            && resp.status().is_success()
-            && let Ok(val) = resp.json::<Value>().await
-            && let Some(arr) = val.get("data").and_then(|d| d.as_array())
-        {
-            let ids: Vec<&str> = arr
-                .iter()
-                .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
-                .collect();
-            if expected_models.iter().all(|m| ids.contains(m)) {
-                return;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(resp) = client.get(&url).send().await
+                && resp.status().is_success()
+                && let Ok(val) = resp.json::<Value>().await
+                && let Some(arr) = val.get("data").and_then(|d| d.as_array())
+            {
+                let ids: Vec<&str> = arr
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+                    .collect();
+                if expected_models.iter().all(|m| ids.contains(m)) {
+                    return;
+                }
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("timed out waiting for models {expected_models:?} on port {proxy_port}");
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("timed out waiting for models {expected_models:?} on port {proxy_port}")
+    });
 }
 
 #[test]
@@ -960,10 +963,12 @@ async fn canary_never_leaks() {
     let _ = resp.text().await;
 
     // Wait for at least one sync after the canary request.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && portal.sync_count().await <= sync_before {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while portal.sync_count().await <= sync_before {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
     assert!(portal.sync_count().await > sync_before);
 
     let payloads = portal.sync_payloads().await;
@@ -1087,13 +1092,15 @@ async fn revocation_wipes_state() {
     // Revoke machine on portal.
     portal.set_revoked(true).await;
 
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        if !state_dir.join("token").exists() && !state_dir.join("desired.json").exists() {
-            break;
+    let _ = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if !state_dir.join("token").exists() && !state_dir.join("desired.json").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await;
 
     assert!(
         !state_dir.join("token").exists(),
