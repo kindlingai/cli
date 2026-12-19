@@ -167,10 +167,8 @@ struct CliDeviceCodeResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct CampfireKeyResponse {
+pub(crate) struct CampfireKeyResponse {
     pub key: String,
-    #[serde(default)]
-    pub prefix: Option<String>,
     #[serde(default)]
     pub handle: Option<String>,
 }
@@ -908,7 +906,7 @@ pub(crate) async fn build_whoami_report(
 }
 
 mod instances;
-pub use instances::*;
+pub(crate) use instances::*;
 
 #[cfg(test)]
 mod auth_cli_test;
