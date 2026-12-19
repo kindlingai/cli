@@ -423,3 +423,21 @@ pub async fn empty_manifest(
     ]))
     .await
 }
+
+#[cfg(unix)]
+pub async fn stable_server() -> (Client, String, ReleaseKeyring, tokio::task::JoinHandle<()>) {
+    let (key, ring) = signing_keys(93);
+    let mut routes = BTreeMap::new();
+    sign_channel(&mut routes, &key, (COMPONENT_TESSERAX, "0.7.0"));
+    routes
+        .get_mut("/dl/components/tesserax/stable.json.sig")
+        .unwrap()
+        .push(b'\n');
+    let (url, server) = spawn_mock_server(routes).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap();
+    (client, url, ring, server)
+}

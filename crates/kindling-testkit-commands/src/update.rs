@@ -96,14 +96,6 @@ fn sign_bytes(key: &SigningKey, payload: &[u8]) -> String {
     format!("{}\n", STANDARD.encode(sig.to_bytes()))
 }
 
-async fn spawn_mock_http(
-    routes: BTreeMap<String, Vec<u8>>,
-) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    (format!("http://{addr}"), serve_updates(listener, routes))
-}
-
 fn serve_updates(
     listener: tokio::net::TcpListener,
     routes: BTreeMap<String, Vec<u8>>,
@@ -189,7 +181,6 @@ fn build_tesserax_routes(
 use kindling_commands::update::{
     CliUpdateOutcome, apply_verified_update, release_keyring, run_cli_update, watch_with_origin,
 };
-use kindling_components::components::ComponentChannelPointer;
 
 pub struct Package {
     pub paths: Paths,
@@ -299,16 +290,7 @@ pub fn brew_watcher(
     tokio::task::JoinHandle<()>,
 ) {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let metrics = MetricsStore::new();
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        paths.tesserax_bin(),
-        "0.6.11".to_string(),
-        true,
-        0,
-        false,
-        metrics,
-    );
+    let supervisor = update_supervisor(paths);
     let idle = IdleTracker::new();
     let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
         version: "0.3.0".to_string(),
@@ -337,31 +319,6 @@ pub fn brew_watcher(
     (_update_tx, shutdown_tx, shutdown_rx, watcher)
 }
 
-pub async fn stable_server() -> (String, ReleaseKeyring, tokio::task::JoinHandle<()>) {
-    let key = SigningKey::from_bytes(&[93u8; 32]);
-    let pubkey = ReleaseKeyring::from_ed25519(key.verifying_key().to_bytes());
-
-    let stable_ptr = serde_json::to_vec(&ComponentChannelPointer {
-        name: COMPONENT_TESSERAX.to_string(),
-        version: "0.7.0".to_string(),
-    })
-    .unwrap();
-    let stable_sig = sign_bytes(&key, &stable_ptr);
-
-    let mut routes = BTreeMap::new();
-    routes.insert(
-        "/dl/components/tesserax/stable.json".to_string(),
-        stable_ptr,
-    );
-    routes.insert(
-        "/dl/components/tesserax/stable.json.sig".to_string(),
-        stable_sig.into_bytes(),
-    );
-
-    let (base_url, server) = spawn_mock_http(routes).await;
-    (base_url, pubkey, server)
-}
-
 pub const FAKE_BIN: &[u8] = b"#!/bin/sh\necho tesserax-0.7.0\n";
 
 pub async fn engine_server(
@@ -383,4 +340,72 @@ pub fn directive(now: bool) -> Option<UpdateSpec> {
         channel: Some("stable".into()),
         tesserax_version: None,
     })
+}
+
+fn update_supervisor(paths: &Paths) -> Arc<Supervisor> {
+    let metrics = MetricsStore::new();
+    Supervisor::new(
+        paths.clone(),
+        paths.tesserax_bin(),
+        "0.6.11".to_string(),
+        true,
+        0,
+        false,
+        metrics,
+    )
+}
+
+pub struct EngineWatcher {
+    _updates: watch::Sender<Option<UpdateSpec>>,
+    pub shutdown: watch::Receiver<bool>,
+    pub task: tokio::task::JoinHandle<()>,
+    pub busy: Option<kindling_daemon::proxy::InFlightGuard>,
+}
+
+pub fn engine_watcher(
+    paths: &Paths,
+    base_url: &str,
+    pubkey: ReleaseKeyring,
+    origin: InstallOrigin,
+    (platform, backend): (&str, &str),
+    (version, now): (&str, bool),
+    (window_ms, poll_ms): (u64, u64),
+) -> EngineWatcher {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let supervisor = update_supervisor(paths);
+    let idle = IdleTracker::new();
+    let busy_guard = (!now).then(|| idle.begin());
+    let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
+        version: version.to_string(),
+        now,
+        channel: Some("stable".to_string()),
+        tesserax_version: Some("0.7.0".to_string()),
+    }));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let watcher = tokio::spawn(kindling_commands::update::run_update_watcher_full(
+        client,
+        base_url.to_string(),
+        paths.clone(),
+        origin,
+        backend.to_string(),
+        "0.6.11".to_string(),
+        Some(platform.to_string()),
+        Arc::clone(&supervisor),
+        idle,
+        pubkey,
+        "0.2.0".to_string(),
+        Duration::from_millis(window_ms),
+        Duration::from_millis(poll_ms),
+        update_rx,
+        shutdown_tx,
+        shutdown_rx.clone(),
+    ));
+
+    EngineWatcher {
+        _updates: _update_tx,
+        shutdown: shutdown_rx,
+        task: watcher,
+        busy: busy_guard,
+    }
 }

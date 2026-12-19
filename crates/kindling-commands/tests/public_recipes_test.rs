@@ -1,8 +1,12 @@
 //! Public recipes consumption: docs/internals.md#tests-public-recipes
-use kindling_commands::recipes_cli::{ListFilters, filter_recipes, find_recipe, parse_index};
+use kindling_commands::recipes_cli::*;
 use kindling_core::recipe::{validate_profile_choice, validate_recipe};
 use kindling_testkit_commands::recipes::*;
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[tokio::test]
 async fn tiers_stay_separate() {
@@ -83,7 +87,11 @@ async fn profiles_survive_flattening() {
         let limit = &p[name]["serve"]["max_model_len"];
         assert_eq!(limit.as_integer(), Some(262144), "{name}");
     }
-    let (tied, stringly) = invalid_filters(&raw);
+    let tied = raw.replace(
+        "filter = { min_host_gib = 56.0, arch = \"sm_120*\" }",
+        "filter = { min_host_gib = 88.0 }",
+    );
+    let stringly = raw.replace("min_host_gib = 56.0,", "min_host_gib = \"56\",");
     let err = validate_recipe(&tied).unwrap_err().message;
     assert!(
         err.contains("`ctx256k` and `full`") || err.contains("`full` and `ctx256k`"),
@@ -115,10 +123,8 @@ fn corpus_consumer_contract() {
     assert_index_consistent(&root, &index);
 }
 
-use kindling_commands::recipes_cli::RecipeIndex;
-use std::path::Path;
 /// Index invariants consumers rely on, on the public format.
-pub fn index_problems(root: &Path, index: &RecipeIndex) -> Vec<String> {
+fn index_problems(root: &Path, index: &RecipeIndex) -> Vec<String> {
     let mut failures = Vec::new();
     let mut seen_ids = BTreeSet::new();
     let mut seen_paths = BTreeSet::new();
@@ -132,24 +138,22 @@ pub fn index_problems(root: &Path, index: &RecipeIndex) -> Vec<String> {
         if !["stable", "experimental", "wip", "external", "retired"].contains(&e.status.as_str()) {
             failures.push(format!("{}: unknown status `{}`", e.id, e.status));
         }
-        match (find_recipe(index, &e.id), find_recipe(index, &e.path)) {
-            (Ok(a), Ok(b)) if a.id == e.id && b.id == e.id => {}
-            _ => failures.push(format!(
+        let resolves = |key: &str| find_recipe(index, key).is_ok_and(|x| x.id == e.id);
+        if !resolves(&e.id) || !resolves(&e.path) {
+            failures.push(format!(
                 "{}: id/path do not resolve back to the entry",
                 e.id
-            )),
+            ));
         }
         if e.kindling.as_ref().and_then(|k| k.get("tessera")).is_none() {
             continue;
         }
         let file = root.join(&e.path).join("recipe.toml");
-        match fs::read_to_string(&file) {
-            Ok(text) => {
-                if let Err(err) = validate_recipe(&text) {
-                    failures.push(format!("{}: {}", file.display(), err.message));
-                }
-            }
-            Err(err) => failures.push(format!("{}: {err}", file.display())),
+        let parsed = fs::read_to_string(&file)
+            .map_err(|err| err.to_string())
+            .and_then(|raw| validate_recipe(&raw).map_err(|e| e.message));
+        if let Err(err) = parsed {
+            failures.push(format!("{}: {err}", file.display()));
         }
     }
     // Overlapping automatic picks would leave `kindling:<model>` ambiguous.
@@ -183,23 +187,23 @@ pub fn index_problems(root: &Path, index: &RecipeIndex) -> Vec<String> {
     failures
 }
 
-pub fn assert_index_consistent(root: &Path, index: &RecipeIndex) {
+fn assert_index_consistent(root: &Path, index: &RecipeIndex) {
     let failures = index_problems(root, index);
+    let errors = failures.join("\n");
     assert!(
         failures.is_empty(),
-        "{} problems:\n{}",
-        failures.len(),
-        failures.join("\n")
+        "{} problems:\n{errors}",
+        failures.len()
     );
 }
 
-pub const QWEN: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx5090";
+const QWEN: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx5090";
 
-pub const MANUAL: &str = "qwen4-35b-a3b-exlr8-small-tessera-1x-rtx5090";
+const MANUAL: &str = "qwen4-35b-a3b-exlr8-small-tessera-1x-rtx5090";
 
-pub const AMPERE: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx3090";
+const AMPERE: &str = "qwen4-35b-a3b-exlr8-tessera-1x-rtx3090";
 
-pub const TIERS: [(&str, &str, u32, u32); 2] = [
+const TIERS: [(&str, &str, u32, u32); 2] = [
     (
         "kimi-k3.1-pro-exlr8-tessera-3x-spark",
         "kimi-k3.1-pro/dgx-spark/3x/exlr8-tessera",
@@ -213,14 +217,3 @@ pub const TIERS: [(&str, &str, u32, u32); 2] = [
         6,
     ),
 ];
-
-pub fn invalid_filters(raw: &str) -> (String, String) {
-    let tied = raw.replace(
-        "filter = { min_host_gib = 56.0, arch = \"sm_120*\" }",
-        "filter = { min_host_gib = 88.0 }",
-    );
-    let stringly = raw.replace("min_host_gib = 56.0,", "min_host_gib = \"56\",");
-    (tied, stringly)
-}
-
-use kindling_commands::recipes_cli::RecipeEntry;

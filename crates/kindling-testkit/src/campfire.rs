@@ -95,7 +95,7 @@ impl PauseClock for FakeClock {
     }
 }
 
-pub async fn spawn_mock_http<F>(handler: F) -> (SocketAddr, tokio::task::JoinHandle<()>)
+async fn spawn_mock_http<F>(handler: F) -> (SocketAddr, tokio::task::JoinHandle<()>)
 where
     F: Fn(Method, String, Option<String>, Vec<u8>) -> (StatusCode, Value) + Send + Sync + 'static,
 {

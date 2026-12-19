@@ -46,13 +46,9 @@ async fn flags_unreadable_token() {
 fn old_systemd_advice() {
     let path = PathBuf::from("/etc/systemd/system/kindling.service");
     let files = [(path.clone(), "[Service]\nRestartSteps=10\n".to_string())];
-    for version in [
-        "systemd 254",
-        "systemd 255",
-        "systemd abc",
-        "systemd +249",
-        "",
-    ] {
+    let newer = ["systemd 254", "systemd 255"];
+    let invalid = ["systemd abc", "systemd +249", ""];
+    for version in newer.into_iter().chain(invalid) {
         assert!(restart_backoff_tip_for(InstallMode::System, &files, version).is_none());
     }
     let version = "systemd 249 (249.11-0ubuntu3.12)\n+PAM\n";
@@ -80,17 +76,10 @@ fn repair_backs_up() {
         .strip_suffix(" && systemctl --user daemon-reload")
         .unwrap();
     assert!(!repair.contains("sudo"));
-    assert!(
-        std::process::Command::new("sh")
-            .args(["-c", repair])
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(
-        fs::read_to_string(unit).unwrap(),
-        "[Service]\nRestartSec=2\n"
-    );
+    let mut shell = std::process::Command::new("sh");
+    assert!(shell.args(["-c", repair]).status().unwrap().success());
+    let repaired = fs::read_to_string(unit).unwrap();
+    assert_eq!(repaired, "[Service]\nRestartSec=2\n");
     assert_eq!(fs::read_to_string(dropin).unwrap(), "[Service]\n# mine\n");
     for (path, original) in files {
         assert_eq!(backup(&dir, &path), original);
@@ -111,9 +100,6 @@ fn tip_names_user() {
     let user = system_user_name();
     let token = Path::new("/var/lib/kindling").join("token");
     assert!(tip.message.contains(&format!("not owned by {user}")));
-    assert!(
-        tip.remediation
-            .unwrap()
-            .contains(&format!("sudo chown {user}:{user} {}", token.display()))
-    );
+    let command = format!("sudo chown {user}:{user} {}", token.display());
+    assert!(tip.remediation.unwrap().contains(&command));
 }

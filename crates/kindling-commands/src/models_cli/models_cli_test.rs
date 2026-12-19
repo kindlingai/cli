@@ -32,9 +32,7 @@ fn lists_and_removes() {
 fn token_enforces_0600() {
     let (dir, paths) = temp_paths("hf-token");
 
-    let st0 = hf_token_status(&paths);
-    assert!(!st0.configured);
-
+    assert!(!hf_token_status(&paths).configured);
     let token_path = set_hf_token(&paths, "hf_secret_1234567890").unwrap();
     assert_eq!(token_path, paths.hf_token_file());
     let mode = fs::metadata(&token_path).unwrap().permissions().mode() & 0o777;
@@ -97,11 +95,7 @@ fn unreadable_is_configured() {
 #[test]
 fn normalizes_weights_dir() {
     let (dir, paths) = temp_paths("weights-dir");
-    let external = dir.join("existing-tessera");
-    let hf_repo = external.join("hf").join("kindlingai").join("qwen4-test");
-    fs::create_dir_all(&hf_repo).unwrap();
-    fs::write(hf_repo.join("model.safetensors"), vec![7u8; 1024]).unwrap();
-
+    let external = kindling_testkit_commands::external_weights(&dir);
     let st0 = weights_dir_status(&paths);
     assert!(!st0.custom);
     assert_eq!(st0.source, "default");

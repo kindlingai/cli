@@ -1,25 +1,13 @@
 use super::*;
 use crate::local_state::load_local_config;
 use crate::proto::GIB;
+#[cfg(unix)]
+use kindling_testkit::assets::mode_of;
 use kindling_testkit_commands::{sample_recipe, start_control, temp_paths};
 
 fn add(id: Option<&str>, name: &str) -> AddInstanceRequest {
-    AddInstanceRequest {
-        id: id.map(str::to_owned),
-        model_name: name.into(),
-        recipe_source: None,
-        recipe_toml: sample_recipe(name),
-        workload: None,
-        profile: None,
-        budget_bytes: None,
-        disk_bytes: None,
-        gated: false,
-        knobs: InstanceKnobs::default(),
-        bind: None,
-        port: None,
-        p2p: None,
-        p2p_seed: None,
-    }
+    serde_json::from_value(json!({"id":id, "model_name":name, "recipe_toml":sample_recipe(name)}))
+        .unwrap()
 }
 #[tokio::test]
 async fn socket_serves_commands() {
@@ -27,11 +15,7 @@ async fn socket_serves_commands() {
     let (sock, shutdown_tx, server) = start_control(&dir, &paths).await;
     assert!(is_socket_reachable(&sock).await);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
+    assert_eq!(mode_of(&sock), 0o600);
     let status = client_get_status(&sock).await.unwrap();
     assert_eq!(status.mode, "standalone");
     assert!(!status.linked);
@@ -93,26 +77,17 @@ async fn socket_serves_commands() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("Portal"));
-    let hf0 = get_token_status(&sock).await.unwrap();
-    assert!(!hf0.configured);
+    assert!(!get_token_status(&sock).await.unwrap().configured);
     let hf_set = client_set_hf_token(&sock, "hf_control_secret_9876543210")
         .await
         .unwrap();
     assert!(hf_set.configured);
     assert_eq!(hf_set.path, paths.hf_token_file());
-    assert!(
-        !hf_set
-            .preview
-            .as_deref()
-            .unwrap_or("")
-            .contains("9876543210")
-    );
-    let hf1 = get_token_status(&sock).await.unwrap();
-    assert!(hf1.configured);
-    let hf_cleared = client_clear_hf_token(&sock).await.unwrap();
-    assert!(hf_cleared.removed);
-    let hf_cleared_again = client_clear_hf_token(&sock).await.unwrap();
-    assert!(!hf_cleared_again.removed);
+    let preview = hf_set.preview.as_deref().unwrap_or("");
+    assert!(!preview.contains("9876543210"));
+    assert!(get_token_status(&sock).await.unwrap().configured);
+    assert!(client_clear_hf_token(&sock).await.unwrap().removed);
+    assert!(!client_clear_hf_token(&sock).await.unwrap().removed);
     assert!(!get_token_status(&sock).await.unwrap().configured);
 
     let _ = shutdown_tx.send(true);
@@ -131,12 +106,7 @@ async fn system_socket_auth() {
     let paths = Paths::with_root(dir.clone(), InstallMode::System);
     paths.ensure_layout().unwrap();
     let (sock, shutdown_tx, server) = start_control(&dir, &paths).await;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o666);
-    }
+    assert_eq!(mode_of(&sock), 0o666);
     let hf = get_token_status(&sock).await.unwrap();
     assert!(!hf.configured);
 

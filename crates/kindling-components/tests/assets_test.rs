@@ -237,15 +237,9 @@ async fn accepts_mldsa87_signatures() {
     let payload = b"#!/bin/sh\necho pq-component\n";
     let (url, server) = pq_channel(&seed, payload).await;
     let client = Client::builder().no_proxy().build().unwrap();
-    let bin = install(
-        &client,
-        &url,
-        &paths,
-        &ring,
-        (COMPONENT_TESSERAX, "latest"),
-        ("linux-x64", "cuda"),
-    )
-    .await;
+    let spec = (COMPONENT_TESSERAX, "latest");
+    let target = ("linux-x64", "cuda");
+    let bin = install(&client, &url, &paths, &ring, spec, target).await;
     assert_eq!(fs::read(bin).unwrap(), payload);
     let checks = verify_components(&paths, &ring);
     assert_eq!(checks.len(), 1);
@@ -320,7 +314,7 @@ pub async fn assert_rejected(
     backend: &str,
     unsupported: bool,
 ) {
-    let err = ensure_with_config(
+    let result = ensure_with_config(
         client,
         base_url,
         paths,
@@ -329,9 +323,8 @@ pub async fn assert_rejected(
         backend,
         "linux-x64",
         pubkey,
-    )
-    .await
-    .unwrap_err();
+    );
+    let err = result.await.unwrap_err();
     assert_eq!(
         err.is_unsupported(),
         unsupported,
@@ -354,4 +347,21 @@ fn has_any_installed_file(dir: &std::path::Path) -> bool {
         }
     }
     false
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn channel_offline_fallback() {
+    let (client, base, ring, server) = stable_server().await;
+    let fallback = kindling_components::tesserax_version();
+    for (url, channel, want) in [
+        (base.as_str(), "stable", "0.7.0"),
+        (&base, "canary", "0.7.0"),
+        ("http://127.0.0.1:9", "stable", fallback),
+    ] {
+        let name = COMPONENT_TESSERAX;
+        let v = component_channel_fallback(&client, url, name, channel, fallback, &ring).await;
+        assert_eq!(v, want);
+    }
+    server.abort();
 }

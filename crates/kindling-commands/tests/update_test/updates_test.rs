@@ -98,13 +98,10 @@ fn requires_kindling_binary() {
 #[tokio::test]
 async fn prints_without_mutating() {
     let (root, paths) = state_with_versions("origin-update", &["0.2.0"], "0.2.0");
+    use InstallOrigin::{Homebrew, Npm};
     for (origin, platform, upgrade_command) in [
-        (
-            InstallOrigin::Homebrew,
-            "darwin-arm64",
-            HOMEBREW_UPGRADE_CMD,
-        ),
-        (InstallOrigin::Npm, "linux-x64", NPM_UPGRADE_CMD),
+        (Homebrew, "darwin-arm64", HOMEBREW_UPGRADE_CMD),
+        (Npm, "linux-x64", NPM_UPGRADE_CMD),
     ] {
         let outcome = package_update(&paths, origin, platform).await;
         let expected = CliUpdateOutcome::PackageManager {
@@ -127,9 +124,8 @@ async fn watcher_skips_replace() {
     assert!(!*rx.borrow());
     current_link(&paths, "0.2.0");
     let _ = tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .unwrap();
+    let timeout = Duration::from_secs(2);
+    let _ = tokio::time::timeout(timeout, task).await.unwrap();
     let _ = fs::remove_dir_all(root);
 }
 #[tokio::test]
@@ -148,19 +144,13 @@ async fn idle_wait_wakes() {
     });
 
     let start = Instant::now();
-    let ready = wait_until_idle(
-        &idle,
-        Duration::from_millis(80),
-        Duration::from_millis(20),
-        &mut update_rx,
-        &mut shutdown_rx,
-    )
-    .await;
+    let ms = Duration::from_millis;
+    let ready = wait_until_idle(&idle, ms(80), ms(20), &mut update_rx, &mut shutdown_rx).await;
     let _ = release_task.await;
     assert!(ready);
     assert!(
-        start.elapsed() >= Duration::from_millis(120),
-        "expected wait_until_idle to wait past active request + idle window, elapsed {:?}",
+        start.elapsed() >= ms(120),
+        "idle wait took {:?}",
         start.elapsed()
     );
 
@@ -171,14 +161,9 @@ async fn idle_wait_wakes() {
         let _ = update_tx.send(directive(true));
     });
     let t0 = Instant::now();
-    let ready2 = wait_until_idle(
-        &idle,
-        Duration::from_secs(600),
-        Duration::from_secs(5),
-        &mut update_rx2,
-        &mut shutdown_rx,
-    )
-    .await;
+    let secs = Duration::from_secs;
+    let ready2 =
+        wait_until_idle(&idle, secs(600), secs(5), &mut update_rx2, &mut shutdown_rx).await;
     let _ = wake_task.await;
     assert!(!ready2, "directive change should interrupt long idle wait");
     assert!(t0.elapsed() < Duration::from_secs(1));
@@ -194,16 +179,9 @@ async fn updates_managed_tesserax() {
         ("tesserax-npm", InstallOrigin::Npm),
     ] {
         let (root, p) = state_with_versions(label, &["0.2.0"], "0.2.0");
-        watch_tesserax(
-            &p,
-            &url,
-            ring.clone(),
-            origin,
-            target,
-            ("0.3.0", true),
-            (10, 5),
-        )
-        .await;
+        let update = ("0.3.0", true);
+        let watcher = engine_watcher(&p, &url, ring.clone(), origin, target, update, (10, 5));
+        expect_restart(watcher).await;
         current_link(&p, "0.2.0");
         let current = read_component_current_version(&p, COMPONENT_TESSERAX);
         assert_eq!(current.as_deref(), Some("0.7.0"));
@@ -221,94 +199,51 @@ async fn tesserax_waits_idle() {
     let (url, ring, server) = engine_server(92, target).await;
     let (root, p) = state_with_versions("tesserax-self", &["0.2.0"], "0.2.0");
     let origin = InstallOrigin::SelfManaged;
-    watch_tesserax(&p, &url, ring, origin, target, ("0.2.0", false), (60, 15)).await;
+    let watcher = engine_watcher(&p, &url, ring, origin, target, ("0.2.0", false), (60, 15));
+    expect_restart(watcher).await;
     let current = read_component_current_version(&p, COMPONENT_TESSERAX);
     assert_eq!(current.as_deref(), Some("0.7.0"));
     let _ = fs::remove_dir_all(root);
     server.abort();
 }
 
-#[tokio::test]
-async fn channel_offline_fallback() {
-    let (base, ring, server) = stable_server().await;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap();
-
-    let fallback = tesserax_version();
-    for (url, channel, want) in [
-        (base.as_str(), "stable", "0.7.0"),
-        (&base, "canary", "0.7.0"),
-        ("http://127.0.0.1:9", "stable", fallback),
-    ] {
-        let v =
-            component_channel_fallback(&client, url, COMPONENT_TESSERAX, channel, fallback, &ring)
-                .await;
-        assert_eq!(v, want);
-    }
-    server.abort();
-}
 #[test]
 fn mldsa87_key_rotation() {
     let (root, paths) = state_with_versions("mldsa87", &["0.3.3"], "0.3.3");
-    let ed_key = SigningKey::from_bytes(&[10u8; 32]);
-    let seed1 = [0x11u8; 32];
-    let seed2 = [0x22u8; 32];
-    let attacker_seed = [0x99u8; 32];
-
+    let (seed1, seed2, attacker_seed) = ([0x11; 32], [0x22; 32], [0x99; 32]);
+    let ed_key = SigningKey::from_bytes(&[10; 32]);
     let pub1 = derive_mldsa87_pubkey(&seed1);
-    let pub2 = derive_mldsa87_pubkey(&seed2);
-
     let bridge_keyring = ReleaseKeyring {
-        mldsa87: vec![pub1.clone(), pub2],
+        mldsa87: vec![pub1.clone(), derive_mldsa87_pubkey(&seed2)],
         ed25519: vec![ed_key.verifying_key().to_bytes()],
     };
-
     let tarball = make_tarball(&[("kindling", b"#!/bin/sh\necho kindling-0.4.0\n")]);
     let manifest = make_manifest("0.4.0", "linux-x64", &sha256_hex(&tarball));
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-
+    let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
     let (ed_bytes, ed_sig) = sign_manifest(&ed_key, &manifest);
-    assert_eq!(
-        verify_manifest_signature(&ed_bytes, &ed_sig, &bridge_keyring).unwrap(),
-        SignatureAlgorithm::Ed25519
-    );
-
-    let sig1 = sign_manifest_mldsa87(&seed1, &manifest_bytes);
-    assert_eq!(
-        verify_manifest_signature(&manifest_bytes, &sig1, &bridge_keyring).unwrap(),
-        SignatureAlgorithm::MlDsa87
-    );
-
-    let sig2 = sign_manifest_mldsa87(&seed2, &manifest_bytes);
-    assert_eq!(
-        verify_manifest_signature(&manifest_bytes, &sig2, &bridge_keyring).unwrap(),
-        SignatureAlgorithm::MlDsa87
-    );
-
-    let bad_sig = sign_manifest_mldsa87(&attacker_seed, &manifest_bytes);
-    assert!(verify_manifest_signature(&manifest_bytes, &bad_sig, &bridge_keyring).is_err());
-
-    let mut tampered = manifest_bytes.clone();
+    let sig1 = sign_manifest_mldsa87(&seed1, &bytes);
+    let sig2 = sign_manifest_mldsa87(&seed2, &bytes);
+    use SignatureAlgorithm::{Ed25519, MlDsa87};
+    for (data, sig, algorithm) in [
+        (&ed_bytes, &ed_sig, Ed25519),
+        (&bytes, &sig1, MlDsa87),
+        (&bytes, &sig2, MlDsa87),
+    ] {
+        let verified = verify_manifest_signature(data, sig, &bridge_keyring).unwrap();
+        assert_eq!(verified, algorithm);
+    }
+    let bad_sig = sign_manifest_mldsa87(&attacker_seed, &bytes);
+    assert!(verify_manifest_signature(&bytes, &bad_sig, &bridge_keyring).is_err());
+    let mut tampered = bytes.clone();
     tampered.push(b' ');
     assert!(verify_manifest_signature(&tampered, &sig1, &bridge_keyring).is_err());
 
     let pqc_only = ReleaseKeyring::from_mldsa87(vec![pub1]);
     assert!(verify_manifest_signature(&ed_bytes, &ed_sig, &pqc_only).is_err());
 
-    let applied = apply_verified_update(
-        &paths,
-        &manifest_bytes,
-        &sig1,
-        &pqc_only,
-        "0.4.0",
-        "0.3.3",
-        "linux-x64",
-        &tarball,
-    )
-    .expect("ML-DSA-87 signed update must succeed");
+    let (next, old, os) = ("0.4.0", "0.3.3", "linux-x64");
+    let applied = apply_verified_update(&paths, &bytes, &sig1, &pqc_only, next, old, os, &tarball)
+        .expect("ML-DSA-87 signed update must succeed");
     assert_eq!(applied.version, "0.4.0");
     current_link(&paths, "0.4.0");
     let _ = fs::remove_dir_all(root);

@@ -256,3 +256,11 @@ pub fn backup(dir: &Path, path: &Path) -> String {
         .unwrap();
     fs::read_to_string(backup).unwrap()
 }
+
+pub fn external_weights(dir: &Path) -> PathBuf {
+    let external = dir.join("existing-tessera");
+    let hf_repo = external.join("hf").join("kindlingai").join("qwen4-test");
+    fs::create_dir_all(&hf_repo).unwrap();
+    fs::write(hf_repo.join("model.safetensors"), vec![7u8; 1024]).unwrap();
+    external
+}

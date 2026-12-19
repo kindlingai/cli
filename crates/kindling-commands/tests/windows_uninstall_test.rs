@@ -37,20 +37,13 @@ fn plan_removes_task() {
 
 #[test]
 fn plan_escapes_quotes() {
-    let plan = build_plan(
-        &windows_env(),
-        InstallMode::User,
-        Some(PathBuf::from("it's")),
-        false,
-    )
-    .unwrap();
-    assert!(plan.post_remove_commands[0].args[2].contains("$d='it''s\\current';"));
-    let plan = build_plan(
-        &windows_env(),
-        InstallMode::User,
-        Some(PathBuf::from("O\u{2019}Brien")),
-        false,
-    )
-    .unwrap();
-    assert!(plan.post_remove_commands[0].args[2].contains("$d='O\u{2019}\u{2019}Brien\\current';"));
+    for (input, escaped) in [
+        ("it's", "it''s"),
+        ("O\u{2019}Brien", "O\u{2019}\u{2019}Brien"),
+    ] {
+        let dir = Some(PathBuf::from(input));
+        let plan = build_plan(&windows_env(), InstallMode::User, dir, false).unwrap();
+        let script = &plan.post_remove_commands[0].args[2];
+        assert!(script.contains(&format!("$d='{escaped}\\current';")));
+    }
 }

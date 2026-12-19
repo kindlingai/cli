@@ -65,15 +65,10 @@ async fn follow_handles_truncation() {
 
     let (rx, appender) = rotating_log(&log_path);
     let mut captured: Vec<u8> = Vec::new();
-    follow_log_file(
-        &log_path,
-        offset,
-        &mut captured,
-        Duration::from_millis(15),
-        rx,
-    )
-    .await
-    .unwrap();
+    let poll = Duration::from_millis(15);
+    follow_log_file(&log_path, offset, &mut captured, poll, rx)
+        .await
+        .unwrap();
     appender.await.unwrap();
 
     let text = String::from_utf8(captured).unwrap();

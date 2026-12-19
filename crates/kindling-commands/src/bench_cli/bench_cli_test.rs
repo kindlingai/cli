@@ -70,24 +70,20 @@ fn outcome_from_exit() {
         "suite_complete": false,
         "termination_reason": "server overload"
     });
-    let (st, err, code) = evaluate_bench_outcome(Some(2), None, Some(&partial_sum), None, None);
-    assert_eq!(st, "partial");
-    assert_eq!(code, 2);
-    assert!(err.unwrap().contains("server overload"));
-    let (st, _, code) = evaluate_bench_outcome(Some(1), None, Some(&ok_sum), None, None);
-    assert_eq!(st, "failed");
-    assert_eq!(code, 1);
-    let (st, err, code) = evaluate_bench_outcome(Some(0), None, None, None, None);
-    assert_eq!(st, "failed");
-    assert_eq!(code, 1);
-    assert!(err.unwrap().contains("summary JSON"));
-    let (st, _, code) = evaluate_bench_outcome(
-        None,
-        Some(ShutdownSignal::Interrupt),
-        Some(&partial_sum),
-        None,
-        None,
-    );
-    assert_eq!(st, "partial");
-    assert_eq!(code, 130);
+    let interrupt = Some(ShutdownSignal::Interrupt);
+    let ok = Some(&ok_sum);
+    let partial = Some(&partial_sum);
+    let overload = Some("server overload");
+    for (exit, signal, summary, status, code, reason) in [
+        (Some(2), None, partial, "partial", 2, overload),
+        (Some(1), None, ok, "failed", 1, None),
+        (Some(0), None, None, "failed", 1, Some("summary JSON")),
+        (None, interrupt, partial, "partial", 130, None),
+    ] {
+        let (state, err, rc) = evaluate_bench_outcome(exit, signal, summary, None, None);
+        assert_eq!((state.as_str(), rc), (status, code));
+        if let Some(reason) = reason {
+            assert!(err.unwrap().contains(reason));
+        }
+    }
 }
