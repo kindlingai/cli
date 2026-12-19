@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.6](https://github.com/kindlingai/cli/compare/v0.7.5...v0.7.6) (2026-12-19)
+
+
+### Features
+
+* **cli:** add local consent and sync types for GPU lending ([#141](https://github.com/kindlingai/cli/issues/141)) ([34237e4](https://github.com/kindlingai/cli/commit/34237e4709bf65bc869e2c70fce35909564ff5e4))
+
 ## [0.7.5](https://github.com/kindlingai/cli/compare/v0.7.4...v0.7.5) (2026-12-19)
 
 
