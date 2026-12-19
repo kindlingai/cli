@@ -95,3 +95,21 @@ pub async fn attach_managers(paths: &Paths) -> (Arc<MentatManager>, Arc<LoaderMa
     loader.attach_mentat(Arc::clone(&mentat)).await;
     (mentat, loader)
 }
+
+use kindling_core::proto::{ClusterSpec, MentatClusterSpec};
+pub fn mesh_cluster() -> ClusterSpec {
+    ClusterSpec {
+        run_id: "run000000001".to_string(),
+        rank: 0,
+        peers: vec!["127.0.0.1:29500".into(), "127.0.0.1:29501".into()],
+        verbs: vec!["mlx5_0".into()],
+        launch_at: Some(1_700_000_000),
+        mentat: Some(MentatClusterSpec {
+            group: "qwen-cluster".to_string(),
+            ranks: 2,
+            head: Some("192.168.1.10".to_string()),
+            shape: Some("ring".to_string()),
+            peer_port: Some(29510),
+        }),
+    }
+}

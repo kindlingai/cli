@@ -997,7 +997,6 @@ dependencies = [
  "subtle",
  "tar",
  "tokio",
- "tokio-tungstenite",
  "toml",
 ]
 
@@ -1112,6 +1111,7 @@ dependencies = [
  "subtle",
  "sysinfo",
  "tokio",
+ "tokio-tungstenite",
  "toml",
 ]
 

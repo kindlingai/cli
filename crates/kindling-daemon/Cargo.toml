@@ -28,6 +28,7 @@ sysinfo = "0.38"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }
 
 [dev-dependencies]
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 kindling-testkit-proxy = { path = "../kindling-testkit-proxy" }
 kindling-testkit = { path = "../kindling-testkit" }
 toml = "0.8"

@@ -674,3 +674,101 @@ fn invalid_magnets(v1_hex: &str) -> Vec<String> {
         ),
 ]
 }
+
+#[test]
+fn cluster_recipe_keys() {
+    // Valid moe/sums/sum_wire values.
+    for moe in ["ep", "tp", "ep+1", "ep+16", "tp2", "tp12"] {
+        let toml = format!(
+            "name = \"ok\"\n[weights]\nhf = \"a/b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\nmoe = \"{moe}\"\nsums = \"arx\"\nsum_wire = \"fp8\"\n"
+        );
+        assert!(validate_recipe(&toml).is_ok(), "moe={moe} should pass");
+    }
+    for bad_moe in ["ep+0", "tp0", "ep+", "tp;x", "dp", ""] {
+        let toml = format!(
+            "name = \"bad\"\n[weights]\nhf = \"a/b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\nmoe = \"{bad_moe}\"\n"
+        );
+        assert!(validate_recipe(&toml).is_err(), "moe={bad_moe} must fail");
+    }
+    // Shared recipes may set `parts` (Tessera's REMOTE_ALLOW).
+    for forbidden in [
+        "rank = 0",
+        "peers = \"10.0.0.1:29500\"",
+        "verbs = \"mlx5_0\"",
+        "ring = \"eth0\"",
+        "sums = \"invalid\"",
+        "sum_wire = \"int4\"",
+    ] {
+        let toml = format!(
+            "name = \"bad\"\n[weights]\nhf = \"a/b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\n{forbidden}\n"
+        );
+        assert!(validate_recipe(&toml).is_err(), "{forbidden} must fail");
+    }
+}
+
+#[test]
+fn profile_repos() {
+    // Profile repos join `repos`. Strict edge cases fail.
+    let profile_repos = validate_recipe(
+        r#"
+name = "multi-repo-profile"
+default_profile = "alt"
+
+[weights]
+hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
+
+[profile.alt]
+about = "Alt profile with M2/M3/M4 slash"
+unset = ["kv_store"]
+
+[profile.alt.weights]
+hf = "kindlingai/alt@fedcba9876543210fedcba9876543210fedcba98"
+extra = { draft = "kindlingai/draft@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+
+[profile.alt.serve]
+no_host_embed = true
+vision_path = "none"
+kv_store = "none"
+"#,
+    )
+    .expect("valid multi-repo profile recipe");
+    assert_eq!(
+        profile_repos.repos,
+        vec![
+            "kindlingai/alt".to_string(),
+            "kindlingai/base".to_string(),
+            "kindlingai/draft".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn profile_serve_types() {
+    let hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567";
+    let recipe =
+        |name: &str, body: &str| format!("\nname = \"{name}\"\n[weights]\nhf = \"{hf}\"\n{body}\n");
+    for (name, body) in [
+        (
+            "bad-no-host-embed-type",
+            "[serve]\nno_host_embed = \"true\"",
+        ),
+        (
+            "bad-weight-streaming-string",
+            "[serve]\nallow_weight_streaming = \"yes\"",
+        ),
+        (
+            "bad-weight-streaming-int",
+            "[serve]\nallow_weight_streaming = 1",
+        ),
+        ("bad-profile-names", "[profile.x]\nnames = \"rules.toml\""),
+        (
+            "bad-profile-unset-disallowed",
+            "[profile.x]\nunset = [\"api_key\"]",
+        ),
+    ] {
+        assert!(validate_recipe(&recipe(name, body)).is_err(), "{name}");
+    }
+    let body = "[serve]\nallow_weight_streaming = true\n[profile.off]\nunset = [\"allow_weight_streaming\"]\n[profile.off.serve]\nallow_weight_streaming = false";
+    validate_recipe(&recipe("good-weight-streaming", body))
+        .expect("boolean allow_weight_streaming must pass");
+}

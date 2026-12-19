@@ -6,16 +6,14 @@ use crate::campfire::volunteer::{
     volunteer_bundles, volunteer_gate,
 };
 use crate::campfire::{
-    MockCampfireState, cached_encoder, check_arch, check_busy, check_claim, check_cooldown,
-    check_cuda, check_hours, check_intel, check_markers, check_pod, check_preemption, check_probe,
-    check_result, check_rocm, check_triggers, docker_args, gpu_manifest, http_gate, metal_bundle,
-    offline_probe, pause_gate, recording_encoder, run_bundle, run_claim, temp_dir,
+    MockCampfireState, cached_encoder, check_arch, check_busy, check_claim, check_cuda,
+    check_intel, check_markers, check_pod, check_probe, check_result, check_rocm, docker_args,
+    gpu_manifest, metal_bundle, offline_probe, recording_encoder, run_bundle, run_claim, temp_dir,
 };
 use kindling_app::campfire_cli::{collect_donate_status, configure_local_donate_off};
 use kindling_app::hw_runner::default_k8s_gpu_resource;
 use kindling_core::paths::{InstallMode, Paths};
 use std::fs;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod campfire_test;

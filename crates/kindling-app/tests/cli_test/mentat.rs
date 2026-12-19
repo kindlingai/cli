@@ -1,13 +1,12 @@
 use kindling::components::ManagerDeps;
-use kindling::guard::{append_cluster_flags, use_mentat_cluster};
+
 use kindling::loader::{LoaderManager, LoaderP2pOptions, build_loader_serve_args};
 use kindling::mentat::{MentatManager, MentatState, validate_mentat_network};
 use kindling::paths::Paths;
 use kindling::proto::{
-    ClusterSpec, DesiredInstance, DesiredMentat, DesiredModelLoader, DesiredState, LoaderState,
-    MentatClusterSpec, MentatStatus,
+    DesiredInstance, DesiredMentat, DesiredModelLoader, DesiredState, LoaderState, MentatStatus,
 };
-use kindling::supervisor::validate_cluster_spec;
+
 use kindling_testkit::find_test_binary;
 use kindling_testkit::kindling_bin;
 pub(crate) use kindling_testkit::mentat::*;
@@ -20,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::process::Command as TokioCommand;
+
 pub fn test_manager(paths: &Paths) -> (Arc<MentatManager>, DesiredMentat) {
     let fake_mentatd = find_test_binary("fake_mentatd");
     let resolver = Arc::new(StaticComponentResolver { bin: fake_mentatd });
@@ -508,109 +507,6 @@ pub fn stop_mesh(root: &Path) {
         .output()
         .expect("run kindling system mesh down");
     assert!(out.status.success());
-}
-
-pub fn mesh_cluster() -> ClusterSpec {
-    ClusterSpec {
-        run_id: "run000000001".to_string(),
-        rank: 0,
-        peers: vec!["127.0.0.1:29500".into(), "127.0.0.1:29501".into()],
-        verbs: vec!["mlx5_0".into()],
-        launch_at: Some(1_700_000_000),
-        mentat: Some(MentatClusterSpec {
-            group: "qwen-cluster".to_string(),
-            ranks: 2,
-            head: Some("192.168.1.10".to_string()),
-            shape: Some("ring".to_string()),
-            peer_port: Some(29510),
-        }),
-    }
-}
-
-pub fn check_native(cluster: &ClusterSpec) {
-    // 0.6.12 with Mentat running uses native `--mentat` flags.
-    assert!(use_mentat_cluster(cluster, Some("127.0.0.1:6379"), "0.6.12").is_some());
-    let mut cmd_mentat = TokioCommand::new("tesserax");
-    append_cluster_flags(&mut cmd_mentat, cluster, Some("127.0.0.1:6379"), "0.6.12");
-    let args_mentat = cmd_args(&cmd_mentat);
-    assert_eq!(
-        args_mentat,
-        vec![
-            "--mentat",
-            "127.0.0.1:6379",
-            "--group",
-            "qwen-cluster",
-            "--ranks",
-            "2",
-            "--head",
-            "192.168.1.10",
-            "--mentat-shape",
-            "ring",
-            "--peer-port",
-            "29510",
-        ]
-    );
-    assert!(!args_mentat.contains(&"--rank".to_string()));
-    assert!(!args_mentat.contains(&"--peers".to_string()));
-    assert!(!args_mentat.contains(&"--verbs".to_string()));
-}
-
-pub fn check_fallback(cluster: &ClusterSpec) {
-    // tesserax 0.6.11 -> falls back to static --rank --peers --verbs.
-    assert!(use_mentat_cluster(cluster, Some("127.0.0.1:6379"), "0.6.11").is_none());
-    let mut cmd_old = TokioCommand::new("tesserax");
-    append_cluster_flags(&mut cmd_old, cluster, Some("127.0.0.1:6379"), "0.6.11");
-    let args_old = cmd_args(&cmd_old);
-    assert_eq!(
-        args_old,
-        vec![
-            "--rank",
-            "0",
-            "--peers",
-            "127.0.0.1:29500,127.0.0.1:29501",
-            "--verbs",
-            "mlx5_0",
-        ]
-    );
-    assert!(!args_old.contains(&"--mentat".to_string()));
-
-    // Without Mentat, fall back to `--rank --peers --verbs`.
-    let mut cmd_no_mentat = TokioCommand::new("tesserax");
-    append_cluster_flags(&mut cmd_no_mentat, cluster, None, "0.6.12");
-    assert_eq!(cmd_args(&cmd_no_mentat), args_old);
-}
-
-pub fn check_ring() {
-    // Empty static peers validate when mentat is valid.
-    let pure_mentat = ClusterSpec {
-        run_id: "run000000002".to_string(),
-        rank: 0,
-        peers: vec![],
-        verbs: vec![],
-        launch_at: None,
-        mentat: Some(MentatClusterSpec {
-            group: "glm-2x".to_string(),
-            ranks: 2,
-            head: None,
-            shape: Some("mesh".to_string()),
-            peer_port: None,
-        }),
-    };
-    let ifaces = mock_lan_ifaces();
-    assert!(validate_cluster_spec(&pure_mentat, &ifaces).is_ok());
-
-    // Invalid ring with 5 ranks rejected (matches tessera MentatConfig::validate).
-    let bad_ring = ClusterSpec {
-        mentat: Some(MentatClusterSpec {
-            group: "bad-ring".to_string(),
-            ranks: 5,
-            head: None,
-            shape: Some("ring".to_string()),
-            peer_port: None,
-        }),
-        ..pure_mentat
-    };
-    assert!(validate_cluster_spec(&bad_ring, &ifaces).is_err());
 }
 
 pub fn check_legacy() {

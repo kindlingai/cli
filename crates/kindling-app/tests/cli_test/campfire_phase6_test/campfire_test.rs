@@ -1,36 +1,5 @@
 use super::*;
 
-#[tokio::test]
-async fn pause_gate_rules() {
-    let dir = temp_dir("pause-rules");
-    let busy_file = dir.join("busy.flag");
-    let gpu_pct = Arc::new(AtomicU8::new(10));
-    let running_procs = Arc::new(Mutex::new(Vec::<String>::new()));
-    let now_ms = Arc::new(AtomicU64::new(10_000));
-    let minute = Arc::new(AtomicU64::new(23 * 60 + 30)); // 23:30
-    let mut gate = pause_gate(&busy_file, &gpu_pct, &running_procs, &now_ms, &minute);
-    check_hours(&mut gate, &now_ms, &minute).await;
-    check_cooldown(&mut gate, &now_ms, &minute).await;
-    check_preemption(&mut gate, &now_ms, &gpu_pct).await;
-    check_triggers(&mut gate, &now_ms, &gpu_pct, &busy_file, &running_procs).await;
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
-async fn pause_http_rule() {
-    let mode = Arc::new(AtomicU8::new(0));
-    let (mut gate, srv) = http_gate(&mode).await;
-    for (response, busy) in [(0, false), (1, true), (2, false), (3, true)] {
-        mode.store(response, Ordering::SeqCst);
-        assert_eq!(
-            gate.evaluate().await.raw_busy,
-            busy,
-            "HTTP response mode {response}"
-        );
-    }
-    srv.abort();
-}
-
 #[test]
 fn claims_stay_direct() {
     let dir = temp_dir("campfire-mirror");

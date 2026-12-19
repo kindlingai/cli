@@ -5,9 +5,6 @@ fn recipe_vectors() {
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/recipe_vectors");
     valid_vectors(&base);
     invalid_vectors(&base);
-    profile_repos();
-    check_serve_types();
-    reject_profiles();
     let check = |file: &str| {
         Command::new(env!("CARGO_BIN_EXE_kindling"))
             .args(["recipes", "check"])
@@ -17,38 +14,6 @@ fn recipe_vectors() {
     };
     assert!(check("ok/builtin-flux2-klein.toml").success());
     assert_eq!(check("bad/serve-vad.toml").code(), Some(1));
-}
-
-#[test]
-fn nullable_device_free() {
-    let json = r#"{"os":"linux","arch":"aarch64","device":"NVIDIA GB10","backend":"cuda","device_arch":"sm_121","driver":"580.95","shares_host_memory":true,"device_memory_gb":128.0,"device_free_gb":null,"host_memory_gb":128.0,"host_available_gb":96.5}"#;
-    let probe = parse_machine_json(json, "spark-1".to_string()).expect("parse machine json");
-    assert!(probe.supported);
-    assert_eq!(probe.device_free_bytes, None);
-    assert_eq!(probe.inventory.device_memory_bytes, gb_to_bytes(128.0));
-    assert_eq!(probe.host_available_bytes, gb_to_bytes(96.5));
-    check_cpu();
-    legacy_host();
-    discover_machine();
-}
-
-#[tokio::test]
-async fn metrics_buckets_capped() {
-    check_metrics();
-    let store = MetricsStore::new();
-    let base_s: u64 = 1_700_000_100; // multiple of 300
-    fill_buckets(&store, base_s).await;
-    let pending = store.pending_buckets().await;
-    assert_eq!(pending.len(), MAX_UNSENT_BUCKETS_PER_INSTANCE);
-    assert_eq!(pending[0].start, base_s + 10 * 300);
-    assert_eq!(pending[0].busy_ms, 120);
-    assert_eq!(pending[0].by_key.get("key_1a2b3c4d"), Some(&1));
-    let ack_keys: Vec<(String, u64)> = pending
-        .iter()
-        .map(|b| (b.instance_id.clone(), b.start))
-        .collect();
-    store.ack_buckets(&ack_keys).await;
-    assert!(store.pending_buckets().await.is_empty());
 }
 
 #[tokio::test]

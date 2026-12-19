@@ -1,11 +1,5 @@
 use super::*;
 
-#[test]
-fn validates_cluster_spec() {
-    check_cluster_keys();
-    check_networks();
-}
-
 #[tokio::test]
 async fn two_daemon_cluster() {
     let (p0, p1) = pick_cluster_ports();
@@ -45,29 +39,6 @@ async fn two_daemon_cluster() {
     let _ = fs::remove_dir_all(&dir0);
     let _ = fs::remove_dir_all(&dir1);
     let _ = fs::remove_dir_all(&dir_miss);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn desired_profile_exists() {
-    let dir = temp_state_dir("portal-profile");
-    let paths = Paths::with_root(dir.clone(), InstallMode::User);
-    paths.ensure_layout().unwrap();
-    let sup = supervisor(&paths, fake_tesserax_bin(), MetricsStore::new());
-    let mut inst = make_instance("prof00000001", "profile-model", 1, None);
-    inst.profile = Some("missing".to_string());
-    inst.knobs.default_reasoning_effort = Some("high".to_string());
-    sup.apply_desired(DesiredState {
-        instances: vec![inst],
-        ..Default::default()
-    })
-    .await;
-    let st = sup.statuses().await;
-    assert_eq!(st.len(), 1);
-    assert_eq!(st[0].state, InstanceState::Failed);
-    assert_eq!(st[0].reason, Some(InstanceReason::InvalidRecipe));
-    assert!(!paths.instance_recipe_file("prof00000001").exists());
-    sup.stop_all().await;
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

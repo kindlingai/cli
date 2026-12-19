@@ -280,3 +280,37 @@ pub fn voice_samples() -> [String; 4] {
         voice_text([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4, 0, 1),
     ]
 }
+
+use kindling_testkit::portal::fill_buckets;
+#[tokio::test]
+async fn metrics_buckets_capped() {
+    check_metrics();
+    let store = MetricsStore::new();
+    let base_s: u64 = 1_700_000_100; // multiple of 300
+    fill_buckets(&store, base_s).await;
+    let pending = store.pending_buckets().await;
+    assert_eq!(pending.len(), MAX_UNSENT_BUCKETS_PER_INSTANCE);
+    assert_eq!(pending[0].start, base_s + 10 * 300);
+    assert_eq!(pending[0].busy_ms, 120);
+    assert_eq!(pending[0].by_key.get("key_1a2b3c4d"), Some(&1));
+    let ack_keys: Vec<(String, u64)> = pending
+        .iter()
+        .map(|b| (b.instance_id.clone(), b.start))
+        .collect();
+    store.ack_buckets(&ack_keys).await;
+    assert!(store.pending_buckets().await.is_empty());
+}
+
+fn check_metrics() {
+    assert_eq!(hist_index(0), 0);
+    assert_eq!(hist_index(25), 0);
+    assert_eq!(hist_index(26), 1);
+    assert_eq!(hist_index(300_000), 11);
+    assert_eq!(hist_index(300_001), 12);
+    assert_eq!(bucket_start_for(1_796_810_555), 1_796_810_400);
+
+    let prom = "# HELP tessera:prompt_tokens_total Prompt tokens\n\
+                tessera:prompt_tokens_total 42\n\
+                tessera:generation_tokens_total{model=\"x\"} 108\n";
+    assert_eq!(parse_prometheus_tokens(prom), (42, 108, None));
+}

@@ -477,3 +477,13 @@ fn sync_reply(
             .unwrap(),
     )
 }
+
+pub fn kill_rank(follower_pid_file: &std::path::Path) -> bool {
+    let follower_pid: u32 = fs::read_to_string(follower_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _ = fs::remove_file(follower_pid_file);
+    kindling::osproc::kill_pid(follower_pid)
+}

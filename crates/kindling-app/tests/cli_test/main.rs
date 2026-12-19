@@ -4,7 +4,7 @@ mod campfire_phase6_test;
 mod components_cli_test;
 mod mentat_phase5_test;
 mod portal;
-mod saas_expansion_test;
+
 mod standalone_phase2_test;
 mod tune_test;
 mod uninstall_test;
@@ -15,8 +15,6 @@ mod auth;
 
 #[cfg(unix)]
 mod campfire;
-
-mod cluster;
 
 #[cfg(unix)]
 mod components;

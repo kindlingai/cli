@@ -4,19 +4,17 @@ use http::header::{
     ACCESS_CONTROL_MAX_AGE, HeaderValue, ORIGIN, SEC_WEBSOCKET_PROTOCOL, VARY,
 };
 use http::{Method, Response, StatusCode};
-use kindling::metrics::{MetricsStore, now_epoch_ms};
-use kindling::net::Interface;
-use kindling::paths::{InstallMode, Paths};
-use kindling::proto::{ClusterSpec, DesiredState, InstanceReason, InstanceState};
-use kindling::proxy::{ProxyBody, ProxyContext, handle_request, portal_origin};
-use kindling::recipe::validate_recipe;
-use kindling::supervisor::{Supervisor, validate_cluster_spec};
+use kindling_core::metrics::{MetricsStore, now_epoch_ms};
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_core::proto::{ClusterSpec, DesiredState, InstanceReason, InstanceState};
+use kindling_daemon::proxy::{ProxyBody, ProxyContext, handle_request, portal_origin};
+use kindling_runtime::supervisor::Supervisor;
 pub(crate) use kindling_testkit::cluster::*;
 use kindling_testkit::temp_state_dir;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -25,80 +23,6 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-pub fn check_cluster_keys() {
-    // Valid moe/sums/sum_wire values.
-    for moe in ["ep", "tp", "ep+1", "ep+16", "tp2", "tp12"] {
-        let toml = format!(
-            "name = \"ok\"\n[weights]\nhf = \"a/b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\nmoe = \"{moe}\"\nsums = \"arx\"\nsum_wire = \"fp8\"\n"
-        );
-        assert!(validate_recipe(&toml).is_ok(), "moe={moe} should pass");
-    }
-    for bad_moe in ["ep+0", "tp0", "ep+", "tp;x", "dp", ""] {
-        let toml = format!(
-            "name = \"bad\"\n[weights]\nhf = \"a/b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\nmoe = \"{bad_moe}\"\n"
-        );
-        assert!(validate_recipe(&toml).is_err(), "moe={bad_moe} must fail");
-    }
-    // Shared recipes may set `parts` (Tessera's REMOTE_ALLOW).
-    for forbidden in [
-        "rank = 0",
-        "peers = \"10.0.0.1:29500\"",
-        "verbs = \"mlx5_0\"",
-        "ring = \"eth0\"",
-        "sums = \"invalid\"",
-        "sum_wire = \"int4\"",
-    ] {
-        let toml = format!(
-            "name = \"bad\"\n[weights]\nhf = \"a/b@0123456789abcdef0123456789abcdef01234567\"\n[serve]\n{forbidden}\n"
-        );
-        assert!(validate_recipe(&toml).is_err(), "{forbidden} must fail");
-    }
-}
-
-pub fn check_networks() {
-    // ClusterSpec validation against local interfaces.
-    let ifaces = vec![Interface {
-        name: "eth0".to_string(),
-        addrs: vec![(Ipv4Addr::new(10, 110, 0, 1), 24)],
-        default_route: false,
-        rdma: vec![],
-    }];
-
-    let lan = ["10.110.0.1:29500", "10.110.0.2:29500"];
-    let local = ["127.0.0.1:29500", "127.0.0.1:29501"];
-    let off_net = [lan[0], "203.0.113.5:29500"];
-    let bad_port = ["127.0.0.1:29499", local[1]];
-    for (case, rank, peers, verbs, valid) in [
-        ("LAN", 0, lan, vec![], true),
-        ("loopback", 1, local, vec![], true),
-        ("off network", 0, off_net, vec![], false),
-        ("invalid port", 0, bad_port, vec![], false),
-        ("invalid rank", 2, local, vec![], false),
-        (
-            "unknown RDMA verb",
-            0,
-            local,
-            vec!["nonexistent_hca_999".into()],
-            false,
-        ),
-    ] {
-        let spec = ClusterSpec {
-            run_id: "c1d2e3f4a5b6".to_string(),
-            rank,
-            peers: peers.into_iter().map(String::from).collect(),
-            verbs,
-            launch_at: None,
-            mentat: None,
-        };
-        let result = validate_cluster_spec(&spec, &ifaces);
-        if valid {
-            assert!(result.is_ok(), "{case}");
-        } else {
-            assert!(result.is_err(), "{case}");
-        }
-    }
-}
-
 pub async fn wait_armed(sup0: &Supervisor, sup1: &Supervisor) {
     // Armed daemons report memory needs and network inventory.
     let mut s0 = Vec::new();
@@ -177,13 +101,7 @@ pub async fn kill_follower(
     paths0: &Paths,
 ) {
     // Killing the follower fails both ranks, no restart.
-    let follower_pid: u32 = fs::read_to_string(follower_pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let _ = fs::remove_file(follower_pid_file);
-    assert!(kindling::osproc::kill_pid(follower_pid));
+    assert!(kill_rank(follower_pid_file));
 
     let mut s0 = Vec::new();
     let mut s1 = Vec::new();

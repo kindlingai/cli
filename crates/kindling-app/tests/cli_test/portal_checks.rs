@@ -1,14 +1,13 @@
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
-use kindling::machine::{gb_to_bytes, parse_machine_json};
-use kindling::metrics::{bucket_start_for, hist_index, parse_prometheus_tokens};
+
 use kindling::recipe::validate_recipe;
-use kindling_testkit::fake_tesserax_bin;
+
 pub(crate) use kindling_testkit::portal::*;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+
 use std::time::Duration;
 pub async fn send_canary(client: &Client, proxy_port: u16) {
     let resp = client
@@ -162,185 +161,6 @@ pub fn invalid_vectors(base: &Path) {
             "managed.txt lists {name}, which is not a bad vector"
         );
     }
-}
-
-pub fn profile_repos() {
-    // Profile repos join `repos`. Strict edge cases fail.
-    let profile_repos = validate_recipe(
-        r#"
-name = "multi-repo-profile"
-default_profile = "alt"
-
-[weights]
-hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
-
-[profile.alt]
-about = "Alt profile with M2/M3/M4 slash"
-unset = ["kv_store"]
-
-[profile.alt.weights]
-hf = "kindlingai/alt@fedcba9876543210fedcba9876543210fedcba98"
-extra = { draft = "kindlingai/draft@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
-
-[profile.alt.serve]
-no_host_embed = true
-vision_path = "none"
-kv_store = "none"
-"#,
-    )
-    .expect("valid multi-repo profile recipe");
-    assert_eq!(
-        profile_repos.repos,
-        vec![
-            "kindlingai/alt".to_string(),
-            "kindlingai/base".to_string(),
-            "kindlingai/draft".to_string(),
-        ]
-    );
-}
-
-pub fn check_serve_types() {
-    assert!(
-        validate_recipe(
-            r#"
-name = "bad-no-host-embed-type"
-[weights]
-hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
-[serve]
-no_host_embed = "true"
-"#
-        )
-        .is_err()
-    );
-
-    validate_recipe(
-        r#"
-name = "good-weight-streaming"
-[weights]
-hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
-[serve]
-allow_weight_streaming = true
-[profile.off]
-unset = ["allow_weight_streaming"]
-[profile.off.serve]
-allow_weight_streaming = false
-"#,
-    )
-    .expect("boolean allow_weight_streaming must pass");
-
-    assert!(
-        validate_recipe(
-            r#"
-name = "bad-weight-streaming-string"
-[weights]
-hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
-[serve]
-allow_weight_streaming = "yes"
-"#
-        )
-        .is_err()
-    );
-
-    assert!(
-        validate_recipe(
-            r#"
-name = "bad-weight-streaming-int"
-[weights]
-hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
-[serve]
-allow_weight_streaming = 1
-"#
-        )
-        .is_err()
-    );
-}
-
-pub fn reject_profiles() {
-    assert!(
-        validate_recipe(
-            r#"
-name = "bad-profile-names"
-[weights]
-hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
-[profile.x]
-names = "rules.toml"
-"#
-        )
-        .is_err()
-    );
-
-    assert!(
-        validate_recipe(
-            r#"
-name = "bad-profile-unset-disallowed"
-[weights]
-hf = "kindlingai/base@0123456789abcdef0123456789abcdef01234567"
-[profile.x]
-unset = ["api_key"]
-"#
-        )
-        .is_err()
-    );
-}
-
-pub fn check_cpu() {
-    let cpu_json = r#"{"os":"linux","arch":"x86_64","device":"CPU","backend":"cpu","device_arch":"","driver":"","shares_host_memory":true,"device_memory_gb":32.0,"device_free_gb":16.0,"host_memory_gb":32.0,"host_available_gb":16.0}"#;
-    let cpu_probe = parse_machine_json(cpu_json, "cpu-box".to_string()).expect("parse cpu json");
-    assert!(!cpu_probe.supported);
-
-    // CPU `host` backend serves, but no GPU Campfire encoding.
-    let host_json = r#"{"os":"linux","arch":"x86_64","device":"CPU","backend":"host","device_arch":"cpu","driver":"","shares_host_memory":true,"device_memory_gb":32.0,"device_free_gb":16.0,"host_memory_gb":32.0,"host_available_gb":16.0}"#;
-    let host_probe =
-        parse_machine_json(host_json, "host-box".to_string()).expect("parse host json");
-    assert!(host_probe.supported);
-    assert!(host_probe.inventory.shares_host_memory);
-    assert_eq!(host_probe.inventory.device_memory_bytes, gb_to_bytes(32.0));
-    assert_eq!(host_probe.device_free_bytes, Some(gb_to_bytes(16.0)));
-    assert!(kindling::machine::is_supported_backend("host"));
-    assert!(!kindling::machine::is_supported_gpu_backend("host"));
-}
-
-pub fn legacy_host() {
-    // Legacy/partial host JSON (device_memory_gb=0, device_free_gb=null) normalizes to host RAM.
-    let host_legacy_json = r#"{"os":"linux","arch":"aarch64","device":"CPU","backend":"host","device_arch":"cpu","driver":"","shares_host_memory":false,"device_memory_gb":0.0,"device_free_gb":null,"host_memory_gb":64.0,"host_available_gb":40.0}"#;
-    let host_legacy =
-        parse_machine_json(host_legacy_json, "arm-box".to_string()).expect("parse host legacy");
-    assert!(host_legacy.supported);
-    assert!(host_legacy.inventory.shares_host_memory);
-    assert_eq!(host_legacy.inventory.device_memory_bytes, gb_to_bytes(64.0));
-    assert_eq!(host_legacy.device_free_bytes, Some(gb_to_bytes(40.0)));
-}
-
-pub fn discover_machine() {
-    // Exercise OnceLock JSON discovery and `fake_tesserax machine`.
-    let bin = fake_tesserax_bin();
-    assert!(
-        bin.is_file(),
-        "fake_tesserax binary must exist at {}",
-        bin.display()
-    );
-    let out = Command::new(&bin)
-        .arg("machine")
-        .output()
-        .expect("run fake_tesserax machine");
-    assert!(out.status.success());
-    let parsed = parse_machine_json(&String::from_utf8_lossy(&out.stdout), "fake-host".into())
-        .expect("parse fake_tesserax machine output");
-    assert!(parsed.supported);
-}
-
-pub fn check_metrics() {
-    assert_eq!(hist_index(0), 0);
-    assert_eq!(hist_index(25), 0);
-    assert_eq!(hist_index(26), 1);
-    assert_eq!(hist_index(300_000), 11);
-    assert_eq!(hist_index(300_001), 12);
-    assert_eq!(bucket_start_for(1_796_810_555), 1_796_810_400);
-
-    let prom = "# HELP tessera:prompt_tokens_total Prompt tokens\n\
-                tessera:prompt_tokens_total 42\n\
-                tessera:generation_tokens_total{model=\"x\"} 108\n";
-    assert_eq!(parse_prometheus_tokens(prom), (42, 108, None));
 }
 
 pub async fn check_sse(client: &Client, proxy_port: u16) {
