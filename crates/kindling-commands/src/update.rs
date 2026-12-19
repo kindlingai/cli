@@ -307,18 +307,11 @@ pub async fn wait_until_idle(
     }
 }
 
-/// Downloads, verifies, and installs the release update from `<portal_url>/dl/<channel>/`.
-#[allow(clippy::too_many_arguments)]
-async fn download_and_install_update(
+async fn fetch_manifest(
     client: &Client,
     portal_url: &str,
-    paths: &Paths,
-    spec: &UpdateSpec,
-    keyring: &ReleaseKeyring,
-    current_version: &str,
-    platform: &str,
-) -> Result<ReleaseManifest> {
-    let channel = resolve_channel(spec.channel.as_deref())?;
+    channel: &str,
+) -> Result<(Vec<u8>, String)> {
     let base = portal_url.trim_end_matches('/');
     let manifest_url = format!("{base}/dl/{channel}/manifest.json");
     let sig_url = format!("{base}/dl/{channel}/manifest.json.sig");
@@ -331,7 +324,8 @@ async fn download_and_install_update(
         .error_for_status()
         .with_context(|| format!("non-success status from {manifest_url}"))?
         .bytes()
-        .await?;
+        .await?
+        .to_vec();
 
     let sig_b64 = client
         .get(&sig_url)
@@ -342,6 +336,23 @@ async fn download_and_install_update(
         .with_context(|| format!("non-success status from {sig_url}"))?
         .text()
         .await?;
+
+    Ok((manifest_bytes, sig_b64))
+}
+
+/// Downloads, verifies, and installs the release update from `<portal_url>/dl/<channel>/`.
+#[allow(clippy::too_many_arguments)]
+async fn download_and_install_update(
+    client: &Client,
+    portal_url: &str,
+    paths: &Paths,
+    spec: &UpdateSpec,
+    keyring: &ReleaseKeyring,
+    current_version: &str,
+    platform: &str,
+) -> Result<ReleaseManifest> {
+    let channel = resolve_channel(spec.channel.as_deref())?;
+    let (manifest_bytes, sig_b64) = fetch_manifest(client, portal_url, channel).await?;
 
     // Verify signature and version BEFORE downloading the large tarball.
     let manifest = parse_and_validate_manifest(
@@ -414,30 +425,7 @@ async fn fetch_latest_manifest(
     keyring: &ReleaseKeyring,
 ) -> Result<(Vec<u8>, String, ReleaseManifest)> {
     let channel = resolve_channel(Some(channel))?;
-    let base = portal_url.trim_end_matches('/');
-    let manifest_url = format!("{base}/dl/{channel}/manifest.json");
-    let sig_url = format!("{base}/dl/{channel}/manifest.json.sig");
-
-    let manifest_bytes = client
-        .get(&manifest_url)
-        .send()
-        .await
-        .with_context(|| format!("failed to fetch {manifest_url}"))?
-        .error_for_status()
-        .with_context(|| format!("non-success status from {manifest_url}"))?
-        .bytes()
-        .await?
-        .to_vec();
-
-    let sig_b64 = client
-        .get(&sig_url)
-        .send()
-        .await
-        .with_context(|| format!("failed to fetch {sig_url}"))?
-        .error_for_status()
-        .with_context(|| format!("non-success status from {sig_url}"))?
-        .text()
-        .await?;
+    let (manifest_bytes, sig_b64) = fetch_manifest(client, portal_url, channel).await?;
 
     verify_manifest_signature(&manifest_bytes, &sig_b64, keyring)?;
     let manifest: ReleaseManifest =

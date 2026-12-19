@@ -145,3 +145,31 @@ pub fn parse_fetch_progress_line(raw: &str) -> Option<LiveFetchSample> {
 
     None
 }
+
+#[derive(Default)]
+pub(crate) struct FetchTotals {
+    totals: BTreeMap<String, u64>,
+    dones: BTreeMap<String, u64>,
+}
+
+impl FetchTotals {
+    pub(crate) fn record(&mut self, line: &str) -> Option<(u64, u64)> {
+        let sample = parse_fetch_progress_line(line)?;
+        let key = sample.repo.unwrap_or_else(|| "__default__".to_string());
+        self.totals.insert(key.clone(), sample.total);
+        if let Some(done) = sample.done {
+            self.dones.insert(key, done);
+        }
+        Some(self.progress())
+    }
+
+    pub(crate) fn progress(&self) -> (u64, u64) {
+        let done = self.dones.values().copied().fold(0u64, u64::saturating_add);
+        let total = self
+            .totals
+            .values()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        (done, total)
+    }
+}

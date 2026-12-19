@@ -26,7 +26,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
@@ -330,34 +329,7 @@ async fn serve_release() -> (ReleaseKeyring, String, tokio::task::JoinHandle<()>
         "/dl/components/realmark/v19/any/ripal.py".to_string(),
         script_payload.to_vec(),
     );
-    let routes = Arc::new(routes);
-
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let routes = Arc::clone(&routes);
-            tokio::spawn(async move {
-                let svc = service_fn(move |req: Request<Incoming>| {
-                    let routes = Arc::clone(&routes);
-                    async move {
-                        let resp = match routes.get(req.uri().path()) {
-                            Some(body) => Response::builder()
-                                .status(StatusCode::OK)
-                                .body(Full::new(Bytes::from(body.clone())))
-                                .unwrap(),
-                            None => Response::builder()
-                                .status(StatusCode::NOT_FOUND)
-                                .body(Full::new(Bytes::from_static(b"not found")))
-                                .unwrap(),
-                        };
-                        Ok::<_, Infallible>(resp)
-                    }
-                });
-                let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(stream), svc)
-                    .await;
-            });
-        }
-    });
+    let server = kindling_testkit::serve_routes(listener, routes);
     (pubkey, base_url, server)
 }
 
@@ -378,28 +350,34 @@ async fn install_realmark(base_url: &str, paths: &Paths, pubkey: &ReleaseKeyring
     .expect("ensure realmark with any key")
 }
 
-fn bench_recipe(root: &Path) -> (Value, String) {
+fn recipe_command(root: &Path, name: &str) -> (Command, String) {
     let state_dir = root.join("state");
-    let (recipe_path, recipe_toml) = write_recipe_file(root, "bench-demo");
+    let (recipe_path, recipe_toml) = write_recipe_file(root, name);
     let mock_realmark = write_mock_realmark(root);
+    let pid_file = root.join("tesserax.pid");
+    let mut command = Command::new(kindling_bin());
+    command.env("MOCK_RECORD_SERVER_PID_FILE", &pid_file).args([
+        "bench",
+        recipe_path.to_str().unwrap(),
+        "--state-dir",
+        state_dir.to_str().unwrap(),
+        "--tesserax",
+        fake_tesserax_bin().to_str().unwrap(),
+        "--realmark",
+        mock_realmark.to_str().unwrap(),
+        "--lanes",
+        "1,2",
+    ]);
+    (command, recipe_toml)
+}
+
+fn bench_recipe(root: &Path) -> (Value, String) {
+    let (mut command, recipe_toml) = recipe_command(root, "bench-demo");
     let out_path = root.join("result.json");
     let telemetry_out = root.join("artifacts/telemetry.json");
     let card_out = root.join("artifacts/card.txt");
-    let pid_file = root.join("tesserax.pid");
-
-    let output = Command::new(kindling_bin())
-        .env("MOCK_RECORD_SERVER_PID_FILE", &pid_file)
+    let output = command
         .args([
-            "bench",
-            recipe_path.to_str().unwrap(),
-            "--state-dir",
-            state_dir.to_str().unwrap(),
-            "--tesserax",
-            fake_tesserax_bin().to_str().unwrap(),
-            "--realmark",
-            mock_realmark.to_str().unwrap(),
-            "--lanes",
-            "1,2",
             "--tasks",
             "2",
             "--warmup-tasks",
@@ -618,32 +596,13 @@ fn check_probe(parsed: &Value) {
 }
 
 fn bench_partial(root: &Path) -> (Value, PathBuf) {
-    let state_dir = root.join("state");
-    let (recipe_path, _) = write_recipe_file(root, "partial-demo");
-    let mock_realmark = write_mock_realmark(root);
+    let (mut command, _) = recipe_command(root, "partial-demo");
     let out_path = root.join("partial.json");
-    let pid_file = root.join("tesserax.pid");
-
-    let output = Command::new(kindling_bin())
+    let output = command
         .env("MOCK_STATUS", "partial")
         .env("MOCK_EXIT_CODE", "2")
         .env("MOCK_TERM_REASON", "server returned 429 overload")
-        .env("MOCK_RECORD_SERVER_PID_FILE", &pid_file)
-        .args([
-            "bench",
-            recipe_path.to_str().unwrap(),
-            "--state-dir",
-            state_dir.to_str().unwrap(),
-            "--tesserax",
-            fake_tesserax_bin().to_str().unwrap(),
-            "--realmark",
-            mock_realmark.to_str().unwrap(),
-            "--lanes",
-            "1,2",
-            "--json",
-            "--out",
-            out_path.to_str().unwrap(),
-        ])
+        .args(["--json", "--out", out_path.to_str().unwrap()])
         .output()
         .expect("run kindling bench with partial failure");
 

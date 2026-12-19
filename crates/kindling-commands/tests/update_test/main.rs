@@ -113,8 +113,15 @@ async fn spawn_mock_http(
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    (format!("http://{addr}"), serve_updates(listener, routes))
+}
+
+fn serve_updates(
+    listener: tokio::net::TcpListener,
+    routes: BTreeMap<String, Vec<u8>>,
+) -> tokio::task::JoinHandle<()> {
     let routes = Arc::new(routes);
-    let handle = tokio::spawn(async move {
+    tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 break;
@@ -146,8 +153,7 @@ async fn spawn_mock_http(
                     .await;
             });
         }
-    });
-    (format!("http://{addr}"), handle)
+    })
 }
 
 fn build_tesserax_routes(

@@ -66,6 +66,17 @@ fn counter_delta(last: &mut Option<u64>, cur: Option<u64>) -> u64 {
     }
 }
 
+fn route_bucket(route: String, agg: &RouteAgg) -> RouteBucket {
+    RouteBucket {
+        route,
+        r2xx: agg.r2xx,
+        r4xx: agg.r4xx,
+        r5xx: agg.r5xx,
+        duration_hist: agg.duration_hist,
+        ttfb_hist: agg.ttfb_hist,
+    }
+}
+
 /// Like `counter_delta`: any shrunk cell marks a restart.
 fn hist_delta(last: &mut Option<[u64; 11]>, cur: Option<[u64; 11]>) -> [u64; 11] {
     let Some(cur) = cur else { return [0; 11] };
@@ -194,14 +205,7 @@ impl ActiveBucket {
         let routes = self
             .routes
             .iter()
-            .map(|(route, agg)| RouteBucket {
-                route: route.clone(),
-                r2xx: agg.r2xx,
-                r4xx: agg.r4xx,
-                r5xx: agg.r5xx,
-                duration_hist: agg.duration_hist,
-                ttfb_hist: agg.ttfb_hist,
-            })
+            .map(|(route, agg)| route_bucket(route.clone(), agg))
             .collect();
 
         UsageBucket {
@@ -221,14 +225,7 @@ impl ActiveBucket {
         let routes = self
             .routes
             .into_iter()
-            .map(|(route, agg)| RouteBucket {
-                route,
-                r2xx: agg.r2xx,
-                r4xx: agg.r4xx,
-                r5xx: agg.r5xx,
-                duration_hist: agg.duration_hist,
-                ttfb_hist: agg.ttfb_hist,
-            })
+            .map(|(route, agg)| route_bucket(route, &agg))
             .collect();
 
         UsageBucket {

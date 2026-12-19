@@ -1,6 +1,156 @@
 use super::*;
 
 impl Supervisor {
+    async fn begin_loading(
+        &self,
+        inst: &DesiredInstance,
+        need_bytes: Option<u64>,
+        log_path: &Path,
+        reason: InstanceReason,
+    ) -> Option<(Instant, fs::File, fs::File)> {
+        let id = &inst.instance_id;
+        let load_start = Instant::now();
+        self.update_instance(id, |m| {
+            m.state = InstanceState::Loading;
+            m.reason = None;
+            m.progress = Some(FetchProgress::loading());
+            m.load_started = Some(load_start);
+            m.port = None;
+            m.api_key = None;
+            m.model_card = None;
+        })
+        .await;
+
+        let Ok((stdout_file, stderr_file)) = open_truncated_log(log_path) else {
+            self.record_halted(
+                id,
+                inst.start_seq,
+                InstanceState::Failed,
+                reason,
+                need_bytes,
+            )
+            .await;
+            self.update_instance(id, |m| {
+                m.state = InstanceState::Failed;
+                m.reason = Some(reason);
+                if reason == InstanceReason::RankExit {
+                    m.stop_tx = None;
+                }
+            })
+            .await;
+            return None;
+        };
+
+        Some((load_start, stdout_file, stderr_file))
+    }
+
+    /// Returns true when shutdown stopped the child.
+    #[allow(clippy::too_many_arguments)]
+    async fn supervise_endpoint(
+        &self,
+        id: &str,
+        key: &str,
+        model_name: &str,
+        load_start: Instant,
+        child: &mut Child,
+        stop_rx: &mut watch::Receiver<Option<Duration>>,
+        cgroup_dir: Option<&Path>,
+    ) -> bool {
+        let port_path = self.paths.instance_port_file(id);
+        // Await port file and `/health` 200, then exit or stop.
+        let mut ready = false;
+        let mut bound_port: Option<u16> = None;
+        let mut trace = LoadTrace::new(load_start);
+
+        loop {
+            if let Some(grace) = stop_grace(stop_rx) {
+                terminate_child_with_grace(child, grace).await;
+                cleanup_linux_cgroup(cgroup_dir);
+                return true;
+            }
+
+            if let Ok(Some(_status)) = child.try_wait() {
+                break;
+            }
+
+            if bound_port.is_none()
+                && let Ok(text) = fs::read_to_string(&port_path)
+                && let Ok(p) = text.trim().parse::<u16>()
+                && p > 0
+            {
+                bound_port = Some(p);
+                trace.port();
+            }
+
+            if let Some(port) = bound_port
+                && !ready
+            {
+                let health = self.poll_health(port, key).await;
+                if let Health::Loading(Some(p)) = &health {
+                    self.record_loading(id, &mut trace, p.clone()).await;
+                }
+
+                if health == Health::Ready {
+                    let (load_seconds, resident_bytes, card) =
+                        self.fetch_model_card(port, key, model_name).await;
+                    ready = true;
+                    trace.finish(&self.paths.instance_dir(id));
+                    self.update_instance(id, |m| {
+                        if m.stop_tx.is_none() {
+                            return;
+                        }
+                        m.state = InstanceState::Running;
+                        m.reason = None;
+                        m.progress = None;
+                        m.port = Some(port);
+                        m.api_key = Some(key.to_string());
+                        m.load_seconds = load_seconds;
+                        m.resident_bytes = resident_bytes;
+                        m.model_card = card;
+                    })
+                    .await;
+                    self.metrics
+                        .register_scrape_target(
+                            id.to_string(),
+                            format!("http://127.0.0.1:{port}"),
+                            key.to_string(),
+                        )
+                        .await;
+                    break;
+                }
+            }
+
+            let sleep_ms = if bound_port.is_none() { 100 } else { 1000 };
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(sleep_ms)) => {}
+                _ = stop_rx.changed() => {
+                    if let Some(grace) = stop_grace(stop_rx) {
+                        terminate_child_with_grace(child, grace).await;
+                        cleanup_linux_cgroup(cgroup_dir);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if ready {
+            tokio::select! {
+                _ = child.wait() => {}
+                _ = stop_rx.changed() => {
+                    if let Some(grace) = stop_grace(stop_rx) {
+                        self.metrics.scrape_and_unregister(id, now_epoch_ms()).await;
+                        terminate_child_with_grace(child, grace).await;
+                        cleanup_linux_cgroup(cgroup_dir);
+                        return true;
+                    }
+                }
+            }
+            self.metrics.scrape_and_unregister(id, now_epoch_ms()).await;
+        }
+
+        false
+    }
+
     pub(super) async fn supervise_instance(
         self: Arc<Self>,
         inst: DesiredInstance,
@@ -109,32 +259,10 @@ impl Supervisor {
             let internal_key = generate_internal_key();
             let _ = fs::remove_file(&port_path);
 
-            let load_start = Instant::now();
-            self.update_instance(&id, |m| {
-                m.state = InstanceState::Loading;
-                m.reason = None;
-                m.progress = Some(FetchProgress::loading());
-                m.load_started = Some(load_start);
-                m.port = None;
-                m.api_key = None;
-                m.model_card = None;
-            })
-            .await;
-
-            let Ok((stdout_file, stderr_file)) = open_truncated_log(&log_path) else {
-                self.record_halted(
-                    &id,
-                    inst.start_seq,
-                    InstanceState::Failed,
-                    InstanceReason::Crashed,
-                    need_bytes,
-                )
-                .await;
-                self.update_instance(&id, |m| {
-                    m.state = InstanceState::Failed;
-                    m.reason = Some(InstanceReason::Crashed);
-                })
-                .await;
+            let Some((load_start, stdout_file, stderr_file)) = self
+                .begin_loading(&inst, need_bytes, &log_path, InstanceReason::Crashed)
+                .await
+            else {
                 return;
             };
 
@@ -200,98 +328,19 @@ impl Supervisor {
                 )
             });
 
-            // Await port file and `/health` 200, then exit or stop.
-            let mut ready = false;
-            let mut bound_port: Option<u16> = None;
-            let mut trace = LoadTrace::new(load_start);
-
-            loop {
-                if let Some(grace) = stop_grace(&stop_rx) {
-                    terminate_child_with_grace(&mut child, grace).await;
-                    cleanup_linux_cgroup(cgroup_dir.as_deref());
-                    return;
-                }
-
-                if let Ok(Some(_status)) = child.try_wait() {
-                    break;
-                }
-
-                if bound_port.is_none()
-                    && let Ok(text) = fs::read_to_string(&port_path)
-                    && let Ok(p) = text.trim().parse::<u16>()
-                    && p > 0
-                {
-                    bound_port = Some(p);
-                    trace.port();
-                }
-
-                if let Some(port) = bound_port
-                    && !ready
-                {
-                    let health = self.poll_health(port, &internal_key).await;
-                    if let Health::Loading(Some(p)) = &health {
-                        self.record_loading(&id, &mut trace, p.clone()).await;
-                    }
-
-                    if health == Health::Ready {
-                        let (load_seconds, resident_bytes, card) = self
-                            .fetch_model_card(port, &internal_key, &model_name)
-                            .await;
-                        ready = true;
-                        trace.finish(&instance_dir);
-                        self.update_instance(&id, |m| {
-                            if m.stop_tx.is_none() {
-                                return;
-                            }
-                            m.state = InstanceState::Running;
-                            m.reason = None;
-                            m.progress = None;
-                            m.port = Some(port);
-                            m.api_key = Some(internal_key.clone());
-                            m.load_seconds = load_seconds;
-                            m.resident_bytes = resident_bytes;
-                            m.model_card = card;
-                        })
-                        .await;
-                        self.metrics
-                            .register_scrape_target(
-                                id.clone(),
-                                format!("http://127.0.0.1:{port}"),
-                                internal_key.clone(),
-                            )
-                            .await;
-                        break;
-                    }
-                }
-
-                let sleep_ms = if bound_port.is_none() { 100 } else { 1000 };
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(sleep_ms)) => {}
-                    _ = stop_rx.changed() => {
-                        if let Some(grace) = stop_grace(&stop_rx) {
-                            terminate_child_with_grace(&mut child, grace).await;
-                            cleanup_linux_cgroup(cgroup_dir.as_deref());
-                            return;
-                        }
-                    }
-                }
-            }
-
-            if ready {
-                tokio::select! {
-                    _ = child.wait() => {}
-                    _ = stop_rx.changed() => {
-                        if let Some(grace) = stop_grace(&stop_rx) {
-                            self.metrics.scrape_and_unregister(&id, now_epoch_ms()).await;
-                            terminate_child_with_grace(&mut child, grace).await;
-                            cleanup_linux_cgroup(cgroup_dir.as_deref());
-                            return;
-                        }
-                    }
-                }
-                self.metrics
-                    .scrape_and_unregister(&id, now_epoch_ms())
-                    .await;
+            if self
+                .supervise_endpoint(
+                    &id,
+                    &internal_key,
+                    &model_name,
+                    load_start,
+                    &mut child,
+                    &mut stop_rx,
+                    cgroup_dir.as_deref(),
+                )
+                .await
+            {
+                return;
             }
 
             cleanup_linux_cgroup(cgroup_dir.as_deref());
@@ -393,33 +442,10 @@ impl Supervisor {
             return;
         }
 
-        let load_start = Instant::now();
-        self.update_instance(&id, |m| {
-            m.state = InstanceState::Loading;
-            m.reason = None;
-            m.progress = Some(FetchProgress::loading());
-            m.load_started = Some(load_start);
-            m.port = None;
-            m.api_key = None;
-            m.model_card = None;
-        })
-        .await;
-
-        let Ok((stdout_file, stderr_file)) = open_truncated_log(&log_path) else {
-            self.record_halted(
-                &id,
-                inst.start_seq,
-                InstanceState::Failed,
-                InstanceReason::RankExit,
-                need_bytes,
-            )
-            .await;
-            self.update_instance(&id, |m| {
-                m.state = InstanceState::Failed;
-                m.reason = Some(InstanceReason::RankExit);
-                m.stop_tx = None;
-            })
-            .await;
+        let Some((load_start, stdout_file, stderr_file)) = self
+            .begin_loading(&inst, need_bytes, &log_path, InstanceReason::RankExit)
+            .await
+        else {
             return;
         };
 
@@ -532,97 +558,20 @@ impl Supervisor {
             )
         });
 
-        let mut registered_metrics = false;
-
         if let Some(ref key) = internal_key {
-            // Rank 0: await port file and `/health`, run until exit/stop.
-            let mut ready = false;
-            let mut bound_port: Option<u16> = None;
-            let mut trace = LoadTrace::new(load_start);
-
-            loop {
-                if let Some(grace) = stop_grace(&stop_rx) {
-                    terminate_child_with_grace(&mut child, grace).await;
-                    cleanup_linux_cgroup(cgroup_dir.as_deref());
-                    return;
-                }
-
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
-
-                if bound_port.is_none()
-                    && let Ok(text) = fs::read_to_string(&port_path)
-                    && let Ok(p) = text.trim().parse::<u16>()
-                    && p > 0
-                {
-                    bound_port = Some(p);
-                    trace.port();
-                }
-
-                if let Some(port) = bound_port
-                    && !ready
-                {
-                    let health = self.poll_health(port, key).await;
-                    if let Health::Loading(Some(p)) = &health {
-                        self.record_loading(&id, &mut trace, p.clone()).await;
-                    }
-                    if health == Health::Ready {
-                        let (load_seconds, resident_bytes, card) =
-                            self.fetch_model_card(port, key, &model_name).await;
-                        ready = true;
-                        trace.finish(&instance_dir);
-                        self.update_instance(&id, |m| {
-                            if m.stop_tx.is_none() {
-                                return;
-                            }
-                            m.state = InstanceState::Running;
-                            m.reason = None;
-                            m.progress = None;
-                            m.port = Some(port);
-                            m.api_key = Some(key.clone());
-                            m.load_seconds = load_seconds;
-                            m.resident_bytes = resident_bytes;
-                            m.model_card = card;
-                        })
-                        .await;
-                        self.metrics
-                            .register_scrape_target(
-                                id.clone(),
-                                format!("http://127.0.0.1:{port}"),
-                                key.clone(),
-                            )
-                            .await;
-                        registered_metrics = true;
-                        break;
-                    }
-                }
-
-                let sleep_ms = if bound_port.is_none() { 100 } else { 1000 };
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(sleep_ms)) => {}
-                    _ = stop_rx.changed() => {
-                        if let Some(grace) = stop_grace(&stop_rx) {
-                            terminate_child_with_grace(&mut child, grace).await;
-                            cleanup_linux_cgroup(cgroup_dir.as_deref());
-                            return;
-                        }
-                    }
-                }
-            }
-
-            if ready {
-                tokio::select! {
-                    _ = child.wait() => {}
-                    _ = stop_rx.changed() => {
-                        if let Some(grace) = stop_grace(&stop_rx) {
-                            self.metrics.scrape_and_unregister(&id, now_epoch_ms()).await;
-                            terminate_child_with_grace(&mut child, grace).await;
-                            cleanup_linux_cgroup(cgroup_dir.as_deref());
-                            return;
-                        }
-                    }
-                }
+            if self
+                .supervise_endpoint(
+                    &id,
+                    key,
+                    &model_name,
+                    load_start,
+                    &mut child,
+                    &mut stop_rx,
+                    cgroup_dir.as_deref(),
+                )
+                .await
+            {
+                return;
             }
         } else {
             // Follower rank (> 0) stays Loading, without an endpoint.
@@ -638,11 +587,6 @@ impl Supervisor {
             }
         }
 
-        if registered_metrics {
-            self.metrics
-                .scrape_and_unregister(&id, now_epoch_ms())
-                .await;
-        }
         cleanup_linux_cgroup(cgroup_dir.as_deref());
 
         if stop_rx.borrow().is_some() {

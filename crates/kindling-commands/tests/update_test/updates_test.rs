@@ -500,6 +500,79 @@ async fn idle_wait_wakes() {
     assert!(update_rx2.borrow().as_ref().is_some_and(|u| u.now));
 }
 
+async fn watch_tesserax(
+    paths: &Paths,
+    base_url: &str,
+    pubkey: ReleaseKeyring,
+    origin: InstallOrigin,
+    (platform, backend): (&str, &str),
+    (version, now): (&str, bool),
+    (window_ms, poll_ms): (u64, u64),
+) {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let metrics = MetricsStore::new();
+    let supervisor = Supervisor::new(
+        paths.clone(),
+        paths.tesserax_bin(),
+        "0.6.11".to_string(),
+        true,
+        0,
+        false,
+        metrics,
+    );
+    let idle = IdleTracker::new();
+    let busy_guard = (!now).then(|| idle.begin());
+    let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
+        version: version.to_string(),
+        now,
+        channel: Some("stable".to_string()),
+        tesserax_version: Some("0.7.0".to_string()),
+    }));
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+    let watcher = tokio::spawn(run_update_watcher_full(
+        client,
+        base_url.to_string(),
+        paths.clone(),
+        origin,
+        backend.to_string(),
+        "0.6.11".to_string(),
+        Some(platform.to_string()),
+        Arc::clone(&supervisor),
+        idle,
+        pubkey,
+        "0.2.0".to_string(),
+        Duration::from_millis(window_ms),
+        Duration::from_millis(poll_ms),
+        update_rx,
+        shutdown_tx,
+        shutdown_rx.clone(),
+    ));
+
+    if let Some(busy_guard) = busy_guard {
+        // tesserax downloads during the request. Restart awaits idle.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !*shutdown_rx.borrow(),
+            "must not restart while request is in flight"
+        );
+
+        drop(busy_guard);
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !*shutdown_rx.borrow() {
+            shutdown_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect(if now {
+        "tesserax component update should trigger clean restart"
+    } else {
+        "should restart once idle window elapses"
+    });
+    watcher.await.unwrap();
+}
+
 #[tokio::test]
 async fn updates_managed_tesserax() {
     let key = SigningKey::from_bytes(&[91u8; 32]);
@@ -510,100 +583,24 @@ async fn updates_managed_tesserax() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
-    let routes = Arc::new(build_tesserax_routes(
-        &base_url,
-        &key,
-        "0.7.0",
-        "darwin-arm64",
-        "metal",
-        fake_bin,
-    ));
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let routes = Arc::clone(&routes);
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(
-                        io,
-                        service_fn(move |req: Request<hyper::body::Incoming>| {
-                            let routes = Arc::clone(&routes);
-                            async move {
-                                let path = req.uri().path().to_string();
-                                let resp = match routes.get(&path) {
-                                    Some(body) => Response::builder()
-                                        .status(StatusCode::OK)
-                                        .body(Full::new(Bytes::from(body.clone())))
-                                        .unwrap(),
-                                    None => Response::builder()
-                                        .status(StatusCode::NOT_FOUND)
-                                        .body(Full::new(Bytes::from_static(b"not found")))
-                                        .unwrap(),
-                                };
-                                Ok::<_, std::convert::Infallible>(resp)
-                            }
-                        }),
-                    )
-                    .await;
-            });
-        }
-    });
+    let routes = build_tesserax_routes(&base_url, &key, "0.7.0", "darwin-arm64", "metal", fake_bin);
+    let server = serve_updates(listener, routes);
 
     for (label, origin) in [
         ("tesserax-brew", InstallOrigin::Homebrew),
         ("tesserax-npm", InstallOrigin::Npm),
     ] {
         let (root, paths) = state_with_versions(label, &["0.2.0"], "0.2.0");
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let metrics = MetricsStore::new();
-        let supervisor = Supervisor::new(
-            paths.clone(),
-            paths.tesserax_bin(),
-            "0.6.11".to_string(),
-            true,
-            0,
-            false,
-            metrics,
-        );
-        let idle = IdleTracker::new();
-        let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
-            version: "0.3.0".to_string(),
-            now: true,
-            channel: Some("stable".to_string()),
-            tesserax_version: Some("0.7.0".to_string()),
-        }));
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-        let watcher = tokio::spawn(run_update_watcher_full(
-            client,
-            base_url.clone(),
-            paths.clone(),
-            origin,
-            "metal".to_string(),
-            "0.6.11".to_string(),
-            Some("darwin-arm64".to_string()),
-            Arc::clone(&supervisor),
-            idle,
+        watch_tesserax(
+            &paths,
+            &base_url,
             pubkey.clone(),
-            "0.2.0".to_string(),
-            Duration::from_millis(10),
-            Duration::from_millis(5),
-            update_rx,
-            shutdown_tx,
-            shutdown_rx.clone(),
-        ));
-
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !*shutdown_rx.borrow() {
-                shutdown_rx.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("tesserax component update should trigger clean restart");
-        watcher.await.unwrap();
+            origin,
+            ("darwin-arm64", "metal"),
+            ("0.3.0", true),
+            (10, 5),
+        )
+        .await;
 
         // Homebrew/npm: daemon untouched, tesserax component updated to 0.7.0.
         assert_eq!(
@@ -640,106 +637,20 @@ async fn tesserax_waits_idle() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
-    let routes = Arc::new(build_tesserax_routes(
-        &base_url,
-        &key,
-        "0.7.0",
-        "linux-x64",
-        "cuda",
-        fake_bin,
-    ));
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let routes = Arc::clone(&routes);
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(
-                        io,
-                        service_fn(move |req: Request<hyper::body::Incoming>| {
-                            let routes = Arc::clone(&routes);
-                            async move {
-                                let path = req.uri().path().to_string();
-                                let resp = match routes.get(&path) {
-                                    Some(body) => Response::builder()
-                                        .status(StatusCode::OK)
-                                        .body(Full::new(Bytes::from(body.clone())))
-                                        .unwrap(),
-                                    None => Response::builder()
-                                        .status(StatusCode::NOT_FOUND)
-                                        .body(Full::new(Bytes::from_static(b"not found")))
-                                        .unwrap(),
-                                };
-                                Ok::<_, std::convert::Infallible>(resp)
-                            }
-                        }),
-                    )
-                    .await;
-            });
-        }
-    });
+    let routes = build_tesserax_routes(&base_url, &key, "0.7.0", "linux-x64", "cuda", fake_bin);
+    let server = serve_updates(listener, routes);
 
     let (root, paths) = state_with_versions("tesserax-self", &["0.2.0"], "0.2.0");
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let metrics = MetricsStore::new();
-    let supervisor = Supervisor::new(
-        paths.clone(),
-        paths.tesserax_bin(),
-        "0.6.11".to_string(),
-        true,
-        0,
-        false,
-        metrics,
-    );
-    let idle = IdleTracker::new();
-    let busy_guard = idle.begin();
-
-    let (_update_tx, update_rx) = watch::channel(Some(UpdateSpec {
-        version: "0.2.0".to_string(),
-        now: false,
-        channel: Some("stable".to_string()),
-        tesserax_version: Some("0.7.0".to_string()),
-    }));
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-    let watcher = tokio::spawn(run_update_watcher_full(
-        client,
-        base_url.clone(),
-        paths.clone(),
-        InstallOrigin::SelfManaged,
-        "cuda".to_string(),
-        "0.6.11".to_string(),
-        Some("linux-x64".to_string()),
-        Arc::clone(&supervisor),
-        idle,
+    watch_tesserax(
+        &paths,
+        &base_url,
         pubkey,
-        "0.2.0".to_string(),
-        Duration::from_millis(60),
-        Duration::from_millis(15),
-        update_rx,
-        shutdown_tx,
-        shutdown_rx.clone(),
-    ));
-
-    // tesserax downloads during the request. Restart awaits idle.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        !*shutdown_rx.borrow(),
-        "must not restart while request is in flight"
-    );
-
-    drop(busy_guard);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !*shutdown_rx.borrow() {
-            shutdown_rx.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("should restart once idle window elapses");
-    watcher.await.unwrap();
+        InstallOrigin::SelfManaged,
+        ("linux-x64", "cuda"),
+        ("0.2.0", false),
+        (60, 15),
+    )
+    .await;
 
     assert_eq!(
         read_component_current_version(&paths, COMPONENT_TESSERAX).as_deref(),

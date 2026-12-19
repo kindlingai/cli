@@ -1,6 +1,6 @@
 use crate::PROTOCOL_VERSION;
 use crate::downloads::revisions_cached;
-use crate::guard::{all_repos_cached, append_recipe_args, parse_fetch_progress_line};
+use crate::guard::{FetchTotals, all_repos_cached, append_recipe_args};
 use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::metrics::now_epoch_ms;
 use crate::osproc::{kill_pid, terminate_pid};
@@ -8,14 +8,14 @@ use crate::paths::{read_trimmed_secret, write_atomic};
 use crate::proto::{DesiredTuneJob, TuneReport};
 use crate::recipe::{validate_knobs, validate_profile_choice, validate_recipe};
 use crate::supervisor::{Supervisor, TuneQuiesceGuard, open_truncated_log};
-use crate::ws::ensure_rustls_provider;
+use crate::ws::{ensure_rustls_provider, pong_timeout, send_ping};
 use futures_util::{SinkExt, StreamExt};
 use http::HeaderValue;
 use http::header::AUTHORIZATION;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -34,7 +34,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 const MAX_COMPLETED_HISTORY: usize = 64;
 const WS_RECONNECT_BACKOFF_SECS: [u64; 5] = [1, 2, 4, 5, 5];
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
-const WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_MAX_PENDING_FRAMES: usize = 256;
 const WS_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const TUNE_CANCEL_GRACE: Duration = Duration::from_secs(10);
@@ -758,21 +757,11 @@ async fn run_tune_ws_publisher(
                                 }
                             }
                             _ = ping_interval.tick() => {
-                                if pong_deadline.is_some() {
-                                    let _ = ws_stream.close(None).await;
+                                if !send_ping(&mut ws_stream, &mut pong_deadline).await {
                                     break;
                                 }
-                                if ws_stream.send(Message::Text("ping".into())).await.is_err() {
-                                    break;
-                                }
-                                pong_deadline = Some(TokioInstant::now() + WS_PONG_TIMEOUT);
                             }
-                            _ = async {
-                                match pong_deadline {
-                                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                                    None => std::future::pending::<()>().await,
-                                }
-                            } => {
+                            _ = pong_timeout(pong_deadline) => {
                                 let _ = ws_stream.close(None).await;
                                 break;
                             }
@@ -851,48 +840,6 @@ where
         }
         let bytes: Vec<u8> = tail.into_iter().collect();
         String::from_utf8_lossy(&bytes).into_owned()
-    })
-}
-
-fn spawn_fetch_line_reader<R>(
-    mut reader: R,
-    mut log_file: Option<fs::File>,
-    tx: mpsc::Sender<String>,
-) -> JoinHandle<()>
-where
-    R: AsyncRead + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
-        let mut chunk = [0u8; 4096];
-        let mut pending: Vec<u8> = Vec::new();
-        loop {
-            match reader.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let slice = &chunk[..n];
-                    if let Some(ref mut f) = log_file {
-                        let _ = f.write_all(slice);
-                    }
-                    for &b in slice {
-                        if b == b'\n' || b == b'\r' {
-                            if !pending.is_empty() {
-                                let line = String::from_utf8_lossy(&pending).into_owned();
-                                pending.clear();
-                                if tx.send(line).await.is_err() {
-                                    return;
-                                }
-                            }
-                        } else if pending.len() < MAX_FETCH_LINE_BYTES {
-                            pending.push(b);
-                        }
-                    }
-                }
-            }
-        }
-        if !pending.is_empty() {
-            let line = String::from_utf8_lossy(&pending).into_owned();
-            let _ = tx.send(line).await;
-        }
     })
 }
 

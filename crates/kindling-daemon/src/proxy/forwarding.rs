@@ -301,21 +301,7 @@ pub(super) async fn forward_to_upstream(
         };
         let status = upstream_resp.status();
         let (resp_parts, resp_body) = upstream_resp.into_parts();
-        let mut out = Response::builder().status(status);
-        if let Some(headers) = out.headers_mut() {
-            for (name, val) in &resp_parts.headers {
-                if is_hop_by_hop(name) {
-                    continue;
-                }
-                headers.append(name.clone(), val.clone());
-            }
-        }
-        return out.body(resp_body.boxed()).unwrap_or_else(|_| {
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &json!({"error": "response error"}),
-            )
-        });
+        return relay_response(status, &resp_parts.headers, resp_body.boxed());
     }
 
     let mut tried: Vec<String> = Vec::new();
@@ -448,22 +434,30 @@ pub(super) async fn forward_to_upstream(
             _in_flight: Some(in_flight_guard),
         };
 
-        let mut out = Response::builder().status(status);
-        if let Some(headers) = out.headers_mut() {
-            for (name, val) in &resp_parts.headers {
-                if is_hop_by_hop(name) {
-                    continue;
-                }
-                headers.append(name.clone(), val.clone());
-            }
-        }
-        return out.body(tracked.boxed()).unwrap_or_else(|_| {
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &json!({"error": "response error"}),
-            )
-        });
+        return relay_response(status, &resp_parts.headers, tracked.boxed());
     }
+}
+
+pub(super) fn relay_response(
+    status: StatusCode,
+    upstream_headers: &HeaderMap,
+    body: ProxyBody,
+) -> Response<ProxyBody> {
+    let mut out = Response::builder().status(status);
+    if let Some(headers) = out.headers_mut() {
+        for (name, val) in upstream_headers {
+            if is_hop_by_hop(name) {
+                continue;
+            }
+            headers.append(name.clone(), val.clone());
+        }
+    }
+    out.body(body).unwrap_or_else(|_| {
+        json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error": "response error"}),
+        )
+    })
 }
 
 const MAX_SSE_PRE_TOKEN_LINE_BYTES: usize = 64 * 1024;

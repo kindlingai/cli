@@ -1,7 +1,6 @@
+use crate::components::ManagerDeps;
 use crate::components::{COMPONENT_MENTAT, ComponentError, latest_installed_component_bin};
-use crate::components::{ComponentResolver, DefaultComponentResolver};
-use crate::loader::IfaceProvider;
-use crate::net::{Interface, interfaces, is_local_ip};
+use crate::net::{Interface, is_local_ip};
 use crate::osproc::{kill_pid, pid_alive, terminate_pid};
 use crate::osproc::{open_truncated_log, terminate_child_with_grace};
 use crate::paths::{Paths, bin_name, is_executable, read_trimmed_secret, write_atomic};
@@ -30,9 +29,6 @@ pub const DEFAULT_MENTAT_UNIVERSE: &str = "default";
 const MENTAT_BIN_ENV: &str = "KINDLING_MENTAT_BIN";
 
 const MENTAT_STOP_GRACE: Duration = Duration::from_secs(10);
-const CRASH_WINDOW: Duration = Duration::from_secs(600);
-const CRASH_BACKOFF_SECS: [u64; 5] = [2, 4, 8, 16, 32];
-const MAX_CRASHES_IN_WINDOW: usize = 6;
 const HTTP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,12 +326,7 @@ struct ActiveMentat {
 }
 
 pub struct MentatManager {
-    paths: Paths,
-    portal_url: String,
-    backend: String,
-    components: Arc<dyn ComponentResolver>,
-    allow_loopback: bool,
-    iface_provider: IfaceProvider,
+    deps: ManagerDeps,
     state: Arc<RwLock<MentatState>>,
     ever_configured: RwLock<bool>,
     endpoints: Arc<RwLock<Option<MentatEndpoints>>>,
@@ -344,31 +335,12 @@ pub struct MentatManager {
 
 impl MentatManager {
     pub fn new(paths: Paths, portal_url: String, backend: String) -> Arc<Self> {
-        Self::with_deps(
-            paths,
-            portal_url,
-            backend,
-            Arc::new(DefaultComponentResolver),
-            cfg!(debug_assertions),
-            Arc::new(interfaces),
-        )
+        Self::with_deps(ManagerDeps::new(paths, portal_url, backend))
     }
 
-    pub fn with_deps(
-        paths: Paths,
-        portal_url: String,
-        backend: String,
-        components: Arc<dyn ComponentResolver>,
-        allow_loopback: bool,
-        iface_provider: IfaceProvider,
-    ) -> Arc<Self> {
+    pub fn with_deps(deps: ManagerDeps) -> Arc<Self> {
         Arc::new(Self {
-            paths,
-            portal_url: portal_url.trim_end_matches('/').to_string(),
-            backend,
-            components,
-            allow_loopback,
-            iface_provider,
+            deps,
             state: Arc::new(RwLock::new(MentatState::Off)),
             ever_configured: RwLock::new(false),
             endpoints: Arc::new(RwLock::new(None)),
@@ -377,11 +349,11 @@ impl MentatManager {
     }
 
     pub fn mentat_dir(&self) -> PathBuf {
-        self.paths.mentat_dir()
+        self.deps.paths.mentat_dir()
     }
 
     pub fn secret_file(&self) -> PathBuf {
-        self.paths.mentat_secret_file()
+        self.deps.paths.mentat_secret_file()
     }
 
     pub async fn state(&self) -> MentatState {
@@ -459,8 +431,8 @@ impl MentatManager {
             }
         }
 
-        let ifaces = (self.iface_provider)();
-        let validated = match validate_mentat_network(&spec, &ifaces, self.allow_loopback) {
+        let ifaces = (self.deps.iface_provider)();
+        let validated = match validate_mentat_network(&spec, &ifaces, self.deps.allow_loopback) {
             Ok(v) => v,
             Err(err) => {
                 eprintln!("kindling: refusing mentat start: {err}");
@@ -477,12 +449,12 @@ impl MentatManager {
                 "kindling: failed to create mentat dir {}: {err}",
                 mentat_dir.display()
             );
-            remove_mentat_secret(&self.paths);
+            remove_mentat_secret(&self.deps.paths);
             *self.state.write().await = MentatState::Error;
             return;
         }
 
-        let secret_path = match write_mentat_secret(&self.paths, &spec.secret) {
+        let secret_path = match write_mentat_secret(&self.deps.paths, &spec.secret) {
             Ok(p) => p,
             Err(err) => {
                 eprintln!("kindling: failed to write mentat secret file: {err}");
@@ -513,8 +485,8 @@ impl MentatManager {
 
     pub async fn cleanup_on_revoke(&self) {
         self.stop_inner(MentatState::Off, true).await;
-        let _ = fs::remove_file(self.paths.mentat_pid_file());
-        let _ = fs::remove_file(self.paths.mentat_router_pid_file());
+        let _ = fs::remove_file(self.deps.paths.mentat_pid_file());
+        let _ = fs::remove_file(self.deps.paths.mentat_router_pid_file());
     }
 
     async fn stop_inner(&self, next_state: MentatState, clear_secret: bool) {
@@ -525,7 +497,7 @@ impl MentatManager {
         }
         *self.endpoints.write().await = None;
         if clear_secret {
-            remove_mentat_secret(&self.paths);
+            remove_mentat_secret(&self.deps.paths);
         }
         *self.state.write().await = next_state;
     }
@@ -540,7 +512,7 @@ impl MentatManager {
         let mut crash_times: VecDeque<Instant> = VecDeque::new();
         let mentat_dir = self.mentat_dir();
         let log_path = mentat_dir.join("log");
-        let head_json_path = self.paths.mentat_head_json_file();
+        let head_json_path = self.deps.paths.mentat_head_json_file();
         let endpoints = MentatEndpoints {
             bind: validated.bind,
             port: validated.port,
@@ -555,17 +527,7 @@ impl MentatManager {
             *self.state.write().await = MentatState::Starting;
             *self.endpoints.write().await = None;
 
-            let bin_path = match self
-                .components
-                .ensure_component(
-                    &self.portal_url,
-                    &self.paths,
-                    COMPONENT_MENTAT,
-                    &spec.version,
-                    &self.backend,
-                )
-                .await
-            {
+            let bin_path = match self.deps.ensure(COMPONENT_MENTAT, &spec.version).await {
                 Ok(p) => p,
                 Err(ComponentError::Unsupported(msg)) => {
                     eprintln!("kindling: mentat unsupported: {msg}");
@@ -687,31 +649,14 @@ impl MentatManager {
         crash_times: &mut VecDeque<Instant>,
         stop_rx: &mut watch::Receiver<bool>,
     ) -> bool {
-        let now = Instant::now();
-        crash_times.push_back(now);
-        while let Some(&front) = crash_times.front() {
-            if now.duration_since(front) > CRASH_WINDOW {
-                crash_times.pop_front();
-            } else {
-                break;
-            }
-        }
-
-        if crash_times.len() >= MAX_CRASHES_IN_WINDOW {
-            *self.state.write().await = MentatState::Error;
-            return false;
-        }
-
-        *self.state.write().await = MentatState::Starting;
-        let idx = crash_times
-            .len()
-            .saturating_sub(1)
-            .min(CRASH_BACKOFF_SECS.len() - 1);
-        let delay = Duration::from_secs(CRASH_BACKOFF_SECS[idx]);
-        tokio::select! {
-            _ = tokio::time::sleep(delay) => !*stop_rx.borrow(),
-            _ = stop_rx.changed() => !*stop_rx.borrow(),
-        }
+        crate::components::handle_crash(
+            crash_times,
+            stop_rx,
+            &self.state,
+            MentatState::Starting,
+            MentatState::Error,
+        )
+        .await
     }
 }
 

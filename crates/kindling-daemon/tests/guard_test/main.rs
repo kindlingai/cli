@@ -82,20 +82,7 @@ impl DiskReader for MockDiskReader {
 }
 
 fn make_recipe(repo_name: &str, model_name: &str) -> String {
-    format!(
-        r#"name = "{model_name}"
-about = "Test recipe for {model_name}"
-
-[weights]
-hf = "kindlingai/{repo_name}@0123456789abcdef0123456789abcdef01234567"
-
-[serve]
-task = "generate"
-served_model_name = "{model_name}"
-max_model_len = 8192
-slots = 2
-"#
-    )
+    kindling_testkit::make_recipe(repo_name, model_name, 8192)
 }
 
 fn make_instance(
@@ -107,25 +94,10 @@ fn make_instance(
     gated: bool,
 ) -> DesiredInstance {
     DesiredInstance {
-        instance_id: id.to_string(),
-        start_seq,
-        catalog_id: name.to_string(),
-        revision: 1,
-        workload: "llm".to_string(),
-        profile: None,
         gated,
-        recipe_toml: make_recipe(name, name),
         budget_bytes,
         disk_bytes,
-        min_tesserax: Some("0.4.21".to_string()),
-        knobs: InstanceKnobs {
-            max_model_len: Some(8192),
-            slots: Some(2),
-            served_model_name: Some(name.to_string()),
-            kv_cache_tokens: None,
-            default_reasoning_effort: None,
-        },
-        cluster: None,
+        ..kindling_testkit::sample_instance(id, name, start_seq, 8192)
     }
 }
 
@@ -197,6 +169,7 @@ async fn apply_live(engine: &str, inst: DesiredInstance) -> (Arc<Supervisor>, Pa
         engine.to_string(),
         true,
         128 * GIB,
+        true,
         MockDiskReader::new(500 * GIB),
         MetricsStore::new(),
     );
@@ -231,6 +204,7 @@ fn test_supervisor(
         version.to_string(),
         true,
         memory,
+        true,
         MockDiskReader::new(disk),
         MetricsStore::new(),
     )
@@ -647,25 +621,31 @@ fn disk_defaults() {
     assert_eq!(zeroed.disk_bytes, 0);
 }
 
+fn assert_progress(line: &str, repo: &str, done: Option<u64>, total: u64) {
+    assert_eq!(
+        parse_fetch_progress_line(line),
+        Some(LiveFetchSample {
+            repo: Some(repo.to_string()),
+            done,
+            total
+        }),
+        "{line}"
+    );
+}
+
 fn fetch_samples() {
     // Live `tesserax fetch` progress line parser.
-    assert_eq!(
-        parse_fetch_progress_line(
-            "\r\x1b[2K\x1b[?7ldownload kindlingai/Qwen4-35B-A3B 0.0 B/24.2 GB 0%\x1b[?7h"
-        ),
-        Some(LiveFetchSample {
-            repo: Some("kindlingai/Qwen4-35B-A3B".to_string()),
-            done: Some(0),
-            total: 24_200_000_000,
-        })
+    assert_progress(
+        "\r\x1b[2K\x1b[?7ldownload kindlingai/Qwen4-35B-A3B 0.0 B/24.2 GB 0%\x1b[?7h",
+        "kindlingai/Qwen4-35B-A3B",
+        Some(0),
+        24_200_000_000,
     );
-    assert_eq!(
-        parse_fetch_progress_line("download kindlingai/Qwen4-35B-A3B 1.5 GB/24.2 GB 6%"),
-        Some(LiveFetchSample {
-            repo: Some("kindlingai/Qwen4-35B-A3B".to_string()),
-            done: Some(1_500_000_000),
-            total: 24_200_000_000,
-        })
+    assert_progress(
+        "download kindlingai/Qwen4-35B-A3B 1.5 GB/24.2 GB 6%",
+        "kindlingai/Qwen4-35B-A3B",
+        Some(1_500_000_000),
+        24_200_000_000,
     );
     assert_eq!(
         parse_fetch_progress_line(
@@ -673,29 +653,23 @@ fn fetch_samples() {
         ),
         None
     );
-    assert_eq!(
-        parse_fetch_progress_line("download kindlingai/Qwen4-35B-A3B: 24159191040 bytes"),
-        Some(LiveFetchSample {
-            repo: Some("kindlingai/Qwen4-35B-A3B".to_string()),
-            done: None,
-            total: 24_159_191_040,
-        })
+    assert_progress(
+        "download kindlingai/Qwen4-35B-A3B: 24159191040 bytes",
+        "kindlingai/Qwen4-35B-A3B",
+        None,
+        24_159_191_040,
     );
-    assert_eq!(
-        parse_fetch_progress_line("download kindlingai/foo total_bytes=4294967296 done_bytes=1024"),
-        Some(LiveFetchSample {
-            repo: Some("kindlingai/foo".to_string()),
-            done: Some(1024),
-            total: 4_294_967_296,
-        })
+    assert_progress(
+        "download kindlingai/foo total_bytes=4294967296 done_bytes=1024",
+        "kindlingai/foo",
+        Some(1024),
+        4_294_967_296,
     );
-    assert_eq!(
-        parse_fetch_progress_line(r#"{"repo":"kindlingai/foo","done":512,"total":2147483648}"#),
-        Some(LiveFetchSample {
-            repo: Some("kindlingai/foo".to_string()),
-            done: Some(512),
-            total: 2_147_483_648,
-        })
+    assert_progress(
+        r#"{"repo":"kindlingai/foo","done":512,"total":2147483648}"#,
+        "kindlingai/foo",
+        Some(512),
+        2_147_483_648,
     );
     assert_eq!(
         parse_fetch_progress_line("download kindlingai/Qwen4-35B-A3B"),

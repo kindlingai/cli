@@ -6,21 +6,16 @@ use http::header::{
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
+use hyper_util::rt::TokioIo;
 use kindling::proto::{
-    DesiredInstance, DesiredSettings, DesiredState, DesiredTuneJob, InstanceKnobs, SyncResponse,
+    DesiredInstance, DesiredSettings, DesiredState, DesiredTuneJob, InstanceKnobs,
 };
-use kindling_testkit::{fake_tesserax_bin, pick_free_port, temp_state_dir};
+use kindling_testkit::{DaemonProc, PortalSync, fake_tesserax_bin, pick_free_port, temp_state_dir};
 use serde_json::{Value, json};
-use std::convert::Infallible;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -95,8 +90,7 @@ fn sample_tune_job(run_id: &str, name: &str, pause_running: bool) -> DesiredTune
 }
 
 struct MockTunePortalState {
-    generation: u64,
-    desired: DesiredState,
+    sync: PortalSync,
     sync_payloads: Vec<Value>,
     ws_frames: Vec<Value>,
     ws_connections: usize,
@@ -115,13 +109,8 @@ struct MockTunePortal {
 
 impl MockTunePortal {
     async fn start(initial_desired: DesiredState) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind mock tune portal");
-        let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(MockTunePortalState {
-            generation: 1,
-            desired: initial_desired,
+            sync: PortalSync::new(initial_desired),
             sync_payloads: Vec::new(),
             ws_frames: Vec::new(),
             ws_connections: 0,
@@ -131,46 +120,22 @@ impl MockTunePortal {
             finish_auto_applied: true,
             ws_send_tx: None,
         }));
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-        let st = Arc::clone(&state);
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    accept_res = listener.accept() => {
-                        let Ok((stream, _)) = accept_res else { continue; };
-                        let st_conn = Arc::clone(&st);
-                        tokio::spawn(async move {
-                            let io = TokioIo::new(stream);
-                            let svc = service_fn(move |req| {
-                                let s = Arc::clone(&st_conn);
-                                async move { Ok::<_, Infallible>(handle_mock_portal(s, req).await) }
-                            });
-                            let _ = auto::Builder::new(TokioExecutor::new())
-                                .serve_connection_with_upgrades(io, svc)
-                                .await;
-                        });
-                    }
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-
+        let (url, shutdown_tx) = kindling_testkit::serve_portal(
+            "bind mock tune portal",
+            true,
+            &state,
+            handle_mock_portal,
+        )
+        .await;
         Self {
-            url: format!("http://127.0.0.1:{port}"),
+            url,
             state,
             shutdown_tx,
         }
     }
 
     async fn update_desired(&self, desired: DesiredState) {
-        let mut st = self.state.lock().await;
-        st.generation += 1;
-        st.desired = desired;
+        self.state.lock().await.sync.update(desired);
     }
 
     async fn send_ws_cancel(&self) -> bool {
@@ -344,19 +309,7 @@ async fn handle_mock_portal(
             .unwrap_or(0);
         let mut st = state.lock().await;
         st.sync_payloads.push(parsed);
-        let desired = if applied_gen == st.generation {
-            None
-        } else {
-            Some(st.desired.clone())
-        };
-        let resp = SyncResponse {
-            generation: st.generation,
-            interval_s: 1,
-            update: None,
-            desired,
-            server_time: None,
-            ws: false,
-        };
+        let resp = st.sync.response(applied_gen, 1);
         return portal_json(StatusCode::OK, &resp);
     }
 
@@ -375,8 +328,7 @@ async fn handle_mock_portal(
         }
         st.finish_payloads.push(parsed);
         // Like Portal, clear desired.tune and bump generation on finish.
-        st.desired.tune = None;
-        st.generation += 1;
+        st.sync.finish_tune();
         let auto_applied = st.finish_auto_applied;
         return portal_json(
             StatusCode::OK,
@@ -391,77 +343,24 @@ async fn handle_mock_portal(
     portal_json(StatusCode::NOT_FOUND, &json!({"error": "not found"}))
 }
 
-struct DaemonProc {
-    child: Child,
-    log_path: PathBuf,
-}
+fn launch_daemon(
+    state_dir: &Path,
+    portal_url: &str,
+    tesserax: &Path,
+    extra_env: &[(&str, &str)],
+) -> DaemonProc {
+    fs::write(state_dir.join("token"), format!("{TEST_TOKEN}\n")).expect("write token");
+    fs::write(state_dir.join("machine_id"), "m_tunetest\n").expect("write machine_id");
 
-impl DaemonProc {
-    fn spawn(
-        state_dir: &Path,
-        portal_url: &str,
-        tesserax: &Path,
-        extra_env: &[(&str, &str)],
-    ) -> Self {
-        fs::write(state_dir.join("token"), format!("{TEST_TOKEN}\n")).expect("write token");
-        fs::write(state_dir.join("machine_id"), "m_tunetest\n").expect("write machine_id");
-
-        let log_path = state_dir.join("daemon-test.log");
-        let log_file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&log_path)
-            .expect("open daemon log");
-        let stderr_file = log_file.try_clone().expect("clone daemon log");
-
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kindling"));
-        cmd.arg("run")
-            .arg("--state-dir")
-            .arg(state_dir)
-            .env("KINDLING_PORTAL_URL", portal_url)
-            .env("KINDLING_TESSERAX", tesserax)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::from(stderr_file));
-        for (k, v) in extra_env {
-            cmd.env(k, v);
-        }
-        let child = cmd.spawn().expect("spawn kindling daemon");
-        Self { child, log_path }
-    }
-
-    fn read_logs(&self) -> String {
-        fs::read_to_string(&self.log_path).unwrap_or_default()
-    }
-
-    fn stop(&mut self) {
-        #[cfg(unix)]
-        {
-            let _ = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(self.child.id() as i32),
-                nix::sys::signal::Signal::SIGTERM,
-            );
-        }
+    kindling_testkit::spawn_daemon(
+        env!("CARGO_BIN_EXE_kindling"),
+        state_dir,
+        portal_url,
+        tesserax,
+        extra_env,
         #[cfg(not(unix))]
-        {
-            let _ = self.child.kill();
-        }
-        for _ in 0..200 {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for DaemonProc {
-    fn drop(&mut self) {
-        self.stop();
-    }
+        true,
+    )
 }
 
 async fn wait_for<F, Fut>(timeout: Duration, mut pred: F) -> bool
@@ -520,7 +419,7 @@ async fn start_serving(
     env: &[(&str, &str)],
 ) -> (MockTunePortal, DaemonProc) {
     let portal = MockTunePortal::start(tune_state(port, vec![inst.clone()], None)).await;
-    let daemon = DaemonProc::spawn(dir, &portal.url, &fake_tesserax_bin(), env);
+    let daemon = launch_daemon(dir, &portal.url, &fake_tesserax_bin(), env);
     let running = wait_for(Duration::from_secs(15), || async {
         let syncs = portal.sync_payloads().await;
         latest_instance_state(&syncs, &inst.instance_id).as_deref() == Some("running")
@@ -546,7 +445,7 @@ async fn wait_finish(portal: &MockTunePortal, daemon: &DaemonProc, seconds: u64)
 fn start_pickup(state_dir: &Path, portal: &MockTunePortal, tune_log: &Path) -> DaemonProc {
     let fake_tx = fake_tesserax_bin();
 
-    DaemonProc::spawn(
+    launch_daemon(
         state_dir,
         &portal.url,
         &fake_tx,
@@ -828,7 +727,7 @@ async fn start_retry(state_dir: &Path, portal: &MockTunePortal) -> DaemonProc {
 
     let fake_tx = fake_tesserax_bin();
 
-    DaemonProc::spawn(
+    launch_daemon(
         state_dir,
         &portal.url,
         &fake_tx,

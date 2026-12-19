@@ -476,14 +476,14 @@ pub(super) async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             let effective_p2p = if no_p2p {
                 Some(false)
             } else {
-                local_settings.as_ref().and_then(|s| s.p2p)
+                local_settings.as_ref().and_then(|s| s.p2p.p2p)
             };
             let effective_p2p_seed = if p2p_seed {
                 Some(true)
             } else if no_p2p {
                 Some(false)
             } else {
-                local_settings.as_ref().and_then(|s| s.p2p_seed)
+                local_settings.as_ref().and_then(|s| s.p2p.p2p_seed)
             };
             let clean_p2p_rate = p2p_rate
                 .map(|s| s.trim().to_string())

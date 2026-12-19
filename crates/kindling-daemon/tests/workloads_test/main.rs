@@ -10,7 +10,7 @@ use kindling_core::machine::parse_machine_json;
 use kindling_core::metrics::{BUCKET_SECS, MetricsStore, bucket_start_for, now_epoch_ms};
 use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::{
-    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, SyncRequest, SyncResponse,
+    DesiredInstance, DesiredSettings, DesiredState, SyncRequest, SyncResponse,
 };
 use kindling_daemon::link::ActiveLink;
 use kindling_daemon::proxy::{IdleTracker, ProxyContext, run_proxy};
@@ -41,44 +41,12 @@ impl DiskReader for MockDiskReader {
     }
 }
 
-fn make_recipe(model_name: &str) -> String {
-    format!(
-        r#"name = "{model_name}"
-about = "Test recipe for {model_name}"
-
-[weights]
-hf = "kindlingai/{model_name}@0123456789abcdef0123456789abcdef01234567"
-
-[serve]
-task = "generate"
-served_model_name = "{model_name}"
-max_model_len = 4096
-slots = 2
-"#
-    )
-}
-
 fn make_instance(id: &str, workload: &str, model_name: &str) -> DesiredInstance {
     DesiredInstance {
-        instance_id: id.to_string(),
-        start_seq: 1,
-        catalog_id: model_name.to_string(),
-        revision: 1,
         workload: workload.to_string(),
-        profile: None,
-        gated: false,
-        recipe_toml: make_recipe(model_name),
-        budget_bytes: 2 * GIB,
         disk_bytes: GIB,
         min_tesserax: Some("0.6.0".to_string()),
-        knobs: InstanceKnobs {
-            max_model_len: Some(4096),
-            slots: Some(2),
-            served_model_name: Some(model_name.to_string()),
-            kv_cache_tokens: None,
-            default_reasoning_effort: None,
-        },
-        cluster: None,
+        ..kindling_testkit::sample_instance(id, model_name, 1, 4096)
     }
 }
 
@@ -92,29 +60,14 @@ fn fake_probe() -> kindling_core::machine::MachineProbe {
 
 async fn wait_for_running_models(proxy_port: u16, expected_models: &[&str]) {
     let client = Client::builder().no_proxy().build().unwrap();
-    let url = format!("http://127.0.0.1:{proxy_port}/v1/models");
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            if let Ok(resp) = client.get(&url).send().await
-                && resp.status().is_success()
-                && let Ok(val) = resp.json::<Value>().await
-                && let Some(arr) = val.get("data").and_then(|d| d.as_array())
-            {
-                let ids: Vec<&str> = arr
-                    .iter()
-                    .filter_map(|m| m.get("id").and_then(|i| i.as_str()))
-                    .collect();
-                if expected_models.iter().all(|m| ids.contains(m)) {
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(75)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!("timed out waiting for models {expected_models:?} on port {proxy_port}")
-    });
+    kindling_testkit::wait_for_models(
+        &client,
+        proxy_port,
+        expected_models,
+        Duration::from_secs(15),
+        Duration::from_millis(75),
+    )
+    .await;
 }
 
 fn build_multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
@@ -170,6 +123,7 @@ fn workload_supervisor(
         version.to_string(),
         supported,
         memory,
+        true,
         Arc::new(MockDiskReader(disk)),
         Arc::clone(metrics),
     )

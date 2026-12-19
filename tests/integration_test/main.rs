@@ -3,35 +3,27 @@ use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
 use kindling::machine::{gb_to_bytes, parse_machine_json};
 use kindling::metrics::{
     MAX_UNSENT_BUCKETS_PER_INSTANCE, MetricsStore, bucket_start_for, hist_index,
     parse_prometheus_tokens,
 };
-use kindling::proto::{
-    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, SyncResponse,
-};
+use kindling::proto::{DesiredInstance, DesiredSettings, DesiredState};
 use kindling::recipe::validate_recipe;
-use kindling_testkit::{fake_tesserax_bin, pick_free_port, temp_state_dir};
+use kindling_testkit::{DaemonProc, PortalSync, fake_tesserax_bin, pick_free_port, temp_state_dir};
 use reqwest::Client;
 use serde_json::{Value, json};
-use std::convert::Infallible;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
 
 #[derive(Clone)]
 struct FakePortalState {
-    generation: u64,
+    sync: PortalSync,
     interval_s: u64,
-    desired: DesiredState,
     revoked: bool,
     sync_payloads: Vec<String>,
 }
@@ -44,57 +36,24 @@ struct FakePortal {
 
 impl FakePortal {
     async fn start(initial_desired: DesiredState) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind fake portal");
-        let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(FakePortalState {
-            generation: 1,
+            sync: PortalSync::new(initial_desired),
             interval_s: 1,
-            desired: initial_desired,
             revoked: false,
             sync_payloads: Vec::new(),
         }));
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-
-        let st = Arc::clone(&state);
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    accept_res = listener.accept() => {
-                        let Ok((stream, _)) = accept_res else { continue; };
-                        let st_conn = Arc::clone(&st);
-                        tokio::spawn(async move {
-                            let io = TokioIo::new(stream);
-                            let svc = service_fn(move |req| {
-                                let s = Arc::clone(&st_conn);
-                                async move { Ok::<_, Infallible>(handle_portal_req(s, req).await) }
-                            });
-                            let _ = auto::Builder::new(TokioExecutor::new())
-                                .serve_connection(io, svc)
-                                .await;
-                        });
-                    }
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-
+        let (url, shutdown_tx) =
+            kindling_testkit::serve_portal("bind fake portal", false, &state, handle_portal_req)
+                .await;
         Self {
-            url: format!("http://127.0.0.1:{port}"),
+            url,
             state,
             shutdown_tx,
         }
     }
 
     async fn update_desired(&self, desired: DesiredState) {
-        let mut st = self.state.lock().await;
-        st.generation += 1;
-        st.desired = desired;
+        self.state.lock().await.sync.update(desired);
     }
 
     async fn set_revoked(&self, revoked: bool) {
@@ -190,20 +149,7 @@ async fn handle_portal_req(
             );
         }
 
-        let desired = if applied_gen == st.generation {
-            None
-        } else {
-            Some(st.desired.clone())
-        };
-
-        let resp = SyncResponse {
-            generation: st.generation,
-            interval_s: st.interval_s,
-            update: None,
-            desired,
-            server_time: None,
-            ws: false,
-        };
+        let resp = st.sync.response(applied_gen, st.interval_s);
         return portal_json(StatusCode::OK, &resp);
     }
 
@@ -218,131 +164,31 @@ fn portal_json<T: serde::Serialize>(status: StatusCode, val: &T) -> Response<Ful
         .unwrap()
 }
 
-struct DaemonProc {
-    child: Child,
-    log_path: PathBuf,
-}
-
-impl DaemonProc {
-    fn spawn(state_dir: &Path, portal_url: &str, tesserax: &Path) -> Self {
-        let log_path = state_dir.join("daemon-test.log");
-        let log_file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&log_path)
-            .expect("open daemon log");
-        let stderr_file = log_file.try_clone().expect("clone daemon log");
-
-        let child = Command::new(env!("CARGO_BIN_EXE_kindling"))
-            .arg("run")
-            .arg("--state-dir")
-            .arg(state_dir)
-            .env("KINDLING_PORTAL_URL", portal_url)
-            .env("KINDLING_TESSERAX", tesserax)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::from(stderr_file))
-            .spawn()
-            .expect("spawn kindling daemon");
-
-        Self { child, log_path }
-    }
-
-    fn read_logs(&self) -> String {
-        fs::read_to_string(&self.log_path).unwrap_or_default()
-    }
-
-    fn stop(&mut self) {
-        #[cfg(unix)]
-        {
-            let _ = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(self.child.id() as i32),
-                nix::sys::signal::Signal::SIGTERM,
-            );
-        }
-        for _ in 0..200 {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for DaemonProc {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn sample_recipe(name: &str) -> String {
-    format!(
-        r#"name = "{name}"
-about = "Test recipe for {name}"
-
-[weights]
-hf = "kindlingai/{name}@0123456789abcdef0123456789abcdef01234567"
-
-[serve]
-task = "generate"
-served_model_name = "{name}"
-max_model_len = 8192
-slots = 2
-"#
+fn launch_daemon(state_dir: &Path, portal_url: &str, tesserax: &Path) -> DaemonProc {
+    kindling_testkit::spawn_daemon(
+        env!("CARGO_BIN_EXE_kindling"),
+        state_dir,
+        portal_url,
+        tesserax,
+        &[],
+        #[cfg(not(unix))]
+        false,
     )
 }
 
 fn sample_instance(id: &str, name: &str, start_seq: u64) -> DesiredInstance {
-    DesiredInstance {
-        instance_id: id.to_string(),
-        start_seq,
-        catalog_id: name.to_string(),
-        revision: 1,
-        workload: "llm".to_string(),
-        profile: None,
-        gated: false,
-        recipe_toml: sample_recipe(name),
-        budget_bytes: 2 * (1u64 << 30),
-        disk_bytes: 1024 * 1024,
-        min_tesserax: Some("0.4.21".to_string()),
-        knobs: InstanceKnobs {
-            max_model_len: Some(8192),
-            slots: Some(2),
-            served_model_name: Some(name.to_string()),
-            kv_cache_tokens: None,
-            default_reasoning_effort: None,
-        },
-        cluster: None,
-    }
+    kindling_testkit::sample_instance(id, name, start_seq, 8192)
 }
 
 async fn wait_for_models(client: &Client, proxy_port: u16, expected_models: &[&str]) {
-    let url = format!("http://127.0.0.1:{proxy_port}/v1/models");
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            if let Ok(resp) = client.get(&url).send().await
-                && resp.status().is_success()
-                && let Ok(val) = resp.json::<Value>().await
-                && let Some(arr) = val.get("data").and_then(|d| d.as_array())
-            {
-                let ids: Vec<&str> = arr
-                    .iter()
-                    .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
-                    .collect();
-                if expected_models.iter().all(|m| ids.contains(m)) {
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!("timed out waiting for models {expected_models:?} on port {proxy_port}")
-    });
+    kindling_testkit::wait_for_models(
+        client,
+        proxy_port,
+        expected_models,
+        Duration::from_secs(20),
+        Duration::from_millis(100),
+    )
+    .await;
 }
 
 fn valid_vectors(base: &Path) {
@@ -635,7 +481,7 @@ async fn start_daemon(
     port: u16,
     model: &str,
 ) -> (DaemonProc, Client) {
-    let daemon = DaemonProc::spawn(dir, url, bin);
+    let daemon = launch_daemon(dir, url, bin);
     let client = Client::builder().no_proxy().build().unwrap();
     wait_for_models(&client, port, &[model]).await;
     (daemon, client)

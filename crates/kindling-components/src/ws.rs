@@ -166,22 +166,11 @@ pub async fn run_ws_client(
                             }
                         }
                         _ = ping_interval.tick() => {
-                            if pong_deadline.is_some() {
-                                // Previous ping was not answered in time.
-                                let _ = ws_stream.close(None).await;
+                            if !send_ping(&mut ws_stream, &mut pong_deadline).await {
                                 break;
                             }
-                            if ws_stream.send(Message::Text("ping".into())).await.is_err() {
-                                break;
-                            }
-                            pong_deadline = Some(Instant::now() + WS_PONG_TIMEOUT);
                         }
-                        _ = async {
-                            match pong_deadline {
-                                Some(deadline) => tokio::time::sleep_until(deadline).await,
-                                None => std::future::pending::<()>().await,
-                            }
-                        } => {
+                        _ = pong_timeout(pong_deadline) => {
                             let _ = ws_stream.close(None).await;
                             break;
                         }
@@ -233,6 +222,30 @@ pub async fn run_ws_client(
                 }
             }
         }
+    }
+}
+
+pub async fn send_ping(
+    stream: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    deadline: &mut Option<Instant>,
+) -> bool {
+    if deadline.is_some() {
+        let _ = stream.close(None).await;
+        return false;
+    }
+    if stream.send(Message::Text("ping".into())).await.is_err() {
+        return false;
+    }
+    *deadline = Some(Instant::now() + WS_PONG_TIMEOUT);
+    true
+}
+
+pub async fn pong_timeout(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending::<()>().await,
     }
 }
 

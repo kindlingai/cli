@@ -516,54 +516,30 @@ pub(super) async fn handle_realtime_request(
         connect_fut.await.ok()
     };
     let Some(stream) = connect_res else {
-        ctx.health
-            .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
-        drop(in_flight_guard);
-        let elapsed = start_instant.elapsed().as_millis() as u64;
-        if chosen.meter {
-            ctx.metrics
-                .end_request(
-                    &chosen.instance_id,
-                    "/v1/realtime",
-                    502,
-                    elapsed,
-                    None,
-                    key_id.as_deref(),
-                    now_epoch_ms(),
-                )
-                .await;
-        }
-        return json_response(
-            StatusCode::BAD_GATEWAY,
-            &json!({"error": "upstream unavailable"}),
-        );
+        return realtime_failure(
+            &ctx,
+            &chosen,
+            in_flight_guard,
+            start_instant,
+            key_id.as_deref(),
+            "upstream unavailable",
+        )
+        .await;
     };
 
     let (mut sender, conn) = match hyper::client::conn::http1::handshake(TokioIo::new(stream)).await
     {
         Ok(pair) => pair,
         Err(_) => {
-            ctx.health
-                .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
-            drop(in_flight_guard);
-            let elapsed = start_instant.elapsed().as_millis() as u64;
-            if chosen.meter {
-                ctx.metrics
-                    .end_request(
-                        &chosen.instance_id,
-                        "/v1/realtime",
-                        502,
-                        elapsed,
-                        None,
-                        key_id.as_deref(),
-                        now_epoch_ms(),
-                    )
-                    .await;
-            }
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                &json!({"error": "upstream handshake failed"}),
-            );
+            return realtime_failure(
+                &ctx,
+                &chosen,
+                in_flight_guard,
+                start_instant,
+                key_id.as_deref(),
+                "upstream handshake failed",
+            )
+            .await;
         }
     };
 
@@ -574,27 +550,15 @@ pub(super) async fn handle_realtime_request(
     let mut upstream_resp = match sender.send_request(upstream_req).await {
         Ok(resp) => resp,
         Err(_) => {
-            ctx.health
-                .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
-            drop(in_flight_guard);
-            let elapsed = start_instant.elapsed().as_millis() as u64;
-            if chosen.meter {
-                ctx.metrics
-                    .end_request(
-                        &chosen.instance_id,
-                        "/v1/realtime",
-                        502,
-                        elapsed,
-                        None,
-                        key_id.as_deref(),
-                        now_epoch_ms(),
-                    )
-                    .await;
-            }
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                &json!({"error": "upstream unavailable"}),
-            );
+            return realtime_failure(
+                &ctx,
+                &chosen,
+                in_flight_guard,
+                start_instant,
+                key_id.as_deref(),
+                "upstream unavailable",
+            )
+            .await;
         }
     };
 
@@ -625,21 +589,7 @@ pub(super) async fn handle_realtime_request(
             finished: false,
             _in_flight: Some(in_flight_guard),
         };
-        let mut out = Response::builder().status(status);
-        if let Some(headers) = out.headers_mut() {
-            for (name, val) in &resp_parts.headers {
-                if is_hop_by_hop(name) {
-                    continue;
-                }
-                headers.append(name.clone(), val.clone());
-            }
-        }
-        return out.body(tracked.boxed()).unwrap_or_else(|_| {
-            json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &json!({"error": "response error"}),
-            )
-        });
+        return relay_response(status, &resp_parts.headers, tracked.boxed());
     }
 
     // 5. Bridge the upgrade both ways, record metrics on close.
@@ -711,4 +661,32 @@ fn rewrite_ws_protocols(headers: &HeaderMap) -> Option<String> {
     } else {
         Some(kept.join(", "))
     }
+}
+
+async fn realtime_failure(
+    ctx: &ProxyContext,
+    chosen: &Upstream,
+    in_flight_guard: InFlightGuard,
+    start_instant: Instant,
+    key_id: Option<&str>,
+    message: &str,
+) -> Response<ProxyBody> {
+    ctx.health
+        .record_failure(&chosen.instance_id, &ctx.retry_policy, Instant::now());
+    drop(in_flight_guard);
+    let elapsed = start_instant.elapsed().as_millis() as u64;
+    if chosen.meter {
+        ctx.metrics
+            .end_request(
+                &chosen.instance_id,
+                "/v1/realtime",
+                502,
+                elapsed,
+                None,
+                key_id,
+                now_epoch_ms(),
+            )
+            .await;
+    }
+    json_response(StatusCode::BAD_GATEWAY, &json!({"error": message}))
 }

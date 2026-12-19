@@ -259,21 +259,7 @@ async fn serve_control(
                                 } else {
                                     None
                                 };
-                                let resp = SyncResponse {
-                                    generation: 1,
-                                    interval_s: 10,
-                                    update: None,
-                                    desired,
-                                    server_time: Some(now_epoch_ms()),
-                                    ws: true,
-                                };
-                                Ok::<_, Infallible>(
-                                    Response::builder()
-                                        .status(StatusCode::OK)
-                                        .header(CONTENT_TYPE, "application/json")
-                                        .body(Full::new(Bytes::from(serde_json::to_vec(&resp).unwrap())))
-                                        .unwrap(),
-                                )
+                                sync_reply(1, 10, desired, true)
                             }
                         });
                         let _ = auto::Builder::new(TokioExecutor::new())

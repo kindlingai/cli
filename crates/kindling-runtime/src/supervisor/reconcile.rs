@@ -76,10 +76,10 @@ impl Supervisor {
             if let Some(loader) = self.loader.read().await.clone() {
                 let loader_spec = desired.model_loader.clone().map(|mut spec| {
                     if spec.p2p.is_none() {
-                        spec.p2p = desired.settings.p2p;
+                        spec.p2p = desired.settings.p2p.p2p;
                     }
                     if spec.p2p_seed.is_none() {
-                        spec.p2p_seed = desired.settings.p2p_seed;
+                        spec.p2p_seed = desired.settings.p2p.p2p_seed;
                     }
                     spec
                 });
@@ -303,23 +303,7 @@ impl Supervisor {
                             InstanceReason::InvalidRecipe,
                             &format!("rejected knobs, profile or workload: {err}"),
                         );
-                        let model_name = effective_model_name(&inst, &validated);
-                        self.record_halted(
-                            &inst.instance_id,
-                            inst.start_seq,
-                            InstanceState::Failed,
-                            InstanceReason::InvalidRecipe,
-                            None,
-                        )
-                        .await;
-                        self.insert_terminal(
-                            inst,
-                            model_name,
-                            InstanceState::Failed,
-                            InstanceReason::InvalidRecipe,
-                            None,
-                        )
-                        .await;
+                        self.reject_recipe(inst, &validated).await;
                         continue;
                     }
 
@@ -336,23 +320,7 @@ impl Supervisor {
                             InstanceReason::InvalidRecipe,
                             &format!("rejected cluster spec: {err}"),
                         );
-                        let model_name = effective_model_name(&inst, &validated);
-                        self.record_halted(
-                            &inst.instance_id,
-                            inst.start_seq,
-                            InstanceState::Failed,
-                            InstanceReason::InvalidRecipe,
-                            None,
-                        )
-                        .await;
-                        self.insert_terminal(
-                            inst,
-                            model_name,
-                            InstanceState::Failed,
-                            InstanceReason::InvalidRecipe,
-                            None,
-                        )
-                        .await;
+                        self.reject_recipe(inst, &validated).await;
                         continue;
                     }
 
@@ -717,6 +685,26 @@ impl Supervisor {
         if let Some(mentat) = self.mentat.read().await.clone() {
             mentat.cleanup_on_revoke().await;
         }
+    }
+
+    async fn reject_recipe(&self, inst: DesiredInstance, validated: &ValidatedRecipe) {
+        let model_name = effective_model_name(&inst, validated);
+        self.record_halted(
+            &inst.instance_id,
+            inst.start_seq,
+            InstanceState::Failed,
+            InstanceReason::InvalidRecipe,
+            None,
+        )
+        .await;
+        self.insert_terminal(
+            inst,
+            model_name,
+            InstanceState::Failed,
+            InstanceReason::InvalidRecipe,
+            None,
+        )
+        .await;
     }
 
     async fn insert_terminal(

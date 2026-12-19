@@ -67,6 +67,7 @@ fn make_test_ctx(prefix: &str, tesserax: PathBuf) -> (PathBuf, ProxyContext) {
         "0.6.7".to_string(),
         true,
         128 * GIB,
+        true,
         Arc::new(PlentyDisk),
         Arc::clone(&metrics),
     );

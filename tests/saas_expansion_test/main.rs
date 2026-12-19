@@ -181,6 +181,7 @@ fn make_test_ctx(prefix: &str, tesserax: PathBuf) -> (PathBuf, ProxyContext) {
         "0.6.11".to_string(),
         true,
         128 * GIB,
+        true,
         Arc::new(PlentyDisk),
         Arc::clone(&metrics),
     );
@@ -400,21 +401,7 @@ async fn serve_ranks(
                                 let mut guard = st.lock().await;
                                 guard.last_sync_by_tok.insert(tok.clone(), parsed);
                                 let (generation, desired) = guard.desired_by_tok.get(&tok).cloned().unwrap();
-                                let resp = SyncResponse {
-                                    generation,
-                                    interval_s: 1,
-                                    update: None,
-                                    desired: (applied != generation).then_some(desired),
-                                    server_time: Some(now_epoch_ms()),
-                                    ws: false,
-                                };
-                                Ok::<_, Infallible>(
-                                    Response::builder()
-                                        .status(StatusCode::OK)
-                                        .header(CONTENT_TYPE, "application/json")
-                                        .body(Full::new(Bytes::from(serde_json::to_vec(&resp).unwrap())))
-                                        .unwrap(),
-                                )
+                                sync_reply(generation, 1, (applied != generation).then_some(desired), false)
                             }
                         });
                         let _ = auto::Builder::new(TokioExecutor::new())
@@ -440,6 +427,7 @@ fn supervisor(paths: &Paths, bin: PathBuf, metrics: Arc<MetricsStore>) -> Arc<Su
         "0.6.11".to_string(),
         true,
         128 * GIB,
+        true,
         Arc::new(PlentyDisk),
         metrics,
     )
@@ -871,4 +859,27 @@ fn control_paths(label: &str, token: &str) -> (PathBuf, Paths) {
     paths.ensure_layout().unwrap();
     fs::write(paths.token_file(), token).unwrap();
     (dir, paths)
+}
+
+fn sync_reply(
+    generation: u64,
+    interval_s: u64,
+    desired: Option<DesiredState>,
+    ws: bool,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let resp = SyncResponse {
+        generation,
+        interval_s,
+        update: None,
+        desired,
+        server_time: Some(now_epoch_ms()),
+        ws,
+    };
+    Ok::<_, Infallible>(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(serde_json::to_vec(&resp).unwrap())))
+            .unwrap(),
+    )
 }

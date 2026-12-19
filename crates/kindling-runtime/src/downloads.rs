@@ -14,6 +14,7 @@ use crate::recipe::validate_recipe;
 use crate::supervisor::terminate_child_with_grace;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -527,8 +528,14 @@ impl DownloadManager {
         };
         let (tx, mut rx) = mpsc::channel::<String>(64);
         let readers: Vec<_> = [
-            child.stdout.take().map(|s| spawn_reader(s, tx.clone())),
-            child.stderr.take().map(|s| spawn_reader(s, tx.clone())),
+            child
+                .stdout
+                .take()
+                .map(|s| spawn_reader(s, None, tx.clone(), MAX_LINE_BYTES)),
+            child
+                .stderr
+                .take()
+                .map(|s| spawn_reader(s, None, tx.clone(), MAX_LINE_BYTES)),
         ]
         .into_iter()
         .flatten()
@@ -636,7 +643,12 @@ fn classify_failure<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     .to_string()
 }
 
-fn spawn_reader<R>(mut reader: R, tx: mpsc::Sender<String>) -> JoinHandle<()>
+pub(crate) fn spawn_reader<R>(
+    mut reader: R,
+    mut log_file: Option<fs::File>,
+    tx: mpsc::Sender<String>,
+    max_bytes: usize,
+) -> JoinHandle<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
@@ -644,28 +656,32 @@ where
         let mut chunk = [0u8; 4096];
         let mut pending: Vec<u8> = Vec::new();
         loop {
-            let n = match reader.read(&mut chunk).await {
+            match reader.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            for &b in &chunk[..n] {
-                if b == b'\n' || b == b'\r' {
-                    if !pending.is_empty() {
-                        let line = String::from_utf8_lossy(&pending).into_owned();
-                        pending.clear();
-                        if tx.send(line).await.is_err() {
-                            return;
+                Ok(n) => {
+                    let slice = &chunk[..n];
+                    if let Some(ref mut f) = log_file {
+                        let _ = f.write_all(slice);
+                    }
+                    for &b in slice {
+                        if b == b'\n' || b == b'\r' {
+                            if !pending.is_empty() {
+                                let line = String::from_utf8_lossy(&pending).into_owned();
+                                pending.clear();
+                                if tx.send(line).await.is_err() {
+                                    return;
+                                }
+                            }
+                        } else if pending.len() < max_bytes {
+                            pending.push(b);
                         }
                     }
-                } else if pending.len() < MAX_LINE_BYTES {
-                    pending.push(b);
                 }
             }
         }
         if !pending.is_empty() {
-            let _ = tx
-                .send(String::from_utf8_lossy(&pending).into_owned())
-                .await;
+            let line = String::from_utf8_lossy(&pending).into_owned();
+            let _ = tx.send(line).await;
         }
     })
 }

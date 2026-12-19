@@ -1,9 +1,9 @@
+use crate::components::ManagerDeps;
 use crate::components::{COMPONENT_MODEL_LOADER, ComponentError, latest_installed_component_bin};
-use crate::components::{ComponentResolver, DefaultComponentResolver};
 use crate::mentat::{
     MentatManager, detect_running_standalone_mentat, fetch_mentat_live_status, read_live_pid,
 };
-use crate::net::{Interface, interfaces, is_local_ip};
+use crate::net::{Interface, is_local_ip};
 use crate::osproc::{open_truncated_log, terminate_child_with_grace};
 use crate::paths::{Paths, bin_name, is_executable, write_atomic};
 use crate::proto::{DesiredInstance, DesiredModelLoader, LoaderState, LoaderStatus};
@@ -36,9 +36,6 @@ const EMPTY_SELECTION_TOML: &str = "wanted = []\n";
 const LOADER_BIN_ENV: &str = "KINDLING_LOADER_BIN";
 
 const LOADER_STOP_GRACE: Duration = Duration::from_secs(10);
-const CRASH_WINDOW: Duration = Duration::from_secs(600);
-const CRASH_BACKOFF_SECS: [u64; 5] = [2, 4, 8, 16, 32];
-const MAX_CRASHES_IN_WINDOW: usize = 6;
 const SOCKET_NAME: &str = "model-loader.sock";
 const UNIX_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(windows)]
@@ -513,12 +510,7 @@ struct ActiveLoader {
 }
 
 pub struct LoaderManager {
-    paths: Paths,
-    portal_url: String,
-    backend: String,
-    components: Arc<dyn ComponentResolver>,
-    allow_loopback: bool,
-    iface_provider: IfaceProvider,
+    deps: ManagerDeps,
     mentat: RwLock<Option<Arc<MentatManager>>>,
     state: Arc<RwLock<LoaderState>>,
     ever_configured: RwLock<bool>,
@@ -527,31 +519,12 @@ pub struct LoaderManager {
 
 impl LoaderManager {
     pub fn new(paths: Paths, portal_url: String, backend: String) -> Arc<Self> {
-        Self::with_deps(
-            paths,
-            portal_url,
-            backend,
-            Arc::new(DefaultComponentResolver),
-            cfg!(debug_assertions),
-            Arc::new(interfaces),
-        )
+        Self::with_deps(ManagerDeps::new(paths, portal_url, backend))
     }
 
-    pub fn with_deps(
-        paths: Paths,
-        portal_url: String,
-        backend: String,
-        components: Arc<dyn ComponentResolver>,
-        allow_loopback: bool,
-        iface_provider: IfaceProvider,
-    ) -> Arc<Self> {
+    pub fn with_deps(deps: ManagerDeps) -> Arc<Self> {
         Arc::new(Self {
-            paths,
-            portal_url: portal_url.trim_end_matches('/').to_string(),
-            backend,
-            components,
-            allow_loopback,
-            iface_provider,
+            deps,
             mentat: RwLock::new(None),
             state: Arc::new(RwLock::new(LoaderState::Off)),
             ever_configured: RwLock::new(false),
@@ -569,7 +542,7 @@ impl LoaderManager {
     }
 
     pub fn loader_dir(&self) -> PathBuf {
-        self.paths.loader_dir()
+        self.deps.paths.loader_dir()
     }
 
     pub fn catalog_file(&self) -> PathBuf {
@@ -642,9 +615,9 @@ impl LoaderManager {
             }
         }
 
-        let ifaces = (self.iface_provider)();
+        let ifaces = (self.deps.iface_provider)();
         let (listen, filtered_peers) =
-            match validate_loader_network(&spec, &ifaces, self.allow_loopback) {
+            match validate_loader_network(&spec, &ifaces, self.deps.allow_loopback) {
                 Ok(v) => v,
                 Err(err) => {
                     eprintln!("kindling: refusing model-loader start: {err}");
@@ -757,14 +730,8 @@ impl LoaderManager {
             *self.state.write().await = LoaderState::Starting;
 
             let bin_path = match self
-                .components
-                .ensure_component(
-                    &self.portal_url,
-                    &self.paths,
-                    COMPONENT_MODEL_LOADER,
-                    &spec.version,
-                    &self.backend,
-                )
+                .deps
+                .ensure(COMPONENT_MODEL_LOADER, &spec.version)
                 .await
             {
                 Ok(p) => p,
@@ -787,7 +754,7 @@ impl LoaderManager {
             }
 
             #[cfg(windows)]
-            let launch = match windows::Launch::begin(&self.paths) {
+            let launch = match windows::Launch::begin(&self.deps.paths) {
                 Ok(launch) => launch,
                 Err(err) => {
                     eprintln!("kindling: refusing model-loader start: {err}");
@@ -915,31 +882,14 @@ impl LoaderManager {
         crash_times: &mut VecDeque<Instant>,
         stop_rx: &mut watch::Receiver<bool>,
     ) -> bool {
-        let now = Instant::now();
-        crash_times.push_back(now);
-        while let Some(&front) = crash_times.front() {
-            if now.duration_since(front) > CRASH_WINDOW {
-                crash_times.pop_front();
-            } else {
-                break;
-            }
-        }
-
-        if crash_times.len() >= MAX_CRASHES_IN_WINDOW {
-            *self.state.write().await = LoaderState::Error;
-            return false;
-        }
-
-        *self.state.write().await = LoaderState::Starting;
-        let idx = crash_times
-            .len()
-            .saturating_sub(1)
-            .min(CRASH_BACKOFF_SECS.len() - 1);
-        let delay = Duration::from_secs(CRASH_BACKOFF_SECS[idx]);
-        tokio::select! {
-            _ = tokio::time::sleep(delay) => !*stop_rx.borrow(),
-            _ = stop_rx.changed() => !*stop_rx.borrow(),
-        }
+        crate::components::handle_crash(
+            crash_times,
+            stop_rx,
+            &self.state,
+            LoaderState::Starting,
+            LoaderState::Error,
+        )
+        .await
     }
 }
 

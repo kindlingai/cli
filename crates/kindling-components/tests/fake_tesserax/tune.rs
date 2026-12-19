@@ -143,57 +143,40 @@ pub(super) async fn cmd_tune(recipe_dir: Option<&std::path::Path>, args: &[Strin
         json!({ "stage": "shape", "index": 0, "regime_index": 0 }),
     );
 
-    if mode == "slow" {
-        for step in 1..=200u64 {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut try_shape = async |value: u64, evaluated: u64, delay_ms: u64| {
+        emit(
+            "trying",
+            json!({
+                "stage": "shape",
+                "regime_index": 0,
+                "knob": "gemm_q4:bm",
+                "value": value,
+                "evaluated": evaluated,
+                "skipped": 0,
+            }),
+        );
+        if sleep_or_cancel(delay_ms).await {
             emit(
-                "trying",
+                "cancelled",
                 json!({
-                    "stage": "shape",
-                    "regime_index": 0,
-                    "knob": "gemm_q4:bm",
-                    "value": 64,
-                    "evaluated": step - 1,
+                    "evaluated": evaluated,
                     "skipped": 0,
+                    "verdict": "cancelled",
+                    "final_verdict": "cancelled",
                 }),
             );
-            if sleep_or_cancel(delay_ms.max(25)).await {
-                emit(
-                    "cancelled",
-                    json!({
-                        "evaluated": step - 1,
-                        "skipped": 0,
-                        "verdict": "cancelled",
-                        "final_verdict": "cancelled",
-                    }),
-                );
-                std::process::exit(130);
-            }
+            std::process::exit(130);
+        }
+    };
+
+    if mode == "slow" {
+        for step in 1..=200u64 {
+            try_shape(64, step - 1, delay_ms.max(25)).await;
         }
     }
 
-    emit(
-        "trying",
-        json!({
-            "stage": "shape",
-            "regime_index": 0,
-            "knob": "gemm_q4:bm",
-            "value": 128,
-            "evaluated": 0,
-            "skipped": 0,
-        }),
-    );
-    if sleep_or_cancel(delay_ms).await {
-        emit(
-            "cancelled",
-            json!({
-                "evaluated": 0,
-                "skipped": 0,
-                "verdict": "cancelled",
-                "final_verdict": "cancelled",
-            }),
-        );
-        std::process::exit(130);
-    }
+    try_shape(128, 0, delay_ms).await;
     emit(
         "trial",
         json!({
@@ -250,29 +233,7 @@ pub(super) async fn cmd_tune(recipe_dir: Option<&std::path::Path>, args: &[Strin
         return;
     }
 
-    emit(
-        "trying",
-        json!({
-            "stage": "shape",
-            "regime_index": 0,
-            "knob": "gemm_q4:bm",
-            "value": 64,
-            "evaluated": 1,
-            "skipped": 0,
-        }),
-    );
-    if sleep_or_cancel(delay_ms).await {
-        emit(
-            "cancelled",
-            json!({
-                "evaluated": 1,
-                "skipped": 0,
-                "verdict": "cancelled",
-                "final_verdict": "cancelled",
-            }),
-        );
-        std::process::exit(130);
-    }
+    try_shape(64, 1, delay_ms).await;
     emit(
         "trial",
         json!({

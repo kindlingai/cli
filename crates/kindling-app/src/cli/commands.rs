@@ -1,5 +1,58 @@
 use super::*;
 
+#[derive(clap::Args)]
+pub(super) struct RuntimeArgs {
+    /// Runtime knobs as `key=value` pairs (e.g. `max_model_len=8192,slots=4`).
+    #[arg(long = "knobs", value_delimiter = ',')]
+    pub(super) knobs: Vec<String>,
+    /// Override max_model_len knob.
+    #[arg(long)]
+    pub(super) max_model_len: Option<u64>,
+    /// Override concurrent slots knob.
+    #[arg(long)]
+    pub(super) slots: Option<u64>,
+    /// Override kv_cache_tokens knob.
+    #[arg(long)]
+    pub(super) kv_cache_tokens: Option<u64>,
+    /// Override served model name.
+    #[arg(long)]
+    pub(super) name: Option<String>,
+    /// Default reasoning effort for requests that set none (`low`, `high`).
+    #[arg(long)]
+    pub(super) default_reasoning_effort: Option<String>,
+}
+
+impl RuntimeArgs {
+    pub(super) fn into_knobs(self) -> Result<InstanceKnobs> {
+        Ok(parse_knobs(
+            &self.knobs,
+            InstanceKnobs {
+                max_model_len: self.max_model_len,
+                slots: self.slots,
+                kv_cache_tokens: self.kv_cache_tokens,
+                served_model_name: self.name,
+                default_reasoning_effort: self.default_reasoning_effort,
+            },
+        )?)
+    }
+}
+
+#[derive(clap::Args)]
+pub(super) struct LaunchArgs {
+    /// Disable peer-to-peer downloads.
+    #[arg(long)]
+    pub(super) no_p2p: bool,
+    /// Opt in to seeding verified peer-to-peer files.
+    #[arg(long)]
+    pub(super) p2p_seed: bool,
+    /// Override the state directory path.
+    #[arg(long)]
+    pub(super) state_dir: Option<PathBuf>,
+    /// Explicit path to the tesserax binary.
+    #[arg(long)]
+    pub(super) tesserax: Option<PathBuf>,
+}
+
 #[derive(Subcommand)]
 pub(super) enum Commands {
     /// Run interactively/one-shot, or start daemon (service mode, no model).
@@ -20,42 +73,16 @@ pub(super) enum Commands {
         /// v2 recipe variant (default: the engine picks).
         #[arg(long)]
         variant: Option<String>,
-        /// Runtime knobs as `key=value` pairs (e.g. `max_model_len=8192,slots=4`).
-        #[arg(long = "knobs", value_delimiter = ',')]
-        knobs: Vec<String>,
-        /// Override max_model_len knob.
-        #[arg(long)]
-        max_model_len: Option<u64>,
-        /// Override concurrent slots knob.
-        #[arg(long)]
-        slots: Option<u64>,
-        /// Override kv_cache_tokens knob.
-        #[arg(long)]
-        kv_cache_tokens: Option<u64>,
-        /// Override served model name.
-        #[arg(long)]
-        name: Option<String>,
-        /// Default reasoning effort for requests that set none (`low`, `high`).
-        #[arg(long)]
-        default_reasoning_effort: Option<String>,
+        #[command(flatten)]
+        runtime: RuntimeArgs,
         /// Override recipes repository (e.g. `owner/repo`, local path, or HTTP URL).
         #[arg(long)]
         repo: Option<String>,
         /// Override recipes git ref (branch, tag, or commit).
         #[arg(long = "ref")]
         git_ref: Option<String>,
-        /// Disable peer-to-peer downloads.
-        #[arg(long)]
-        no_p2p: bool,
-        /// Opt in to seeding verified peer-to-peer files.
-        #[arg(long)]
-        p2p_seed: bool,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Explicit path to the tesserax binary.
-        #[arg(long)]
-        tesserax: Option<PathBuf>,
+        #[command(flatten)]
+        launch: LaunchArgs,
     },
     /// Serve an OpenAI-compatible HTTP API, foreground or detached via daemon.
     Serve {
@@ -73,24 +100,8 @@ pub(super) enum Commands {
         /// Optional recipe profile name.
         #[arg(long)]
         profile: Option<String>,
-        /// Runtime knobs as `key=value` pairs (e.g. `max_model_len=8192,slots=4`).
-        #[arg(long = "knobs", value_delimiter = ',')]
-        knobs: Vec<String>,
-        /// Override max_model_len knob.
-        #[arg(long)]
-        max_model_len: Option<u64>,
-        /// Override concurrent slots knob.
-        #[arg(long)]
-        slots: Option<u64>,
-        /// Override kv_cache_tokens knob.
-        #[arg(long)]
-        kv_cache_tokens: Option<u64>,
-        /// Override served model name.
-        #[arg(long)]
-        name: Option<String>,
-        /// Default reasoning effort for requests that set none (`low`, `high`).
-        #[arg(long)]
-        default_reasoning_effort: Option<String>,
+        #[command(flatten)]
+        runtime: RuntimeArgs,
         /// Memory budget GiB (0 = auto). Portal-linked `-d` rejects it.
         #[arg(long)]
         budget_gb: Option<u64>,
@@ -100,18 +111,8 @@ pub(super) enum Commands {
         /// Override recipes git ref.
         #[arg(long = "ref")]
         git_ref: Option<String>,
-        /// Disable peer-to-peer downloads.
-        #[arg(long)]
-        no_p2p: bool,
-        /// Opt in to seeding verified peer-to-peer files.
-        #[arg(long)]
-        p2p_seed: bool,
-        /// Override the state directory path.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Explicit path to the tesserax binary.
-        #[arg(long)]
-        tesserax: Option<PathBuf>,
+        #[command(flatten)]
+        launch: LaunchArgs,
     },
     /// Show daemon status and running model instances.
     #[command(visible_alias = "ps")]

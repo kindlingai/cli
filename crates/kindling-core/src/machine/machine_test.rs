@@ -244,8 +244,8 @@ fn env_propagates_p2p() {
     // Persisted local.toml settings propagate through P2pEnv::from_paths.
     paths.ensure_layout().unwrap();
     let mut cfg = crate::local_state::LocalConfig::default();
-    cfg.settings.p2p = Some(false);
-    cfg.settings.p2p_seed = Some(true);
+    cfg.settings.p2p.p2p = Some(false);
+    cfg.settings.p2p.p2p_seed = Some(true);
     crate::local_state::save_local_config(&paths, &cfg).unwrap();
     assert_eq!(
         P2pEnv::from_paths(&paths, false, false),

@@ -116,7 +116,7 @@ async fn offline_restart_recovers() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // Restart daemon while portal is unreachable.
-    let mut daemon2 = DaemonProc::spawn(&state_dir, &portal_url, &tesserax);
+    let mut daemon2 = launch_daemon(&state_dir, &portal_url, &tesserax);
     wait_for_models(&client, proxy_port, &["offline-model"]).await;
     offline_request(&client, proxy_port).await;
     daemon2.stop();

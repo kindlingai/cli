@@ -1,5 +1,18 @@
 use super::*;
 
+fn realtime_context(rt: u16, bind: &str) -> ProxyContext {
+    routed_ctx(
+        vec![model_ep(
+            "i-rt",
+            "nemotron-realtime",
+            "transcribe",
+            realtime_card(),
+            rt,
+        )],
+        bind,
+    )
+}
+
 #[tokio::test]
 async fn prefers_least_busy() {
     let candidates = [upstream("busy", 3), upstream("idle", 1)];
@@ -108,16 +121,7 @@ async fn prefers_file_models() {
     .await;
     assert_eq!((st, &body[..2]), (StatusCode::OK, "rt"));
 
-    let only_rt = routed_ctx(
-        vec![model_ep(
-            "i-rt",
-            "nemotron-realtime",
-            "transcribe",
-            realtime_card(),
-            rt,
-        )],
-        "127.0.0.1",
-    );
+    let only_rt = realtime_context(rt, "127.0.0.1");
     let (st, body) = call(
         &only_rt,
         multipart_request("/v1/audio/transcriptions", None, 10),
@@ -129,16 +133,7 @@ async fn prefers_file_models() {
 #[tokio::test]
 async fn diarize_requires_key() {
     let rt = echo_server("rt").await;
-    let ctx = routed_ctx(
-        vec![model_ep(
-            "i-rt",
-            "nemotron-realtime",
-            "transcribe",
-            realtime_card(),
-            rt,
-        )],
-        "0.0.0.0",
-    );
+    let ctx = realtime_context(rt, "0.0.0.0");
     let (st, _) = call(&ctx, multipart_request("/v1/diarize", None, 10)).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
