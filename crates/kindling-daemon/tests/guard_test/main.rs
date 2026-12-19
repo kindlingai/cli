@@ -1,20 +1,20 @@
 #![cfg(unix)]
 
-use kindling::guard::{
+use kindling_core::machine::parse_machine_json;
+use kindling_core::metrics::MetricsStore;
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_core::proto::{
+    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, InstanceReason, InstanceState,
+    default_headroom_bytes,
+};
+use kindling_daemon::sync::probe_live_device_free;
+use kindling_runtime::guard::{
     DiskReader, GIB, LiveFetchSample, METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES, MemoryReader,
     TesseraxSizeDevice, TesseraxSizeOutput, effective_free_bytes, effective_headroom_bytes,
     fits_live_free, is_valid_weight_repo, live_free_fits, parse_cgroup_v2_path,
     parse_fetch_progress_line, run_watchdog_with_interval, watchdog_threshold_bytes,
 };
-use kindling::machine::parse_machine_json;
-use kindling::metrics::MetricsStore;
-use kindling::paths::{InstallMode, Paths};
-use kindling::proto::{
-    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, InstanceReason, InstanceState,
-    default_headroom_bytes,
-};
-use kindling::supervisor::Supervisor;
-use kindling::sync::probe_live_device_free;
+use kindling_runtime::supervisor::Supervisor;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

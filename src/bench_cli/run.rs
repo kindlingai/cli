@@ -334,7 +334,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
         }
         sig = wait_for_shutdown_signal() => {
             signal_hit = Some(sig);
-            forward_signal_to_child(&rm_child, sig);
+            forward_signal(&rm_child, sig);
             match tokio::time::timeout(Duration::from_secs(5), rm_child.wait()).await {
                 Ok(Ok(status)) => status.code(),
                 _ => {
@@ -447,7 +447,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
 }
 
 #[cfg(unix)]
-fn forward_signal_to_child(child: &Child, sig: ShutdownSignal) {
+fn forward_signal(child: &Child, sig: ShutdownSignal) {
     if let Some(pid) = child.id() {
         let nix_sig = match sig {
             ShutdownSignal::Interrupt => nix::sys::signal::Signal::SIGINT,
@@ -459,7 +459,7 @@ fn forward_signal_to_child(child: &Child, sig: ShutdownSignal) {
 
 // Console-less Windows children can't be signalled, so just stop.
 #[cfg(not(unix))]
-fn forward_signal_to_child(child: &Child, _sig: ShutdownSignal) {
+fn forward_signal(child: &Child, _sig: ShutdownSignal) {
     if let Some(pid) = child.id() {
         let _ = crate::osproc::terminate_pid(pid);
     }

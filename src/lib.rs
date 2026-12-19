@@ -5,44 +5,29 @@ pub mod control;
 pub mod doctor;
 pub mod hw_runner;
 pub mod ipc;
-pub mod link;
 pub mod logs;
 pub mod models_cli;
-pub mod proxy;
 pub mod recipes_cli;
-pub mod sync;
 pub mod uninstall;
 pub mod update;
 
 use kindling_components::resolve_tesserax_bin_from;
-use kindling_components::ws;
 pub use kindling_components::{
     DAEMON_VERSION, PROTOCOL_VERSION, components, loader, mentat, net, osproc,
     resolve_installed_tesserax_version, tesserax_version,
 };
-use kindling_core::surface;
+use kindling_core::DEFAULT_PORTAL_URL;
+pub use kindling_core::portal_url;
 pub use kindling_core::{
     gpu, install_origin, local_state, machine, metrics, paths, pause, proto, recipe,
 };
-
+pub use kindling_daemon::{link, proxy, sync};
 use kindling_runtime::campfire_loader;
-use kindling_runtime::tune;
 pub use kindling_runtime::{donate, guard, lend, supervisor};
 
 use std::path::{Path, PathBuf};
 
-pub(crate) const DEFAULT_PORTAL_URL: &str = "https://app.kindlingai.dev";
 const TESSERAX_BIN_ENV: &str = "KINDLING_TESSERAX_BIN";
-
-pub fn portal_url() -> String {
-    #[cfg(debug_assertions)]
-    if let Ok(val) = std::env::var("KINDLING_PORTAL_URL")
-        && !val.trim().is_empty()
-    {
-        return val.trim_end_matches('/').to_string();
-    }
-    DEFAULT_PORTAL_URL.to_string()
-}
 
 /// Finds `tesserax`: explicit/env, components, legacy sibling, then `PATH`.
 pub fn resolve_tesserax_bin(paths: &paths::Paths) -> Option<PathBuf> {

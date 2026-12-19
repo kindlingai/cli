@@ -200,7 +200,7 @@ fn safe_top_name(path: &Path) -> Result<&'static str> {
 }
 
 /// Repoints `current`, keeping only the new and previous versions.
-pub fn repoint_current_and_prune(paths: &Paths, new_version: &str) -> Result<()> {
+pub fn repoint_and_prune(paths: &Paths, new_version: &str) -> Result<()> {
     if !is_safe_version_name(new_version) {
         bail!("unsafe version name: {new_version}");
     }
@@ -271,7 +271,7 @@ pub fn apply_verified_update(
 
     verify_sha256_hex(tarball_bytes, &asset.sha256)?;
     unpack_and_stage_version(paths, &manifest.version, tarball_bytes)?;
-    repoint_current_and_prune(paths, &manifest.version)?;
+    repoint_and_prune(paths, &manifest.version)?;
     Ok(manifest)
 }
 

@@ -4,7 +4,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use kindling::components::{read_component_current_version, repoint_component_current};
 use kindling::paths::{InstallMode, KINDLING_BIN, Paths};
-use kindling::update::{repoint_current_and_prune, unpack_and_stage_version};
+use kindling::update::{repoint_and_prune, unpack_and_stage_version};
 use std::fs;
 
 fn kindling_tarball() -> Vec<u8> {
@@ -55,7 +55,7 @@ fn current_follows_staged() {
     let tarball = kindling_tarball();
     for version in ["1.0.0", "1.0.1"] {
         unpack_and_stage_version(&paths, version, &tarball).unwrap();
-        repoint_current_and_prune(&paths, version).unwrap();
+        repoint_and_prune(&paths, version).unwrap();
     }
     assert!(paths.current_dir().join(KINDLING_BIN).is_file());
     assert!(

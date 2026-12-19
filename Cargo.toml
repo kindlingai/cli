@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime"]
+members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon"]
 
 [package]
 name = "kindling"
@@ -22,6 +22,7 @@ path = "src/bin/release_sign.rs"
 [dependencies]
 kindling-components = { path = "crates/kindling-components" }
 kindling-core = { path = "crates/kindling-core" }
+kindling-daemon = { path = "crates/kindling-daemon" }
 kindling-runtime = { path = "crates/kindling-runtime" }
 anyhow = "1"
 base64 = "0.22"
@@ -35,7 +36,6 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "client", "client-legacy", "http1"] }
-multer = "3"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 semver = "1"

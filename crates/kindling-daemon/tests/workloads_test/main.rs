@@ -6,17 +6,17 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use kindling::guard::{DiskReader, GIB};
-use kindling::link::ActiveLink;
-use kindling::machine::parse_machine_json;
-use kindling::metrics::{BUCKET_SECS, MetricsStore, bucket_start_for, now_epoch_ms};
-use kindling::paths::{InstallMode, Paths};
-use kindling::proto::{
+use kindling_core::machine::parse_machine_json;
+use kindling_core::metrics::{BUCKET_SECS, MetricsStore, bucket_start_for, now_epoch_ms};
+use kindling_core::paths::{InstallMode, Paths};
+use kindling_core::proto::{
     DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, SyncRequest, SyncResponse,
 };
-use kindling::proxy::{IdleTracker, ProxyContext, run_proxy};
-use kindling::supervisor::Supervisor;
-use kindling::sync::run_control_loop;
+use kindling_daemon::link::ActiveLink;
+use kindling_daemon::proxy::{IdleTracker, ProxyContext, run_proxy};
+use kindling_daemon::sync::run_control_loop;
+use kindling_runtime::guard::{DiskReader, GIB};
+use kindling_runtime::supervisor::Supervisor;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -153,7 +153,7 @@ fn make_instance(id: &str, workload: &str, model_name: &str) -> DesiredInstance 
     }
 }
 
-fn fake_probe() -> kindling::machine::MachineProbe {
+fn fake_probe() -> kindling_core::machine::MachineProbe {
     parse_machine_json(
         r#"{"os":"linux","arch":"x86_64","device":"Fake GPU 128GB","backend":"cuda","device_arch":"sm_121","driver":"580.95","shares_host_memory":true,"device_memory_gb":128.0,"device_free_gb":100.0,"host_memory_gb":128.0,"host_available_gb":100.0}"#,
         "test-box".to_string(),

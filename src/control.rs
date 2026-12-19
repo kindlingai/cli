@@ -12,6 +12,7 @@ use crate::models_cli::HfTokenStatus;
 use crate::paths::{InstallMode, Paths};
 pub use crate::proto::ControlInstanceView;
 use crate::proto::{DesiredSettings, InstanceKnobs, LinkPrompt, MachineInventory};
+use crate::proxy::collect_instance_views;
 use crate::recipe::{effective_model_name, is_valid_model_name, validate_knobs, validate_recipe};
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
@@ -783,28 +784,6 @@ async fn handle_control_request(
         StatusCode::NOT_FOUND,
         &json!({"error": "not_found", "message": format!("unknown route {method} {path}")}),
     )
-}
-
-pub(crate) async fn collect_instance_views(supervisor: &Supervisor) -> Vec<ControlInstanceView> {
-    supervisor
-        .detailed_statuses()
-        .await
-        .into_iter()
-        .map(|d| ControlInstanceView {
-            instance_id: d.status.instance_id,
-            model_name: d.model_name,
-            catalog_id: d.catalog_id,
-            workload: d.workload,
-            start_seq: d.status.start_seq,
-            state: d.status.state,
-            reason: d.status.reason,
-            progress: d.status.progress,
-            resident_bytes: d.status.resident_bytes,
-            load_seconds: d.status.load_seconds,
-            need_bytes: d.status.need_bytes,
-            port: d.port,
-        })
-        .collect()
 }
 
 async fn build_control_status(ctx: &ControlContext) -> ControlStatusResponse {
