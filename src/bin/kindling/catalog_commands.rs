@@ -2,17 +2,42 @@ use super::*;
 
 pub(super) async fn cmd_doctor(
     json_out: bool,
+    model: Option<String>,
     state_dir: Option<PathBuf>,
     tesserax: Option<PathBuf>,
 ) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
-    let report = collect_doctor_report(&paths, tesserax.as_deref()).await;
+    let mut report = collect_doctor_report(&paths, tesserax.as_deref()).await;
+    if let Some(id) = model {
+        match doctor_model(&paths, report.tesserax_bin.as_deref(), &id).await {
+            Ok(pick) => report.model = Some(pick),
+            Err(err) => report.tips.push(DoctorTip {
+                severity: "warn".to_string(),
+                check: "model".to_string(),
+                message: format!("{err:#}"),
+                remediation: None,
+            }),
+        }
+    }
     if json_out {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!("{}", format_doctor_report(&report));
     }
     Ok(())
+}
+
+/// The engine's pick for `id`, bounded like the machine probe.
+async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> Result<V2Pick> {
+    let bin = bin.context("tesserax is not installed")?;
+    let version = runtime_tesserax_version(paths, bin).await;
+    let target = v2_target(paths, id, None, None, &version)
+        .await
+        .with_context(|| format!("`{id}` is not a v2 recipe tesserax {version} can resolve"))?;
+    let resolve = resolve_v2(bin, paths, &target.recipe, None, None);
+    tokio::time::timeout(Duration::from_secs(5), resolve)
+        .await
+        .with_context(|| format!("tesserax timed out resolving `{id}`"))?
 }
 
 pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
@@ -29,28 +54,51 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
             state_dir,
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
-            let index = fetch_index(&paths, repo.as_deref(), git_ref.as_deref()).await?;
-            let entries = filter_recipes(
-                &index,
-                &ListFilters {
-                    hardware,
-                    backend,
-                    model,
-                    arch,
-                    include_retired: all,
-                },
-            );
+            let (repo, git_ref) = (repo.as_deref(), git_ref.as_deref());
+            let index = fetch_index(&paths, repo, git_ref).await?;
+            let version = match resolve_bin_with(&paths, None) {
+                Some(bin) => runtime_tesserax_version(&paths, &bin).await,
+                None => "unknown".to_string(),
+            };
+            let filters = ListFilters {
+                hardware,
+                backend,
+                model,
+                arch,
+                include_retired: all,
+            };
+            let index_v2 = fetch_index_v2(&paths, repo, git_ref).await;
+            let v2_rows = list_v2(&index_v2, &filters, &version, (repo, git_ref));
+            // A listed v2 model replaces its per-hardware rows.
+            let entries: Vec<_> = filter_recipes(&index, &filters)
+                .into_iter()
+                .filter(|r| !v2_rows.iter().any(|v| v.model == r.model))
+                .collect();
             if json_out {
-                println!("{}", serde_json::to_string_pretty(&entries)?);
+                let mut out: Vec<Value> = v2_rows.iter().map(|r| json!(r)).collect();
+                for row in &mut out {
+                    row["schema"] = json!(2);
+                }
+                out.extend(entries.iter().map(|r| json!(r)));
+                println!("{}", serde_json::to_string_pretty(&out)?);
                 return Ok(());
             }
-            if entries.is_empty() {
+            if entries.is_empty() && v2_rows.is_empty() {
                 println!("No matching recipes.");
                 return Ok(());
             }
-            let rows: Vec<[String; 5]> = entries
-                .iter()
-                .map(|r| {
+            let v2_table = v2_rows.iter().map(|r| {
+                let (id, status) = (r.id.clone(), r.status.clone());
+                [
+                    id.clone(),
+                    "any (v2)".into(),
+                    "auto".into(),
+                    status,
+                    format!("{id}/"),
+                ]
+            });
+            let rows: Vec<[String; 5]> = v2_table
+                .chain(entries.iter().map(|r| {
                     [
                         r.id.clone(),
                         r.hardware_display(),
@@ -58,7 +106,7 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
                         r.status.clone(),
                         r.path.clone(),
                     ]
-                })
+                }))
                 .collect();
             let w0 = rows.iter().map(|r| r[0].len()).max().unwrap_or(2).max(2);
             let w1 = rows.iter().map(|r| r[1].len()).max().unwrap_or(8).max(8);

@@ -18,6 +18,8 @@ fn rtx_3090_probe(free_gib: u64) -> MachineProbe {
         device_free_bytes: Some(free_gib * GIB),
         host_available_bytes: 48 * GIB,
         supported: true,
+        class: String::new(),
+        ram_step: 0,
     }
 }
 

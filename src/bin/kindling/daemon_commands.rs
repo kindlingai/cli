@@ -262,6 +262,7 @@ pub(super) async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> Strin
         && let Ok(text) = std::str::from_utf8(&output.stdout)
         && let Some(rest) = text.strip_prefix("tesserax ")
         && let Some(version) = rest.split_whitespace().next()
+        && let version = version.strip_prefix('v').unwrap_or(version)
         && semver::Version::parse(version).is_ok()
     {
         return version.to_owned();

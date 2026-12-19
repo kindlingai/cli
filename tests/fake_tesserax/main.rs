@@ -51,10 +51,12 @@ fn main() {
     // Parse optional leading `--recipe <dir>` and `--profile <name>`.
     let mut i = 0;
     let mut recipe_dir: Option<PathBuf> = None;
+    let mut variant: Option<String> = None;
     while i + 1 < args.len() {
         match args[i].as_str() {
             "--recipe" => recipe_dir = Some(PathBuf::from(&args[i + 1])),
-            "--profile" => {}
+            "--profile" | "--slots" => {}
+            "--variant" => variant = Some(args[i + 1].clone()),
             _ => break,
         }
         i += 2;
@@ -71,6 +73,7 @@ fn main() {
             std::env::var("FAKE_VERSION").unwrap_or_else(|_| kindling::tesserax_version().into())
         ),
         "machine" => cmd_machine(),
+        "recipe" => cmd_recipe(variant.as_deref()),
         "size" => cmd_size(recipe_dir.as_deref()),
         "fetch" => cmd_fetch(recipe_dir.as_deref()),
         "tune" => {
@@ -121,9 +124,40 @@ fn cmd_machine() {
         "device_memory_gb": 128.0,
         "device_free_gb": device_free_gb,
         "host_memory_gb": 128.0,
-        "host_available_gb": host_available_gb
+        "host_available_gb": host_available_gb,
+        "class": "cuda-sm_12x-128g",
+        "ram_step": 128
     });
     println!("{default}");
+}
+
+/// Canned v2 `recipe --json`. `FAKE_RECIPE_FITS=0` fits nothing.
+fn cmd_recipe(variant: Option<&str>) {
+    if let Ok(ms) = std::env::var("FAKE_RECIPE_DELAY_MS") {
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+    }
+    if std::env::var("FAKE_RECIPE_FAIL").is_ok() {
+        eprintln!("fake: cannot resolve");
+        std::process::exit(1);
+    }
+    let fits = std::env::var("FAKE_RECIPE_FITS").as_deref() != Ok("0");
+    let variant = variant.unwrap_or("bit400");
+    let chosen = json!({
+        "variant": variant, "label": "EXLR8", "role": "default", "kv_dtype": "fp8",
+        "layers": [
+            {"doc": "model", "path": "base", "source": "model"},
+            {"doc": "official", "path": "cuda/sm_12*", "source": "measured"}
+        ]
+    });
+    let doc = json!({
+        "schema": "2.0.0", "name": "demo", "class": "cuda-sm_12x-128g", "ram_step": 128,
+        "options": if fits { json!([chosen]) } else { json!([]) },
+        "chosen": if fits { chosen } else { json!(null) },
+        "notes": if fits { json!([]) } else {
+            json!([{"kind": "upgrade_tesserax", "min_tesserax": ">=9.0.0", "have": "0.8.5"}])
+        },
+    });
+    println!("{}", serde_json::to_string_pretty(&doc).unwrap());
 }
 
 fn cmd_fetch(recipe_dir: Option<&std::path::Path>) {
