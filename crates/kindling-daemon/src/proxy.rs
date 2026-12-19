@@ -431,11 +431,6 @@ impl ProxyContext {
         self
     }
 
-    /// The Kubernetes operator uses this builder name.
-    pub fn with_max_multipart_body_bytes(self, max_bytes: usize) -> Self {
-        self.with_multipart_limit(max_bytes)
-    }
-
     /// Caps buffered multipart bodies. Zero keeps the current limit.
     pub fn with_multipart_limit(mut self, max_bytes: usize) -> Self {
         if max_bytes > 0 {
