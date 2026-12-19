@@ -430,15 +430,6 @@ impl LoadTrace {
     }
 }
 
-impl FetchProgress {
-    pub(super) fn loading() -> Self {
-        Self {
-            phase: Some(LoadPhase::Loading),
-            ..Self::default()
-        }
-    }
-}
-
 /// Phase from the first word, so model names can't match.
 fn phase_of(name: &str) -> Option<LoadPhase> {
     let starts = |p: &str| {

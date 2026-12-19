@@ -49,17 +49,17 @@ jobs:
           key: ci-${{ matrix.os }}
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: Run clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
       - name: Fetch the latest Tessera cli.json for the tests
         shell: bash
         run: scripts/tessera-cli-json.sh
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
       - if: runner.os == 'Linux'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

@@ -1,7 +1,9 @@
 //! `validate_recipe` vectors. `RECIPES_DIR=<dir> cargo test --test recipe_validator_test -- --ignored`
 
-use kindling::proto::InstanceKnobs;
-use kindling::recipe::{parse_knobs, validate_knobs, validate_profile_choice, validate_recipe};
+use kindling_core::proto::InstanceKnobs;
+use kindling_core::recipe::{
+    parse_knobs, validate_knobs, validate_profile_choice, validate_recipe,
+};
 use std::path::{Path, PathBuf};
 
 const BASE: &str = r#"name = "t"
@@ -505,7 +507,7 @@ fn rejects_ambiguous_filters() {
 
 #[test]
 fn glob_follows_tessera() {
-    use kindling::recipe::glob_match;
+    use kindling_core::recipe::glob_match;
     for (pattern, text) in [
         ("sm_120", "sm_120"),
         ("SM_120", "sm_120"),

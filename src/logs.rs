@@ -1,8 +1,7 @@
-use crate::local_state::load_local_config;
+use crate::local_state::{load_local_config, load_persisted_desired};
 use crate::paths::{InstallMode, Paths};
 use crate::proto::LocalStatus;
 use crate::recipe::{effective_model_name, validate_recipe};
-use crate::sync::load_persisted_desired;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs::{self, File};

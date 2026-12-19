@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DeviceCodeRequest {
+pub struct DeviceCodeRequest {
     pub hostname: String,
     pub os: String,
     pub arch: String,
@@ -10,7 +10,7 @@ pub(crate) struct DeviceCodeRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DeviceCodeResponse {
+pub struct DeviceCodeResponse {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
@@ -20,18 +20,18 @@ pub(crate) struct DeviceCodeResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DeviceTokenRequest {
+pub struct DeviceTokenRequest {
     pub device_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct DeviceTokenResponse {
+pub struct DeviceTokenResponse {
     pub machine_id: String,
     pub machine_token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ErrorBody {
+pub struct ErrorBody {
     pub error: String,
 }
 
@@ -62,7 +62,7 @@ pub struct SyncRequest {
     pub mentat: Option<MentatStatus>,
     /// Empty means supported. Absent means the daemon predates downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub download_inventory: Option<crate::downloads::DownloadInventory>,
+    pub download_inventory: Option<DownloadInventory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tune: Option<TuneReport>,
 }
@@ -241,6 +241,15 @@ pub struct FetchProgress {
     pub elapsed_s: Option<u64>,
 }
 
+impl FetchProgress {
+    pub fn loading() -> Self {
+        Self {
+            phase: Some(LoadPhase::Loading),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceStatus {
     pub instance_id: String,
@@ -325,7 +334,7 @@ pub struct DesiredState {
     pub remove_weights: Vec<String>,
     /// Absent keeps existing pins, an empty list clears them.
     #[serde(default)]
-    pub downloads: Option<Vec<crate::downloads::DownloadPin>>,
+    pub downloads: Option<Vec<DownloadPin>>,
     #[serde(default)]
     pub local_network: Option<LocalNetworkSpec>,
     #[serde(default)]
@@ -649,7 +658,7 @@ pub struct InstanceKnobs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PersistedDesired {
+pub struct PersistedDesired {
     pub generation: u64,
     pub desired: DesiredState,
 }
@@ -669,14 +678,14 @@ pub struct LocalStatus {
     pub machine: MachineInventory,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hardware_status: Option<String>,
-    pub instances: Vec<crate::control::ControlInstanceView>,
+    pub instances: Vec<ControlInstanceView>,
     pub settings: DesiredSettings,
     pub daemon_version: String,
     pub tesserax_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct HealthResponse {
+pub struct HealthResponse {
     pub status: String,
     pub instances: Vec<HealthInstance>,
 }
@@ -685,6 +694,90 @@ pub(crate) struct HealthResponse {
 pub struct HealthInstance {
     pub model: String,
     pub state: InstanceState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlInstanceView {
+    pub instance_id: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default)]
+    pub catalog_id: String,
+    #[serde(default)]
+    pub workload: String,
+    pub start_seq: u64,
+    pub state: InstanceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<InstanceReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<FetchProgress>,
+    pub resident_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+/// Portal pin. Unknown/missing fields fail validation, never the sync.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadPin {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationState {
+    Pending,
+    Downloading,
+    Partial,
+    Ready,
+    Error,
+    Removed,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadLocation {
+    pub node: String,
+    pub state: LocationState,
+    pub bytes_done: u64,
+    /// Zero when the total size is not known yet.
+    pub bytes_total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadEntry {
+    pub repo: String,
+    pub revision: String,
+    pub nodes: Vec<String>,
+    pub include: Vec<String>,
+    pub external: bool,
+    pub in_use: bool,
+    pub locations: Vec<DownloadLocation>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadInventory {
+    pub seed: bool,
+    pub entries: Vec<DownloadEntry>,
+    pub applied_ids: Vec<String>,
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub async fn resolve_linked_machine_id(
         return Ok(id.to_string());
     }
     // 3. `desired.json` `local_network.self_id`.
-    if let Some(persisted) = crate::sync::load_persisted_desired(paths)
+    if let Some(persisted) = crate::local_state::load_persisted_desired(paths)
         && let Some(ln) = persisted.desired.local_network
         && !ln.self_id.trim().is_empty()
     {

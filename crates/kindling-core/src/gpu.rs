@@ -16,7 +16,7 @@ pub trait GpuProbe: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Option<u8>> + Send + 'a>>;
 }
 
-pub(crate) struct SystemGpuProbe;
+pub struct SystemGpuProbe;
 
 impl GpuProbe for SystemGpuProbe {
     fn utilization<'a>(
@@ -44,7 +44,7 @@ async fn utilization_with(backend: &str, is_own: &(dyn Fn(u32) -> bool + Sync)) 
 }
 
 /// N/A stays `None`: fallback counts our idle model as 100%.
-pub(crate) async fn telemetry_utilization(backend: &str) -> Option<u8> {
+pub async fn telemetry_utilization(backend: &str) -> Option<u8> {
     match backend {
         "cuda" => probe_cuda(find_nvidia_smi(), None).await,
         _ => utilization(backend).await,

@@ -346,7 +346,7 @@ impl PauseRule {
 }
 
 /// Parses an `HH:MM-HH:MM` local-time window (e.g. `22:00-06:00` or `00:00-08:30`).
-pub(crate) fn parse_hours_window(raw: &str) -> Result<DonateHours> {
+pub fn parse_hours_window(raw: &str) -> Result<DonateHours> {
     let trimmed = raw.trim();
     let Some((start_s, end_s)) = trimmed.split_once('-') else {
         bail!("invalid hours window `{raw}` (expected HH:MM-HH:MM)");
@@ -358,7 +358,7 @@ pub(crate) fn parse_hours_window(raw: &str) -> Result<DonateHours> {
     Ok(DonateHours { start_min, end_min })
 }
 
-pub(crate) fn format_hours_window(hours: &DonateHours) -> String {
+pub fn format_hours_window(hours: &DonateHours) -> String {
     format!(
         "{:02}:{:02}-{:02}:{:02}",
         hours.start_min / 60,
@@ -369,7 +369,7 @@ pub(crate) fn format_hours_window(hours: &DonateHours) -> String {
 }
 
 /// Inside `[start, end)`, wraps midnight. `start == end` means all-day.
-pub(crate) fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
+pub fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
     if hours.start_min == hours.end_min {
         return true;
     }
@@ -823,4 +823,4 @@ impl PauseGate {
 }
 
 mod evaluation;
-pub(crate) use evaluation::*;
+pub use evaluation::*;

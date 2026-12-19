@@ -106,12 +106,19 @@ This skips the local root. Configure gated access on the root. Workers keep thei
 Requirements: Rust stable toolchain (edition 2024).
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 cargo build --release
 ```
 
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+<!-- crate table -->
+<table>
+<tr><th>Folder</th><th>Crate</th><th>Description</th></tr>
+<tr><td colspan="3"><a href="crates"><b>crates/</b></a></td></tr>
+<tr><td>&emsp;<a href="crates/kindling-core">kindling-core/</a></td><td>kindling-core</td><td>Host capabilities, recipes, protocol types and local state for Kindling</td></tr>
+</table>

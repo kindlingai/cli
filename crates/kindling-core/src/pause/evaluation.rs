@@ -166,7 +166,7 @@ pub(super) async fn eval_single_rule(
                     }
                 } else {
                     let body = resp.text().await.unwrap_or_default();
-                    match inspect_http_load_hint(&body) {
+                    match http_load_hint(&body) {
                         Some(false) => RuleProbeOutcome::Idle {
                             value: code.to_string(),
                         },
@@ -230,7 +230,7 @@ pub(super) async fn eval_single_rule(
 }
 
 /// Busy/idle hint. `None` (generic 2xx) is treated as busy.
-fn inspect_http_load_hint(body: &str) -> Option<bool> {
+fn http_load_hint(body: &str) -> Option<bool> {
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return None;
@@ -466,7 +466,7 @@ fn eval_json_value(
     }
 }
 
-pub(crate) fn sample_vram_mib(backend: &str) -> Option<u64> {
+pub fn sample_vram_mib(backend: &str) -> Option<u64> {
     match backend {
         "cuda" => {
             let out = std::process::Command::new("nvidia-smi")

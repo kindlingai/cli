@@ -972,7 +972,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "junction",
+ "kindling-core",
  "libc",
  "ml-dsa",
  "multer",
@@ -991,6 +991,23 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "kindling-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "junction",
+ "nix",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "toml",
 ]
 
 [[package]]

@@ -248,7 +248,7 @@ pub fn apply_base_env(cmd: &mut std::process::Command, home: &Path) {
     }
 }
 
-pub(crate) fn apply_gpu_env_passthrough(cmd: &mut Command) {
+pub fn apply_gpu_env_passthrough(cmd: &mut Command) {
     for var in GPU_ENV_PASS_THROUGH {
         if let Ok(val) = std::env::var(var)
             && !val.is_empty()
@@ -310,7 +310,7 @@ impl P2pEnv {
     /// Persisted P2P policy (`desired.json`/`local.toml`), overlaid by CLI flags.
     pub fn from_paths(paths: &Paths, no_p2p_flag: bool, p2p_seed_flag: bool) -> Self {
         let (settings_p2p, settings_p2p_seed) = if crate::local_state::is_linked(paths) {
-            crate::sync::load_persisted_desired(paths)
+            crate::local_state::load_persisted_desired(paths)
                 .map(|p| (p.desired.settings.p2p, p.desired.settings.p2p_seed))
                 .unwrap_or((None, None))
         } else {
@@ -441,7 +441,7 @@ async fn read_workload_routes(bin: &Path, paths: &Paths) -> crate::surface::Work
 }
 
 #[cfg(any(windows, test))]
-async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
+pub async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
     #[derive(Deserialize)]
     struct Surface {
         env: Vec<String>,
@@ -461,39 +461,6 @@ async fn require_loader_owner(bin: &Path, home: &Path) -> Result<PathBuf> {
         "--cli-json does not advertise MODEL_LOADER_LOCAL_OWNER"
     );
     Ok(bin)
-}
-
-pub(crate) async fn instance_command(
-    bin: &Path,
-    paths: &Paths,
-    budget_bytes: u64,
-    loader_store: Option<&Path>,
-    p2p: P2pEnv,
-) -> Command {
-    #[cfg(windows)]
-    if let Some(store) = loader_store
-        && let Some((_stream, session)) = crate::loader::windows::connect(store)
-    {
-        match require_loader_owner(bin, paths.root()).await {
-            Ok(verified_bin) => {
-                let mut cmd = Command::new(verified_bin);
-                apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), Some(store), p2p);
-                cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
-                cmd.env("MODEL_LOADER_LOCAL_OWNER", session.owner_id());
-                cmd.env("MODEL_LOADER_LOCAL_TOKEN", session.token);
-                return cmd;
-            }
-            Err(err) => eprintln!(
-                "kindling: model-loader disabled for {}: {err:#}; upgrade tesserax to a build supporting MODEL_LOADER_LOCAL_OWNER",
-                bin.display()
-            ),
-        }
-    }
-    #[cfg(windows)]
-    let loader_store = None;
-    let mut cmd = Command::new(bin);
-    apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), loader_store, p2p);
-    cmd
 }
 
 pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<MachineProbe> {

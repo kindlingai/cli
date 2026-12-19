@@ -309,7 +309,7 @@ impl Paths {
 }
 
 #[cfg(windows)]
-pub(crate) fn detect_install_mode() -> InstallMode {
+pub fn detect_install_mode() -> InstallMode {
     let in_system_dir = || -> Option<bool> {
         let exe = fs::canonicalize(std::env::current_exe().ok()?).ok()?;
         let system = fs::canonicalize(default_state_dir(InstallMode::System).ok()?).ok()?;
@@ -323,7 +323,7 @@ pub(crate) fn detect_install_mode() -> InstallMode {
 }
 
 #[cfg(unix)]
-pub(crate) fn detect_install_mode() -> InstallMode {
+pub fn detect_install_mode() -> InstallMode {
     let euid = nix::unistd::geteuid();
     if let Ok(Some(user)) = nix::unistd::User::from_uid(euid) {
         #[cfg(target_os = "linux")]
@@ -338,7 +338,7 @@ pub(crate) fn detect_install_mode() -> InstallMode {
     InstallMode::User
 }
 
-pub(crate) fn system_user_name() -> &'static str {
+pub fn system_user_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         "_kindling"
@@ -349,7 +349,7 @@ pub(crate) fn system_user_name() -> &'static str {
     }
 }
 
-pub(crate) fn default_state_dir(mode: InstallMode) -> Result<PathBuf> {
+pub fn default_state_dir(mode: InstallMode) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         match mode {
@@ -394,14 +394,14 @@ pub const KINDLING_BIN: &str = if cfg!(windows) {
 } else {
     "kindling"
 };
-pub(crate) const TESSERAX_BIN: &str = if cfg!(windows) {
+pub const TESSERAX_BIN: &str = if cfg!(windows) {
     "tesserax.exe"
 } else {
     "tesserax"
 };
 
 /// `stem` with the platform executable suffix (`.exe` on Windows).
-pub(crate) fn bin_name(stem: &str) -> String {
+pub fn bin_name(stem: &str) -> String {
     format!("{stem}{}", std::env::consts::EXE_SUFFIX)
 }
 
@@ -420,7 +420,7 @@ pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
 }
 
 /// Sets `opts` creation mode. No-op on Windows.
-pub(crate) fn create_mode(opts: &mut OpenOptions, mode: u32) {
+pub fn create_mode(opts: &mut OpenOptions, mode: u32) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -433,7 +433,7 @@ pub(crate) fn create_mode(opts: &mut OpenOptions, mode: u32) {
 }
 
 /// Regular file with an execute bit (any file on Windows).
-pub(crate) fn is_executable(path: &Path) -> bool {
+pub fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -446,7 +446,7 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 }
 
 /// `target` is parent-relative. Symlink rename. Windows junction via `.old`.
-pub(crate) fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
+pub fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
     let parent = link.parent().unwrap_or_else(|| Path::new("."));
     let name = link
         .file_name()
@@ -592,7 +592,7 @@ fn dir_writable(dir: &Path) -> bool {
 
 /// True when root writes into another user's (service) dir.
 #[cfg(unix)]
-pub(crate) fn root_in_foreign_dir(euid: u32, dir_uid: u32) -> bool {
+pub fn root_in_foreign_dir(euid: u32, dir_uid: u32) -> bool {
     euid == 0 && dir_uid != 0
 }
 
@@ -642,7 +642,7 @@ fn hand_to_service(part: &fs::File, dest: &Path) -> Result<()> {
 /// Why the daemon can't use an existing machine token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) enum TokenProblem {
+pub enum TokenProblem {
     /// Owned by someone other than the daemon's user.
     WrongOwner { owner_uid: u32, expected_uid: u32 },
     /// Right owner, but mode denies reading.
@@ -651,7 +651,7 @@ pub(crate) enum TokenProblem {
 
 /// Finds token faults forcing standalone. Unreadable-by-others is healthy.
 #[cfg(unix)]
-pub(crate) fn token_problem(paths: &Paths) -> Option<TokenProblem> {
+pub fn token_problem(paths: &Paths) -> Option<TokenProblem> {
     use nix::unistd::{User, geteuid};
     let euid = geteuid().as_raw();
     let expected = match paths.install_mode() {
@@ -666,7 +666,7 @@ pub(crate) fn token_problem(paths: &Paths) -> Option<TokenProblem> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn token_problem(_paths: &Paths) -> Option<TokenProblem> {
+pub fn token_problem(_paths: &Paths) -> Option<TokenProblem> {
     None
 }
 

@@ -1,6 +1,7 @@
 use crate::DAEMON_VERSION;
 use crate::donate::DonateManager;
 use crate::link::ActiveLink;
+pub use crate::local_state::is_loopback_bind;
 use crate::machine::MachineProbe;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::paths::{Paths, write_atomic};
@@ -31,7 +32,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -173,13 +174,6 @@ pub fn portal_origin() -> String {
         return format!("{scheme}://{authority}");
     }
     crate::DEFAULT_PORTAL_URL.to_string()
-}
-
-/// True when `bind` parses as a loopback IP address.
-pub fn is_loopback_bind(bind: &str) -> bool {
-    bind.trim()
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Client API key from bearer auth, `x-api-key` or WebSocket protocol.

@@ -195,7 +195,7 @@ image_size = 640
 }
 
 #[tokio::test]
-async fn workloads_decide_routing_systemone() {
+async fn decide_routing_systemone() {
     let state_dir = temp_state_dir("decide-routing");
     let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
     paths.ensure_layout().unwrap();

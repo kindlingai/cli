@@ -1,9 +1,9 @@
 //! New engine recipe keys work. Own binary: replaces surface.
 #![cfg(unix)]
 
-use kindling::machine::use_engine;
-use kindling::paths::{Paths, set_mode};
-use kindling::recipe::validate_recipe;
+use kindling_core::machine::use_engine;
+use kindling_core::paths::{Paths, set_mode};
+use kindling_core::recipe::validate_recipe;
 
 #[tokio::test]
 async fn engine_keys_allowlisted() {
