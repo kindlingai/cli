@@ -2,6 +2,7 @@ use crate::proto::{
     DesiredLend, DesiredLendSession, LendEvict, LendSessionState as State, LendSessionStatus,
 };
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -242,6 +243,7 @@ pub(crate) struct LendManager<D = Docker> {
     desired: Mutex<Option<DesiredLend>>,
     swept: AtomicBool,
     sessions: Mutex<Vec<Session>>,
+    tunnels: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
 }
 
 impl<D: LendDocker> LendManager<D> {
@@ -253,6 +255,7 @@ impl<D: LendDocker> LendManager<D> {
             desired: Mutex::default(),
             swept: AtomicBool::new(false),
             sessions: Mutex::default(),
+            tunnels: Mutex::default(),
         }
     }
 
@@ -269,13 +272,14 @@ impl<D: LendDocker> LendManager<D> {
             .collect()
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn session_port(&self, id: &str) -> Option<u16> {
+    fn session_port(&self, id: &str) -> Option<u16> {
         self.sessions
             .lock()
             .unwrap()
             .iter()
-            .find(|s| s.status.id == id)?
+            .find(|s| {
+                s.status.id == id && matches!(s.status.state, State::Running | State::Evicting)
+            })?
             .port
     }
 
@@ -340,6 +344,29 @@ impl<D: LendDocker> LendManager<D> {
             }
         }
         *self.sessions.lock().unwrap() = sessions;
+        let mut tunnels = self.tunnels.lock().unwrap();
+        tunnels.retain(|id, task| {
+            let active = self.session_port(id).is_some();
+            if !active {
+                task.abort();
+            }
+            active
+        });
+        if let Some(desired) = desired {
+            for spec in desired.sessions {
+                if let Some(port) = self.session_port(&spec.id) {
+                    tunnels.entry(spec.id.clone()).or_insert_with(|| {
+                        tokio::spawn(crate::lend_tunnel::run_tunnel(
+                            desired.relay_url.clone(),
+                            spec.id,
+                            spec.label,
+                            spec.token,
+                            port,
+                        ))
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
