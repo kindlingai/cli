@@ -536,7 +536,7 @@ pub(super) async fn cmd_loader(action: LoaderCommands) -> Result<()> {
             let loader_dir = paths.loader_dir();
             fs::create_dir_all(&loader_dir)?;
             #[cfg(windows)]
-            let launch = kindling::loader::windows::Launch::begin(&paths)?;
+            let launch = crate::loader::windows::Launch::begin(&paths)?;
             let catalog_path = loader_dir.join("catalog.toml");
             if !catalog_path.exists() {
                 let empty = render_catalog_toml(&LoaderCatalog::default())?;
@@ -661,7 +661,7 @@ pub(super) async fn cmd_loader(action: LoaderCommands) -> Result<()> {
         LoaderCommands::Down { state_dir } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             #[cfg(windows)]
-            let stopped = kindling::loader::windows::stop(&paths).await?;
+            let stopped = crate::loader::windows::stop(&paths).await?;
             #[cfg(unix)]
             let stopped = stop_pid_file(&paths.loader_pid_file(), Duration::from_secs(10)).await;
             #[cfg(unix)]

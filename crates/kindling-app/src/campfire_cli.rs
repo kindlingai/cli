@@ -272,7 +272,7 @@ async fn release_encode_claims(client: &Client, campfire_url: &str, key: &str) -
 }
 
 #[derive(Debug, Clone, clap::Args)]
-pub struct EncodeArgs {
+pub(crate) struct EncodeArgs {
     /// Continue watching for jobs after the current slots finish.
     #[arg(long)]
     pub watch: bool,
@@ -367,7 +367,11 @@ fn clear_busy_file(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-pub async fn run_campfire_encode(paths: &Paths, portal_url: &str, args: EncodeArgs) -> Result<()> {
+pub(crate) async fn run_campfire_encode(
+    paths: &Paths,
+    portal_url: &str,
+    args: EncodeArgs,
+) -> Result<()> {
     let url = args
         .url
         .as_deref()

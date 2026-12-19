@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands"]
+members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands", "crates/kindling-app"]
 
 [package]
 name = "kindling"
@@ -20,6 +20,7 @@ name = "release-sign"
 path = "src/bin/release_sign.rs"
 
 [dependencies]
+kindling-app = { path = "crates/kindling-app" }
 kindling-commands = { path = "crates/kindling-commands" }
 kindling-components = { path = "crates/kindling-components" }
 kindling-core = { path = "crates/kindling-core" }
@@ -36,13 +37,10 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "client", "client-legacy", "http1"] }
-rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-subtle = "2"
 tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "net", "time", "fs", "sync", "io-util"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }

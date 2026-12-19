@@ -240,7 +240,7 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
-            kindling::machine::use_engine(&tesserax_bin, &paths).await;
+            crate::machine::use_engine(&tesserax_bin, &paths).await;
             let summary = run_recipe_size(
                 &paths,
                 &tesserax_bin,
@@ -276,9 +276,9 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
         }
         RecipeCommands::Check { path } => {
             if let Ok(paths) = Paths::resolve_cli_state_dir(None)
-                && let Some(bin) = kindling::resolve_tesserax_bin(&paths)
+                && let Some(bin) = crate::resolve_tesserax_bin(&paths)
             {
-                kindling::machine::use_engine(&bin, &paths).await;
+                crate::machine::use_engine(&bin, &paths).await;
             }
             cmd_check_recipe(path)
         }
@@ -335,7 +335,7 @@ pub(super) async fn cmd_models(action: ModelCommands) -> Result<()> {
             paths.ensure_layout()?;
             let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
-            kindling::machine::use_engine(&tesserax_bin, &paths).await;
+            crate::machine::use_engine(&tesserax_bin, &paths).await;
             pull_model(
                 &paths,
                 &tesserax_bin,
