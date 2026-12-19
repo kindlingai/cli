@@ -12,6 +12,9 @@ use crate::paths::{Paths, write_atomic};
 use anyhow::{Result, bail, ensure};
 use std::fs;
 
+// shortcut: fixed 2 GiB floor, make it configurable if owners ask
+const LOW_MEMORY_BYTES: u64 = 2 << 30;
+
 const CONSENT: &str = "lend_enabled";
 
 pub fn lend_enabled(paths: &Paths) -> bool {
@@ -201,7 +204,13 @@ impl Session {
         self.port = None;
     }
 
-    fn notice(&mut self, spec: &DesiredLendSession, now: u64, dir: &Path) -> Result<()> {
+    fn notice(
+        &mut self,
+        spec: &DesiredLendSession,
+        now: u64,
+        dir: &Path,
+        urgent: Option<&LendEvict>,
+    ) -> Result<()> {
         let expiry = LendEvict {
             deadline: spec.expires_at,
             reason: "expired".into(),
@@ -213,7 +222,10 @@ impl Session {
             .or_else(|| {
                 (now >= spec.expires_at.saturating_sub(120) || spec.evict.is_some())
                     .then_some(&expiry)
-            });
+            })
+            .into_iter()
+            .chain(urgent)
+            .min_by_key(|e| e.deadline);
         let path = dir.join("eviction.json");
         if self.eviction.is_none() && path.exists() {
             self.eviction = Some(serde_json::from_slice(&fs::read(&path)?)?);
@@ -283,7 +295,7 @@ impl<D: LendDocker> LendManager<D> {
             .port
     }
 
-    pub(crate) async fn tick(&self, now_unix: u64) -> Result<()> {
+    pub(crate) async fn tick(&self, now_unix: u64, available_bytes: u64) -> Result<()> {
         if !lend_enabled(&self.paths) {
             self.set_desired(None);
         }
@@ -320,6 +332,12 @@ impl<D: LendDocker> LendManager<D> {
             }
         }
         if let Some(desired) = &desired {
+            // Zero means the reading failed, not low memory.
+            let urgent =
+                (available_bytes != 0 && available_bytes < LOW_MEMORY_BYTES).then(|| LendEvict {
+                    reason: "low_memory".into(),
+                    deadline: now_unix.saturating_add(10),
+                });
             for spec in &desired.sessions {
                 let mut session = previous
                     .iter()
@@ -335,6 +353,7 @@ impl<D: LendDocker> LendManager<D> {
                             &desired.relay_public_key,
                             exists,
                             now_unix,
+                            urgent.as_ref(),
                         )
                         .await
                 {
@@ -377,11 +396,17 @@ impl<D: LendDocker> LendManager<D> {
         key: &str,
         exists: bool,
         now: u64,
+        urgent: Option<&LendEvict>,
     ) -> Result<()> {
         ensure!(valid_id(&spec.id), "invalid session id");
         let dir = self.paths.root().join("lend").join(&spec.id).join("run");
         let name = format!("{PREFIX}{}", spec.id);
-        session.notice(spec, now, &dir)?;
+        let pending = !exists && !dir.join("session.json").exists();
+        if pending && let Some(e) = urgent {
+            session.finish(State::Failed, &e.reason);
+            return Ok(());
+        }
+        session.notice(spec, now, &dir, urgent)?;
         if let Some(e) = &session.eviction
             && now >= e.deadline
         {
@@ -390,7 +415,7 @@ impl<D: LendDocker> LendManager<D> {
             }
             session.status.state = State::Stopped;
             session.port = None;
-        } else if !exists && !dir.join("session.json").exists() {
+        } else if pending {
             if let Err(err) = self.start(spec, key, &dir).await {
                 session.finish(
                     State::Failed,

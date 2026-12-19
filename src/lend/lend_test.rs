@@ -131,7 +131,11 @@ impl LendManager<Fake> {
     }
 
     async fn check(&self, now: u64, state: State, reason: Option<&str>) {
-        self.tick(now).await.unwrap();
+        self.check_memory(now, u64::MAX, state, reason).await;
+    }
+
+    async fn check_memory(&self, now: u64, available: u64, state: State, reason: Option<&str>) {
+        self.tick(now, available).await.unwrap();
         let statuses = self.status();
         assert_eq!(statuses.len(), 1);
         assert_eq!(statuses[0].id, ID);
@@ -171,7 +175,7 @@ async fn start_and_exit() {
 #[tokio::test]
 async fn portal_eviction() {
     let m = LendManager::fixture();
-    m.tick(1).await.unwrap();
+    m.tick(1, u64::MAX).await.unwrap();
     m.set_desired(Some(desired(Some(800))));
     m.check(680, State::Evicting, Some("reclaim")).await;
     let notice = json!({"reason":"reclaim","deadline":800,"grace_s":120});
@@ -182,7 +186,7 @@ async fn portal_eviction() {
     m.check(800, State::Stopped, Some("reclaim")).await;
     assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
     m.set_desired(None);
-    m.tick(801).await.unwrap();
+    m.tick(801, u64::MAX).await.unwrap();
     assert!(!m.dir().exists());
     m.cleanup();
 }
@@ -190,7 +194,7 @@ async fn portal_eviction() {
 #[tokio::test]
 async fn expiry() {
     let m = LendManager::fixture();
-    m.tick(879).await.unwrap();
+    m.tick(879, u64::MAX).await.unwrap();
     assert!(!m.dir().join("eviction.json").exists());
     m.check(880, State::Evicting, Some("expired")).await;
     assert_eq!(
@@ -224,7 +228,7 @@ async fn earliest_deadline() {
 async fn removal() {
     for disable in [false, true] {
         let mut m = LendManager::fixture();
-        m.tick(1).await.unwrap();
+        m.tick(1, u64::MAX).await.unwrap();
         m.docker.key = Some("ssh-ed25519 BBBB".into());
         m.check(2, State::Running, None).await;
         assert!(m.tunnels.lock().unwrap().contains_key(ID));
@@ -233,7 +237,7 @@ async fn removal() {
         } else {
             m.set_desired(None);
         }
-        m.tick(3).await.unwrap();
+        m.tick(3, u64::MAX).await.unwrap();
         assert!(m.tunnels.lock().unwrap().is_empty());
         assert!(m.status().is_empty());
         assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
@@ -248,16 +252,16 @@ async fn orphan() {
     m.set_desired(None);
     m.docker.names.lock().unwrap().push(NAME.into());
     fs::create_dir_all(m.dir()).unwrap();
-    m.tick(1).await.unwrap();
+    m.tick(1, u64::MAX).await.unwrap();
     assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
     assert!(!m.dir().exists());
     // Foreign names stay, and idle ticks skip docker.
     let mut names = vec!["kindling-lend-mine".to_string()];
     *m.docker.names.lock().unwrap() = names.clone();
-    m.tick(2).await.unwrap();
+    m.tick(2, u64::MAX).await.unwrap();
     names.push(NAME.into());
     *m.docker.names.lock().unwrap() = names.clone();
-    m.tick(3).await.unwrap();
+    m.tick(3, u64::MAX).await.unwrap();
     assert_eq!(*m.docker.names.lock().unwrap(), names);
     m.cleanup();
 }
@@ -270,5 +274,52 @@ async fn failed_run() {
     m.set_desired(Some(desired(None)));
     m.check(2, State::Failed, Some("run failed")).await;
     assert_eq!(*m.docker.runs.lock().unwrap(), 1);
+    m.cleanup();
+}
+
+#[tokio::test]
+async fn low_memory_eviction_survives_recovery() {
+    let mut m = LendManager::fixture();
+    m.check(1, State::Starting, None).await;
+    m.docker.key = Some("ssh-ed25519 BBBB".into());
+    m.check_memory(2, LOW_MEMORY_BYTES, State::Running, None)
+        .await;
+    // A failed reading of zero evicts nothing.
+    m.check_memory(3, 0, State::Running, None).await;
+    m.check_memory(5, LOW_MEMORY_BYTES - 1, State::Evicting, Some("low_memory"))
+        .await;
+    let notice = json!({"reason":"low_memory","deadline":15,"grace_s":10});
+    assert_eq!(m.read("eviction.json"), notice);
+    m.check(14, State::Evicting, Some("low_memory")).await;
+    assert_eq!(m.read("eviction.json"), notice);
+    assert!(m.docker.stops.lock().unwrap().is_empty());
+    m.check(15, State::Stopped, Some("low_memory")).await;
+    assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
+    m.cleanup();
+}
+
+#[tokio::test]
+async fn low_memory_keeps_earliest_reclaim_deadline() {
+    for (reclaim, deadline, reason) in [(80, 20, "low_memory"), (15, 15, "reclaim")] {
+        let m = LendManager::fixture();
+        m.check(1, State::Starting, None).await;
+        m.set_desired(Some(desired(Some(reclaim))));
+        m.check(5, State::Evicting, Some("reclaim")).await;
+        m.check_memory(10, 1, State::Evicting, Some(reason)).await;
+        assert_eq!(m.read("eviction.json")["deadline"], deadline);
+        m.check_memory(deadline, 1, State::Stopped, Some(reason))
+            .await;
+        assert_eq!(*m.docker.stops.lock().unwrap(), [NAME]);
+        m.cleanup();
+    }
+}
+
+#[tokio::test]
+async fn low_memory_prevents_start() {
+    let m = LendManager::fixture();
+    m.check_memory(1, 1, State::Failed, Some("low_memory"))
+        .await;
+    m.check(2, State::Failed, Some("low_memory")).await;
+    assert_eq!(*m.docker.runs.lock().unwrap(), 0);
     m.cleanup();
 }
