@@ -1856,3 +1856,86 @@ async fn load_progress_health() {
     sup.stop_all().await;
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn size_enospc_reports_disk_full_and_disk_check_runs_before_size() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let state_dir = temp_state_dir("size-enospc");
+    let paths = Paths::with_root(state_dir.clone(), InstallMode::User);
+    paths.ensure_layout().unwrap();
+
+    // Fake tesserax that logs when `size` runs and fails with ENOSPC.
+    let size_ran = state_dir.join("size-ran");
+    let wrapper = state_dir.join("enospc-tesserax");
+    let script = format!(
+        "#!/bin/sh\n\
+for arg in \"$@\"; do\n\
+  if [ \"$arg\" = \"size\" ]; then\n\
+    touch \"{}\"\n\
+    echo \"error: No space left on device (os error 28)\" >&2\n\
+    exit 1\n\
+  fi\n\
+done\n\
+exec '{}' \"$@\"\n",
+        size_ran.display(),
+        fake_tesserax_bin().display()
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. When disk_bytes > 0 exceeds free space, disk check fails BEFORE `tesserax size` runs.
+    let low_disk_sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        wrapper.clone(),
+        "0.8.0".to_string(),
+        true,
+        128 * GIB,
+        MockDiskReader::new(2 * GIB),
+        MetricsStore::new(),
+    );
+    let inst_known = make_instance("aaaa99990001", "known-disk", 1, 2 * GIB, 10 * GIB, false);
+    low_disk_sup
+        .apply_desired(DesiredState {
+            settings: default_settings(8 * GIB),
+            keys: vec![],
+            instances: vec![inst_known],
+            remove_weights: vec![],
+            ..Default::default()
+        })
+        .await;
+    let st = low_disk_sup.statuses().await;
+    assert_eq!(st[0].state, InstanceState::Failed);
+    assert_eq!(st[0].reason, Some(InstanceReason::DiskFull));
+    assert!(
+        !size_ran.exists(),
+        "tesserax size must not run when static disk check already failed"
+    );
+
+    // 2. When disk_bytes == 0 (unknown) and `tesserax size` fails with ENOSPC -> DiskFull (not NoFit).
+    let sup = Supervisor::with_disk_reader(
+        paths.clone(),
+        wrapper,
+        "0.8.0".to_string(),
+        true,
+        128 * GIB,
+        MockDiskReader::new(50 * GIB),
+        MetricsStore::new(),
+    );
+    let inst_unknown = make_instance("aaaa99990002", "unknown-disk", 1, 2 * GIB, 0, false);
+    sup.apply_desired(DesiredState {
+        settings: default_settings(8 * GIB),
+        keys: vec![],
+        instances: vec![inst_unknown],
+        remove_weights: vec![],
+        ..Default::default()
+    })
+    .await;
+    let st2 = sup.statuses().await;
+    assert_eq!(st2[0].state, InstanceState::Failed);
+    assert_eq!(st2[0].reason, Some(InstanceReason::DiskFull));
+    assert!(size_ran.exists(), "tesserax size should have run");
+
+    let _ = fs::remove_dir_all(&state_dir);
+}

@@ -39,8 +39,9 @@ use kindling::link::{
 #[cfg(unix)]
 use kindling::loader::query_loader_catalog_sync;
 use kindling::loader::{
-    DEFAULT_LOADER_PORT, DEFAULT_LOADER_VERSION, LoaderCatalog, LoaderManager, LoaderP2pOptions,
-    StandaloneLoaderConfig, build_loader_serve_args, query_loader_peers,
+    DEFAULT_LOADER_MIN_FREE, DEFAULT_LOADER_PORT, DEFAULT_LOADER_VERSION, LoaderCatalog,
+    LoaderManager, LoaderP2pOptions, StandaloneLoaderConfig, build_loader_serve_args,
+    ensure_empty_selection, loader_supports_min_free, query_loader_peers,
     query_standalone_loader_status, render_catalog_toml, resolve_loader_bin,
     save_standalone_loader_config, validate_loader_network,
 };

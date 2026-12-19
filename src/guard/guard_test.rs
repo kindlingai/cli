@@ -155,3 +155,17 @@ fn knobs_forward_effort() {
     );
     assert!(knob_args(&InstanceKnobs::default()).is_empty());
 }
+
+#[test]
+fn classifies_no_space_errors() {
+    let io_enospc = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::StorageFull));
+    assert!(is_no_space_error(&io_enospc));
+
+    let msg_enospc = anyhow::anyhow!(
+        "tesserax size exited with status 1: No space left on device (os error 28)"
+    );
+    assert!(is_no_space_error(&msg_enospc));
+
+    let other = anyhow::anyhow!("tesserax size exited with status 1: model does not fit");
+    assert!(!is_no_space_error(&other));
+}

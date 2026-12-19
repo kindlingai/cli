@@ -3,7 +3,7 @@ use crate::control::{client_get_status, get_token_status, is_socket_reachable};
 use crate::install_origin::detect_install_origin;
 use crate::local_state::is_linked;
 use crate::machine::{
-    detect_backend_native, disk_free_bytes, get_hostname, host_available_bytes,
+    detect_backend_native, disk_space_bytes, get_hostname, host_available_bytes,
     is_supported_backend, probe_machine,
 };
 use crate::models_cli::hf_token_status;
@@ -108,7 +108,8 @@ pub async fn collect_doctor_report(
     } else {
         paths.root().parent().unwrap_or_else(|| Path::new("/"))
     };
-    let disk_free = disk_free_bytes(disk_probe_path);
+    let disk_space = disk_space_bytes(disk_probe_path);
+    let disk_free = disk_space.map_or(0, |(free, _)| free);
 
     let net_inv = to_net_inventory();
     let mut rdma_devices: Vec<String> = net_inv
@@ -188,20 +189,37 @@ pub async fn collect_doctor_report(
     if let Some(tip) = restart_backoff_tip(paths).await {
         tips.push(tip);
     }
-    if disk_free > 0 && disk_free < 10 * GIB {
-        tips.push(DoctorTip {
-            severity: "warn".to_string(),
-            check: "disk".to_string(),
-            message: format!(
-                "Low free disk space ({}) in {}.",
-                format_bytes(disk_free),
-                paths.root().display()
-            ),
-            remediation: Some(
-                "Free space or remove unused cached models with `kindling models ls` and `kindling models rm <repo>`."
-                    .to_string(),
-            ),
-        });
+    if let Some((free, total)) = disk_space {
+        if total > 0 && total < 20 * GIB {
+            tips.push(DoctorTip {
+                severity: "warn".to_string(),
+                check: "disk".to_string(),
+                message: format!(
+                    "State directory {} is on a small filesystem ({} free of {} total).",
+                    paths.root().display(),
+                    format_bytes(free),
+                    format_bytes(total),
+                ),
+                remediation: Some(
+                    "Bind-mount or move the state directory onto persistent disk storage, or configure a larger weights cache with `kindling models weights-dir set <path>`."
+                        .to_string(),
+                ),
+            });
+        } else if free < 10 * GIB {
+            tips.push(DoctorTip {
+                severity: "warn".to_string(),
+                check: "disk".to_string(),
+                message: format!(
+                    "Low free disk space ({}) in {}.",
+                    format_bytes(free),
+                    paths.root().display()
+                ),
+                remediation: Some(
+                    "Free space or remove unused cached models with `kindling models ls` and `kindling models rm <repo>`."
+                        .to_string(),
+                ),
+            });
+        }
     }
     if python3_version.is_none() {
         tips.push(DoctorTip {

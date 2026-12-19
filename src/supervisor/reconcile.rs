@@ -436,10 +436,52 @@ impl Supervisor {
                         continue;
                     }
 
+                    // Uncached `fetch` needs disk_bytes + 5 GiB free. Checked before `tesserax size`,
+                    // which downloads headers into the same filesystem.
+                    if let Err(detail) = check_disk_space(
+                        &self.paths,
+                        &validated.repos,
+                        inst.disk_bytes,
+                        self.disk_reader.as_ref(),
+                    ) {
+                        eprintln!(
+                            "kindling: disk check failed for {}: {}",
+                            inst.instance_id, detail
+                        );
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::DiskFull,
+                            &detail,
+                        );
+                        self.record_halted(
+                            &inst.instance_id,
+                            inst.start_seq,
+                            InstanceState::Failed,
+                            InstanceReason::DiskFull,
+                            None,
+                        )
+                        .await;
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::DiskFull,
+                            None,
+                        )
+                        .await;
+                        continue;
+                    }
+
                     // Write validated recipe.toml atomically (needed by `tesserax size`, `fetch`, `serve`).
                     let recipe_path = self.paths.instance_recipe_file(&inst.instance_id);
                     if let Err(err) = write_atomic(&recipe_path, inst.recipe_toml.as_bytes(), false)
                     {
+                        let reason = if is_no_space_error(&err) {
+                            InstanceReason::DiskFull
+                        } else {
+                            InstanceReason::InvalidRecipe
+                        };
                         eprintln!(
                             "kindling: failed to write recipe for {}: {}",
                             inst.instance_id, err
@@ -447,17 +489,11 @@ impl Supervisor {
                         append_instance_refusal_log(
                             &self.paths,
                             &inst.instance_id,
-                            InstanceReason::InvalidRecipe,
+                            reason,
                             &format!("failed to write recipe.toml: {err}"),
                         );
-                        self.insert_terminal(
-                            inst,
-                            model_name,
-                            InstanceState::Failed,
-                            InstanceReason::InvalidRecipe,
-                            None,
-                        )
-                        .await;
+                        self.insert_terminal(inst, model_name, InstanceState::Failed, reason, None)
+                            .await;
                         continue;
                     }
 
@@ -518,42 +554,6 @@ impl Supervisor {
                             continue;
                         }
                     };
-
-                    // Uncached `fetch` needs disk_bytes + 5 GiB free.
-                    if let Err(detail) = check_disk_space(
-                        &self.paths,
-                        &validated.repos,
-                        inst.disk_bytes,
-                        self.disk_reader.as_ref(),
-                    ) {
-                        eprintln!(
-                            "kindling: disk check failed for {}: {}",
-                            inst.instance_id, detail
-                        );
-                        append_instance_refusal_log(
-                            &self.paths,
-                            &inst.instance_id,
-                            InstanceReason::DiskFull,
-                            &detail,
-                        );
-                        self.record_halted(
-                            &inst.instance_id,
-                            inst.start_seq,
-                            InstanceState::Failed,
-                            InstanceReason::DiskFull,
-                            need_bytes,
-                        )
-                        .await;
-                        self.insert_terminal(
-                            inst,
-                            model_name,
-                            InstanceState::Failed,
-                            InstanceReason::DiskFull,
-                            need_bytes,
-                        )
-                        .await;
-                        continue;
-                    }
 
                     let started_order = self.next_start_order.fetch_add(1, Ordering::Relaxed) + 1;
                     let (stop_tx, stop_rx) = watch::channel(None);

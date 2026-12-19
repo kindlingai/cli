@@ -468,6 +468,47 @@ fn evaluate_size_admission(
     Ok(Some(size_out.need))
 }
 
+/// Returns true when an error indicates the target filesystem is out of space (`ENOSPC`).
+pub(crate) fn is_no_space_error(err: &anyhow::Error) -> bool {
+    for cause in err.chain() {
+        if let Some(io_err) = cause.downcast_ref::<std::io::Error>()
+            && is_no_space_io(io_err)
+        {
+            return true;
+        }
+    }
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    msg.contains("no space left on device")
+        || msg.contains("enospc")
+        || msg.contains("not enough space on the disk")
+}
+
+fn is_no_space_io(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(28) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    false
+}
+
+/// Minimum free space across the daemon state root and weights cache directory (if separate).
+fn min_target_disk_free(paths: &Paths, disk_reader: &dyn DiskReader) -> u64 {
+    let root_free = disk_reader.disk_free_bytes(paths.root());
+    let recipes_dir = paths.recipes_dir();
+    if recipes_dir != paths.root().join("recipes") && recipes_dir.exists() {
+        root_free.min(disk_reader.disk_free_bytes(&recipes_dir))
+    } else {
+        root_free
+    }
+}
+
 /// Runs checks (a)-(c) before `fetch`. Both results carry need_bytes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn check_admission(
@@ -527,12 +568,17 @@ pub(crate) async fn check_admission(
     )
     .await
     .map_err(|err| {
+        let reason = if is_no_space_error(&err) {
+            InstanceReason::DiskFull
+        } else {
+            InstanceReason::NoFit
+        };
         let detail = format!(
             "rule(b) tesserax size failed: backend={} budget={} err={err}",
             fresh_probe.inventory.backend, budget_bytes
         );
         AdmissionFailure {
-            reason: InstanceReason::NoFit,
+            reason,
             detail,
             need_bytes: None,
         }
@@ -580,7 +626,7 @@ pub(crate) fn check_disk_space(
     if all_repos_cached(paths, repos) {
         return Ok(());
     }
-    let free = disk_reader.disk_free_bytes(paths.root());
+    let free = min_target_disk_free(paths, disk_reader);
     let required = disk_bytes.saturating_add(DISK_HEADROOM_BYTES);
     if free < required {
         return Err(format!(
@@ -596,7 +642,7 @@ pub(crate) fn check_live_disk_space(
     remaining_bytes: u64,
     disk_reader: &dyn DiskReader,
 ) -> std::result::Result<(), String> {
-    let free = disk_reader.disk_free_bytes(paths.root());
+    let free = min_target_disk_free(paths, disk_reader);
     let required = remaining_bytes.saturating_add(DISK_HEADROOM_BYTES);
     if free < required {
         return Err(format!(

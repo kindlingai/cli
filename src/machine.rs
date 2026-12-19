@@ -513,29 +513,37 @@ pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<Machine
 }
 
 #[cfg(unix)]
-pub fn disk_free_bytes(path: &Path) -> u64 {
-    let Ok(stat) = nix::sys::statvfs::statvfs(path) else {
-        return 0;
-    };
+pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
+    let stat = nix::sys::statvfs::statvfs(path).ok()?;
     let frsize = stat.fragment_size() as u128;
     let bavail = stat.blocks_available() as u128;
-    (frsize * bavail).min(u64::MAX as u128) as u64
+    let btotal = stat.blocks() as u128;
+    let free = (frsize * bavail).min(u64::MAX as u128) as u64;
+    let total = (frsize * btotal).min(u64::MAX as u128) as u64;
+    Some((free, total))
+}
+
+#[cfg(unix)]
+pub fn disk_free_bytes(path: &Path) -> u64 {
+    disk_space_bytes(path).map_or(0, |(free, _)| free)
 }
 
 #[cfg(windows)]
-pub fn disk_free_bytes(path: &Path) -> u64 {
-    let Ok(abs) = std::path::absolute(path) else {
-        return 0;
-    };
+pub fn disk_space_bytes(path: &Path) -> Option<(u64, u64)> {
+    let abs = std::path::absolute(path).ok()?;
     let disks = sysinfo::Disks::new_with_refreshed_list();
     longest_mount(
         &abs,
         disks
             .list()
             .iter()
-            .map(|d| (d.mount_point(), d.available_space())),
+            .map(|d| (d.mount_point(), (d.available_space(), d.total_space()))),
     )
-    .unwrap_or(0)
+}
+
+#[cfg(windows)]
+pub fn disk_free_bytes(path: &Path) -> u64 {
+    disk_space_bytes(path).map_or(0, |(free, _)| free)
 }
 
 /// Value of the longest mount point prefixing `path`.

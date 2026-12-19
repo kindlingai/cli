@@ -289,9 +289,16 @@ pub async fn run_control_with(
                                         supervisor.apply_desired(desired).await;
                                     }
                                     Err(err) => {
+                                        // Apply desired even if desired.json cannot be written
+                                        // (e.g. ENOSPC), so remote stops, loader teardown, and
+                                        // `remove_weights` can free space and recover the node.
                                         eprintln!(
-                                            "kindling: failed to persist desired.json: {err}"
+                                            "kindling: failed to persist desired.json: {err}; applying in memory"
                                         );
+                                        supervisor.apply_desired(desired).await;
+                                        if save_persisted_desired(&paths, &persisted).is_ok() {
+                                            applied_generation = sync_resp.generation;
+                                        }
                                     }
                                 }
                             }

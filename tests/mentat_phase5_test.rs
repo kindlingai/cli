@@ -311,6 +311,7 @@ async fn manager_secret_lifecycle() {
 async fn loader_discovery_argv() {
     let store = Path::new("/tmp/loader-store");
     let catalog = Path::new("/tmp/loader-store/catalog.toml");
+    let selection = Path::new("/tmp/loader-store/selection.toml");
     let listen: SocketAddrV4 = "192.168.1.10:7762".parse().unwrap();
     let static_peers = vec!["192.168.1.20:7762".to_string()];
 
@@ -318,9 +319,11 @@ async fn loader_discovery_argv() {
     let mentat_args = build_loader_serve_args(
         store,
         catalog,
+        selection,
         listen,
         &static_peers,
         Some("http://127.0.0.1:6380"),
+        Some("5G"),
         &LoaderP2pOptions::default(),
     );
     assert!(
@@ -333,14 +336,22 @@ async fn loader_discovery_argv() {
             .windows(2)
             .any(|w| w == ["--mentat-url", "http://127.0.0.1:6380"])
     );
+    assert!(
+        mentat_args
+            .windows(2)
+            .any(|w| w == ["--selection", "/tmp/loader-store/selection.toml"])
+    );
+    assert!(mentat_args.windows(2).any(|w| w == ["--min-free", "5G"]));
     assert!(!mentat_args.iter().any(|a| a == "--peers"));
 
     // Pure argv helper: Mentat inactive -> --discovery static --peers ..., no --mentat-url.
     let static_args = build_loader_serve_args(
         store,
         catalog,
+        selection,
         listen,
         &static_peers,
+        None,
         None,
         &LoaderP2pOptions::default(),
     );
