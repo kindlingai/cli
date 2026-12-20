@@ -151,20 +151,24 @@ no routes and no recipe key is allowed. Do not copy these lists anywhere else in
 
 ## tests: public recipes
 
-`crates/kindling-commands/tests/public_recipes_test.rs` covers the CLI as a consumer of the public recipes repository: index
-entries, `recipe.toml` profiles, architecture and host-memory selection, opt-in variants and
-multi-node tiers. The fixture repository follows the published layout (`index.json` plus
-`<model>/<hardware>/<count>x/<variant>/recipe.toml`) and runs offline through a local-directory
-origin. Opt-in corpus check, for a checkout or a generated copy of the public tree:
+`crates/kindling-commands/tests/public_recipes_test.rs` covers the CLI as a consumer of the public recipes repository:
+`index.v2.json` entries, version gating, model listing and lookup, plus local `recipe.toml` profile validation.
+The fixture repository follows the v2 layout (`index.v2.json` plus `<model>/model.json`) and runs offline
+through a local-directory origin. Opt-in corpus check, for a checkout or a generated copy of the public tree:
 `RECIPES_DIR=<tree> cargo test --locked -p kindling-commands --test public_recipes_test -- --ignored`.
 
 ## v2 daemon requests
 
-The daemon currently supports v2 only on shared-memory machines. The room limit passed
-to `recipe --vram-gib` also sets device memory. This changes the class of a discrete GPU.
-Extend support to discrete GPUs once `recipe` accepts a room limit alone.
+Daemon and foreground `serve` both resolve v2 recipes on unified-memory and discrete-GPU
+machines. When admission leaves the entire device unconstrained (no other active instances,
+zero effective headroom and no tighter `--budget-gb`), `TESSERA_MEMORY` is unset so the engine
+uses its own live free memory and keeps its true machine class. Otherwise, `resolve_v2`
+sets `TESSERA_MEMORY=<bytes>` to cap selection room without altering hardware class.
 
-If admission leaves the entire device available, the engine's own free memory gives a
-tighter, exact bound. One engine call supplies the recipe, knobs and budget to store.
-The request omits context and KV knobs, so `size` budgets those itself. When clients
-cannot write the daemon's recipe cache, they resolve recipes into their own cache.
+Foreground selection caps explicit `--budget-gb` against live free memory while keeping
+installed capacity. Discrete-GPU admission also checks `ple`/`host_need` from `tesserax size`
+against available host RAM.
+
+One engine call supplies the recipe, knobs and budget to store. Engine-selected defaults keep
+`numeric_override = Some(false)` so explicit `--budget-gb` ceilings stay enforced. When
+clients cannot write the daemon's recipe cache, they resolve recipes into their own cache.

@@ -3,8 +3,9 @@ use crate::loader::loader_model_name;
 use crate::local_state::load_local_config;
 use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, system_user_name, write_atomic};
+use crate::proto::InstanceKnobs;
 use crate::recipe::validate_recipe;
-use crate::recipes_cli::resolve_recipe_target;
+use crate::recipes_cli::{is_v2_target, resolve_recipe_target, resolve_v2_recipe};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -445,8 +446,9 @@ pub async fn pull_model(
     }
 
     let as_path = Path::new(trimmed);
-    let is_local_recipe =
-        as_path.is_file() || (as_path.is_dir() && as_path.join("recipe.toml").is_file());
+    let is_local_recipe = as_path.is_file()
+        || (as_path.is_dir()
+            && (as_path.join("recipe.toml").is_file() || as_path.join("model.json").is_file()));
     let looks_like_raw_hf = trimmed.contains('/')
         && !is_local_recipe
         && crate::recipe::parse_pinned_hf_parts(trimmed).is_none();
@@ -458,7 +460,20 @@ pub async fn pull_model(
         return run_tesserax_fetch_checked(&mut cmd, tesserax_bin, trimmed, p2p.p2p).await;
     }
 
-    let resolved = resolve_recipe_target(paths, trimmed, None, repo, git_ref).await?;
+    let resolved = if is_v2_target(trimmed) {
+        let mut knobs = InstanceKnobs::default();
+        resolve_v2_recipe(
+            paths,
+            tesserax_bin,
+            trimmed,
+            (None, repo, git_ref),
+            &mut knobs,
+        )
+        .await?
+        .0
+    } else {
+        resolve_recipe_target(trimmed, None)?
+    };
     check_p2p_required(&resolved.recipe_toml, p2p.p2p, trimmed)?;
 
     let tmp_dir = std::env::temp_dir().join(format!(

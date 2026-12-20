@@ -194,37 +194,6 @@ fn cmd_daemon_supervise(state_dir: Option<PathBuf>) -> Result<()> {
     }
 }
 
-pub(super) async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> String {
-    if bin.parent().and_then(Path::parent)
-        == Some(paths.component_dir(COMPONENT_TESSERAX).as_path())
-    {
-        return resolve_installed_tesserax_version(paths, Some(bin));
-    }
-
-    // External and legacy binaries may predate download pin flags.
-    let mut cmd = TokioCommand::new(bin);
-    apply_base_env(cmd.as_std_mut(), paths.root());
-    #[cfg(debug_assertions)]
-    if let Ok(v) = std::env::var("FAKE_VERSION") {
-        cmd.env("FAKE_VERSION", v);
-    }
-    cmd.arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await
-        && output.status.success()
-        && let Ok(text) = std::str::from_utf8(&output.stdout)
-        && let Some(rest) = text.strip_prefix("tesserax ")
-        && let Some(version) = rest.split_whitespace().next()
-        && let version = version.strip_prefix('v').unwrap_or(version)
-        && semver::Version::parse(version).is_ok()
-    {
-        return version.to_owned();
-    }
-    "unknown".to_owned()
-}
-
 /// Rejects live recipes before download if the engine lacks them.
 pub(super) async fn require_live_engine(
     paths: &Paths,

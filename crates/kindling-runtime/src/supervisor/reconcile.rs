@@ -474,12 +474,26 @@ impl Supervisor {
                     };
                     let instance_dir = self.paths.instance_dir(&inst.instance_id);
                     let mentat_addr = self.mentat_control_addr().await;
+                    let numeric_override = if kindling_local::local_state::is_linked(&self.paths) {
+                        None
+                    } else {
+                        kindling_local::local_state::load_local_config(&self.paths)
+                            .ok()
+                            .flatten()
+                            .and_then(|cfg| {
+                                cfg.instances
+                                    .into_iter()
+                                    .find(|i| i.id == inst.instance_id)
+                                    .and_then(|i| i.numeric_override)
+                            })
+                    };
                     let need_bytes = match check_admission(
                         &self.tesserax_bin,
                         &self.paths,
                         &instance_dir,
                         inst.profile.as_deref(),
                         &inst.knobs,
+                        numeric_override,
                         inst.cluster.as_ref(),
                         mentat_addr.as_deref(),
                         &self.tesserax_version,

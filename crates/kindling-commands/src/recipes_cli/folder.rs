@@ -1,12 +1,15 @@
 use super::*;
+
 #[derive(Debug, Clone)]
 pub struct FetchResult {
-    pub entry: RecipeEntry,
+    pub id: String,
+    pub title: Option<String>,
+    pub status: String,
     pub dest_dir: PathBuf,
     pub copied_env: bool,
 }
 
-/// Like `@kindlingai/recipe`: `--history`, `--ref`, `--repo`, `.env.example`->`.env`.
+/// Fetches a v2 model folder from the recipes repository.
 pub async fn fetch_recipe_folder(
     paths: &Paths,
     target: &str,
@@ -17,13 +20,16 @@ pub async fn fetch_recipe_folder(
 ) -> Result<FetchResult> {
     let origin = RepoOrigin::parse(repo);
     let resolved_ref = resolve_ref(git_ref);
-    let index = fetch_index(paths, repo, git_ref).await?;
-    let entry = find_recipe(&index, target)?.clone();
+    let index = fetch_index_v2(paths, repo, git_ref).await?;
+    let (id, doc) = find_v2_model(&index, target)?;
+    let id = id.to_string();
+    let title = doc["model"]["title"].as_str().map(str::to_string);
+    let status = v2_status(doc).to_string();
 
     // Default destination is `./<id>`.
     let dest = match out_dir {
         Some(p) => p,
-        None => PathBuf::from(&entry.id),
+        None => PathBuf::from(&id),
     };
     let dest_abs = if dest.is_absolute() {
         dest
@@ -32,36 +38,15 @@ pub async fn fetch_recipe_folder(
     };
     ensure_empty_target(&dest_abs)?;
 
-    if entry.status == "retired" {
-        eprintln!(
-            "kindling: {} is retired: it is kept for reference and no longer maintained",
-            entry.id
-        );
+    if status == "retired" {
+        eprintln!("kindling: {id} is retired: it is kept for reference and no longer maintained");
     }
 
-    if entry.status == "external"
-        && let Some((ext_repo, ext_ref)) = entry.external_source()
-    {
-        let mut args = vec!["clone", "--quiet", "--recurse-submodules"];
-        if !history {
-            args.push("--depth");
-            args.push("1");
-            args.push("--shallow-submodules");
-        }
-        if let Some(r) = ext_ref {
-            args.push("--branch");
-            args.push(r);
-        }
-        let url = format!("https://github.com/{ext_repo}.git");
-        args.push(&url);
-        let dest_str = dest_abs.to_string_lossy().into_owned();
-        args.push(&dest_str);
-        run_git(&args, None)?;
-    } else if let Some(git_url) = origin.git_url() {
+    if let Some(git_url) = origin.git_url() {
         if history {
-            fetch_folder_with_history(&git_url, git_ref, &entry, &dest_abs)?;
+            fetch_folder_with_history(&git_url, git_ref, &id, &dest_abs)?;
         } else {
-            fetch_folder_sparse_git(&git_url, git_ref, &entry, &dest_abs)?;
+            fetch_folder_sparse_git(&git_url, git_ref, &id, &dest_abs)?;
         }
     } else {
         if history {
@@ -70,13 +55,15 @@ pub async fn fetch_recipe_folder(
                 repo.unwrap_or_default()
             );
         }
-        fetch_folder_via_http(paths, &origin, &resolved_ref, &entry, &dest_abs).await?;
+        fetch_folder_via_http(&origin, &resolved_ref, &id, doc, &dest_abs).await?;
     }
 
     let copied_env = copy_env_example(&dest_abs)?;
 
     Ok(FetchResult {
-        entry,
+        id,
+        title,
+        status,
         dest_dir: dest_abs,
         copied_env,
     })
@@ -106,47 +93,52 @@ fn copy_env_example(dest: &Path) -> Result<bool> {
 }
 
 async fn fetch_folder_via_http(
-    paths: &Paths,
     origin: &RepoOrigin,
     resolved_ref: &str,
-    entry: &RecipeEntry,
+    id: &str,
+    doc: &serde_json::Value,
     dest: &Path,
 ) -> Result<()> {
-    let recipe_toml = fetch_entry_recipe_toml(
-        paths,
-        entry,
-        Some(&origin_to_arg(origin)),
-        Some(resolved_ref),
-    )
-    .await?;
     fs::create_dir_all(dest)
         .with_context(|| format!("failed to create directory {}", dest.display()))?;
-    fs::write(dest.join("recipe.toml"), recipe_toml.as_bytes())
-        .with_context(|| format!("failed to write {}", dest.join("recipe.toml").display()))?;
-
     let client = build_recipes_http_client(origin)?;
-    for optional_file in ["README.md", ".env.example", "kindling.json"] {
-        let rel = format!("{}/{optional_file}", entry.path.trim_end_matches('/'));
-        if let Some(url) = origin.raw_file_url(resolved_ref, &rel) {
-            if let Ok(content) = fetch_text_url(&client, &url).await {
-                let _ = fs::write(dest.join(optional_file), content.as_bytes());
-            } else if let RepoOrigin::HttpBase(base) = origin {
-                let fallback = format!("{base}/{rel}");
-                if let Ok(content) = fetch_text_url(&client, &fallback).await {
-                    let _ = fs::write(dest.join(optional_file), content.as_bytes());
-                }
-            }
+    let model_json =
+        match fetch_optional_file(&client, origin, resolved_ref, id, "model.json").await {
+            Some(text) => text,
+            None => serde_json::to_string_pretty(doc)?,
+        };
+    fs::write(dest.join("model.json"), model_json.as_bytes())
+        .with_context(|| format!("failed to write {}", dest.join("model.json").display()))?;
+
+    for optional_file in ["overlays.json", "README.md", ".env.example"] {
+        if let Some(content) =
+            fetch_optional_file(&client, origin, resolved_ref, id, optional_file).await
+        {
+            let _ = fs::write(dest.join(optional_file), content.as_bytes());
         }
     }
     Ok(())
 }
 
-fn origin_to_arg(origin: &RepoOrigin) -> String {
-    match origin {
-        RepoOrigin::GitHub { owner, name } => format!("{owner}/{name}"),
-        RepoOrigin::HttpBase(base) => base.clone(),
-        RepoOrigin::LocalDir(dir) => dir.display().to_string(),
+async fn fetch_optional_file(
+    client: &Client,
+    origin: &RepoOrigin,
+    resolved_ref: &str,
+    id: &str,
+    name: &str,
+) -> Option<String> {
+    let rel = format!("{}/{name}", id.trim_end_matches('/'));
+    let url = origin.raw_file_url(resolved_ref, &rel)?;
+    if let Ok(content) = fetch_text_url(client, &url).await {
+        return Some(content);
     }
+    if let RepoOrigin::HttpBase(base) = origin {
+        let fallback = format!("{base}/{rel}");
+        if let Ok(content) = fetch_text_url(client, &fallback).await {
+            return Some(content);
+        }
+    }
+    None
 }
 
 fn make_scratch_dir(parent: &Path) -> Result<PathBuf> {
@@ -164,7 +156,7 @@ fn make_scratch_dir(parent: &Path) -> Result<PathBuf> {
 fn fetch_folder_sparse_git(
     repo_url: &str,
     git_ref: Option<&str>,
-    entry: &RecipeEntry,
+    id: &str,
     dest: &Path,
 ) -> Result<()> {
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
@@ -204,7 +196,7 @@ fn fetch_folder_sparse_git(
         } else {
             "HEAD".to_string()
         };
-        let pattern = format!("/{}/", entry.path.trim_matches('/'));
+        let pattern = format!("/{}/", id.trim_matches('/'));
         run_git(
             &["sparse-checkout", "set", "--no-cone", &pattern],
             Some(&clone_dir),
@@ -213,7 +205,7 @@ fn fetch_folder_sparse_git(
         if dest.exists() {
             fs::remove_dir_all(dest)?;
         }
-        let src = clone_dir.join(&entry.path);
+        let src = clone_dir.join(id);
         fs::rename(&src, dest).with_context(|| {
             format!(
                 "failed to move fetched recipe {} to {}",
@@ -230,7 +222,7 @@ fn fetch_folder_sparse_git(
 fn fetch_folder_with_history(
     repo_url: &str,
     git_ref: Option<&str>,
-    entry: &RecipeEntry,
+    id: &str,
     dest: &Path,
 ) -> Result<()> {
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
@@ -251,10 +243,10 @@ fn fetch_folder_with_history(
         )?;
 
         let log_out = run_git(
-            &["log", "--format=%H %P%x09%s", "recipe", "--", &entry.path],
+            &["log", "--format=%H %P%x09%s", "recipe", "--", id],
             Some(&bare_dir),
         )?;
-        let expected_suffix = format!(" into {}/", entry.path.trim_end_matches('/'));
+        let expected_suffix = format!(" into {}/", id.trim_end_matches('/'));
         let moved_parent = log_out.lines().find_map(|line| {
             let (hashes, subject) = line.split_once('\t')?;
             if subject.starts_with("Move ") && subject.ends_with(&expected_suffix) {
@@ -265,13 +257,7 @@ fn fetch_folder_with_history(
         });
 
         run_git_with_env(
-            &[
-                "filter-branch",
-                "--subdirectory-filter",
-                &entry.path,
-                "--",
-                "recipe",
-            ],
+            &["filter-branch", "--subdirectory-filter", id, "--", "recipe"],
             Some(&bare_dir),
             &[("FILTER_BRANCH_SQUELCH_WARNING", "1")],
         )?;
@@ -314,7 +300,7 @@ fn fetch_folder_with_history(
         run_git(&["branch", "--quiet", "-m", "recipe", "main"], Some(dest))?;
         run_git(&["remote", "remove", "origin"], Some(dest))?;
 
-        let prefix = format!("refs/tags/{}/", entry.id);
+        let prefix = format!("refs/tags/{id}/");
         let refs_out = run_git(
             &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
             Some(dest),

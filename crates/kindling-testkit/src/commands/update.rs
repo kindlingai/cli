@@ -1,14 +1,9 @@
-use crate::temp_state_dir;
+use crate::{serve_routes, temp_state_dir};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signer, SigningKey};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use http_body_util::Full;
-use hyper::body::Bytes;
-use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use kindling_commands::update::{ReleaseAsset, ReleaseKeyring, ReleaseManifest};
 use kindling_components::components::{COMPONENT_TESSERAX, ComponentAsset, ComponentManifest};
 use kindling_core::metrics::MetricsStore;
@@ -94,46 +89,6 @@ pub fn make_manifest(version: &str, platform: &str, sha256: &str) -> ReleaseMani
 fn sign_bytes(key: &SigningKey, payload: &[u8]) -> String {
     let sig = key.sign(payload);
     format!("{}\n", STANDARD.encode(sig.to_bytes()))
-}
-
-fn serve_updates(
-    listener: tokio::net::TcpListener,
-    routes: BTreeMap<String, Vec<u8>>,
-) -> tokio::task::JoinHandle<()> {
-    let routes = Arc::new(routes);
-    tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let routes = Arc::clone(&routes);
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(
-                        io,
-                        service_fn(move |req: Request<hyper::body::Incoming>| {
-                            let routes = Arc::clone(&routes);
-                            async move {
-                                let path = req.uri().path().to_string();
-                                let resp = match routes.get(&path) {
-                                    Some(body) => Response::builder()
-                                        .status(StatusCode::OK)
-                                        .body(Full::new(Bytes::from(body.clone())))
-                                        .unwrap(),
-                                    None => Response::builder()
-                                        .status(StatusCode::NOT_FOUND)
-                                        .body(Full::new(Bytes::from_static(b"not found")))
-                                        .unwrap(),
-                                };
-                                Ok::<_, std::convert::Infallible>(resp)
-                            }
-                        }),
-                    )
-                    .await;
-            });
-        }
-    })
 }
 
 fn build_tesserax_routes(
@@ -330,7 +285,7 @@ pub async fn engine_server(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let routes = build_tesserax_routes(&url, &key, "0.7.0", platform, backend, FAKE_BIN);
-    (url, ring, serve_updates(listener, routes))
+    (url, ring, serve_routes(listener, routes))
 }
 
 pub fn directive(now: bool) -> Option<UpdateSpec> {

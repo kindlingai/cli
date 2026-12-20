@@ -320,8 +320,10 @@ fn parses_subcommands() {
     ));
 
     assert!(matches!(
-        parse("serve demo --p2p-seed"),
+        parse("serve demo --variant bit300 --budget-gb 12 --p2p-seed"),
         Commands::Serve {
+            variant: Some(_),
+            budget_gb: Some(12),
             launch: LaunchArgs {
                 no_p2p: false,
                 p2p_seed: true,

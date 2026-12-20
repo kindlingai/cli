@@ -1,4 +1,6 @@
 use super::*;
+use serde_json::json;
+
 pub async fn wait_socket(state_dir: &Path, is_socket_reachable: impl AsyncFn(&Path) -> bool) {
     let sock = state_dir.join("control.sock");
     for _ in 0..200 {
@@ -28,4 +30,337 @@ pub fn start_daemon(
         .spawn()
         .unwrap();
     ChildGuard(child)
+}
+
+fn discrete_machine_json(dev_gb: f64, free_gb: f64, step: u64) -> String {
+    json!({
+        "os": "linux", "arch": "x86_64", "device": format!("Fake GPU {step}GB"), "backend": "cuda",
+        "device_arch": "sm_120", "shares_host_memory": false, "device_memory_gb": dev_gb,
+        "device_free_gb": free_gb, "host_memory_gb": 64.0, "host_available_gb": 60.0,
+        "class": format!("cuda-sm_12x-{step}g"), "ram_step": step
+    })
+    .to_string()
+}
+
+pub async fn wait_running_count(state_dir: &Path, count: usize) -> Value {
+    for _ in 0..150 {
+        let out = run_cli(state_dir, &["ps", "--json", "--state-dir"]);
+        if let Ok(ps) = serde_json::from_slice::<Value>(&out.stdout)
+            && let Some(arr) = ps["instances"].as_array()
+            && arr.len() == count
+            && arr.iter().all(|i| i["state"] == "running")
+        {
+            return ps;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {count} running instance(s)");
+}
+
+pub fn stop_cli(state_dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(kindling_bin())
+        .args(args)
+        .arg("--state-dir")
+        .arg(state_dir)
+        .output()
+        .unwrap()
+}
+
+pub fn run_foreground_v2(base: &Path, repo: &Path) -> Vec<(String, String, String, String)> {
+    let dir = repo.join("demo").display().to_string();
+    let discrete32 = discrete_machine_json(32.0, 30.0, 32);
+    let discrete24_low = discrete_machine_json(24.0, 8.0, 24);
+    let mut out = Vec::new();
+    for case in foreground_v2_cases(&dir, &discrete32, &discrete24_low) {
+        let log = base.join(format!("{}.log", case.label));
+        let port = pick_free_port().to_string();
+        let child = Command::new(kindling_bin())
+            .args(&case.args)
+            .args(["--port", &port, "--state-dir"])
+            .arg(base.join("state"))
+            .env("KINDLING_TESSERAX_BIN", fake_tesserax_bin())
+            .env("FAKE_DUMP_ENV", &log)
+            .env("KINDLING_RECIPES_REPO", repo)
+            .envs(case.env.iter().map(|(k, v)| (*k, v.as_str())))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _guard = ChildGuard(child);
+        let mut started = false;
+        for _ in 0..300 {
+            if fs::read_to_string(&log).is_ok_and(|t| t.lines().any(|l| l.contains(" serve "))) {
+                started = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(started, "{}: serve never started", case.label);
+        out.push((
+            case.label.to_string(),
+            fs::read_to_string(&log).unwrap(),
+            case.want_recipe,
+            case.want_serve.to_string(),
+        ));
+    }
+    out
+}
+
+pub struct DiscreteReport {
+    pub asks: [Vec<String>; 3],
+    pub stderr_class: [String; 2],
+    pub demo_override: Option<bool>,
+    pub demo2_budget: u64,
+    pub running: usize,
+    pub oversized_daemon_err: String,
+    pub oversized_fg_err: String,
+    pub ple_fg_err: String,
+    pub fetched_size_ok: bool,
+    pub fetched_serve_asks: Vec<String>,
+}
+
+pub async fn run_discrete_daemon(
+    base: &Path,
+    repo: &Path,
+    state_dir: &Path,
+    port: &str,
+    is_socket_reachable: impl AsyncFn(&Path) -> bool,
+) -> DiscreteReport {
+    let discrete = discrete_machine_json(32.0, 30.0, 32);
+    let env = [
+        ("FAKE_VERSION", "0.8.5"),
+        ("FAKE_MACHINE", discrete.as_str()),
+    ];
+    let _daemon = start_daemon(
+        state_dir,
+        &base.join("discrete-daemon.log"),
+        &[
+            ("FAKE_MACHINE", discrete.as_str()),
+            ("FAKE_NEED_FROM_MEMORY", "1"),
+        ],
+    );
+    wait_socket(state_dir, is_socket_reachable).await;
+
+    // Oversized --budget-gb is rejected consistently in daemon and foreground.
+    let (od, _) = run_v2(base, &env, &["serve", "demo", "-d", "--budget-gb", "64"]);
+    assert!(!od.status.success());
+    let oversized_daemon_err = String::from_utf8_lossy(&od.stderr).into_owned();
+    let (ofg, _) = run_v2(base, &env, &["serve", "demo", "--budget-gb", "64"]);
+    assert!(!ofg.status.success());
+    let oversized_fg_err = String::from_utf8_lossy(&ofg.stderr).into_owned();
+
+    // Foreground preflight rejects discrete PLE exceeding host RAM.
+    let ple_env = [
+        ("FAKE_VERSION", "0.8.5"),
+        ("FAKE_MACHINE", discrete.as_str()),
+        ("FAKE_SIZE_PLE", "75161927680"),
+    ];
+    let (ple_out, ple_calls) = run_v2(base, &ple_env, &["serve", "demo", "--port", port]);
+    assert!(!ple_out.status.success());
+    assert!(!ple_calls.contains(" serve"), "{ple_calls}");
+    let ple_fg_err = String::from_utf8_lossy(&ple_out.stderr).into_owned();
+
+    // Unconstrained first serve keeps class without TESSERA_MEMORY.
+    let (o1, c1) = run_v2(base, &env, &["serve", "demo", "-d", "--port", port]);
+    assert!(
+        o1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&o1.stderr)
+    );
+    wait_running_count(state_dir, 1).await;
+
+    // Budgeted serve keeps class via TESSERA_MEMORY and clears numeric_override.
+    let s2 = [
+        "serve",
+        "demo",
+        "-d",
+        "--port",
+        port,
+        "--variant",
+        "bit300",
+        "--budget-gb",
+        "18",
+    ];
+    let (o2, c2) = run_v2(base, &env, &s2);
+    assert!(
+        o2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&o2.stderr)
+    );
+    let stderr1 = String::from_utf8_lossy(&o2.stderr).into_owned();
+    wait_running_count(state_dir, 1).await;
+    let demo_override = sole_local_instance(state_dir).numeric_override;
+
+    // Second model clamps --budget-gb 20 to remaining 14 GiB.
+    let s3 = [
+        "serve",
+        "demo2",
+        "-d",
+        "--port",
+        port,
+        "--slots",
+        "2",
+        "--budget-gb",
+        "20",
+    ];
+    let (o3, c3) = run_v2(base, &env, &s3);
+    assert!(
+        o3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&o3.stderr)
+    );
+    let stderr2 = String::from_utf8_lossy(&o3.stderr).into_owned();
+    let running = wait_running_count(state_dir, 2).await["instances"]
+        .as_array()
+        .unwrap()
+        .len();
+    let paths = kindling_local::paths::Paths::with_root(
+        state_dir.to_path_buf(),
+        kindling_local::paths::InstallMode::User,
+    );
+    let cfg = kindling_local::local_state::load_local_config(&paths)
+        .unwrap()
+        .unwrap();
+    let demo2_budget = cfg
+        .instances
+        .iter()
+        .find(|i| i.model_name == "demo2")
+        .unwrap()
+        .budget_bytes;
+
+    // Fetch v2 folder via CLI, then size and serve it.
+    assert!(stop_cli(state_dir, &["stop", "--all"]).status.success());
+    git_init_repo(repo);
+    let fetched = base.join("fetched-demo");
+    let fetched_str = fetched.display().to_string();
+    let (ft, _) = run_v2(
+        base,
+        &env,
+        &["recipes", "fetch", "demo", "--out", &fetched_str],
+    );
+    assert!(
+        ft.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ft.stderr)
+    );
+    let (sz, _) = run_v2(base, &env, &["recipes", "size", &fetched_str, "--json"]);
+    let fetched_size_ok = sz.status.success();
+    let (fsrv, fcalls) = run_v2(base, &env, &["serve", &fetched_str, "-d", "--port", port]);
+    assert!(
+        fsrv.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fsrv.stderr)
+    );
+    wait_running_count(state_dir, 1).await;
+    let fetched_serve_asks = recipe_asks(&fcalls)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+    assert!(stop_cli(state_dir, &["stop", "--all"]).status.success());
+    assert!(
+        stop_cli(state_dir, &["system", "daemon", "stop"])
+            .status
+            .success()
+    );
+    let asks = |c: &str| recipe_asks(c).into_iter().map(str::to_string).collect();
+    DiscreteReport {
+        asks: [asks(&c1), asks(&c2), asks(&c3)],
+        stderr_class: [stderr1, stderr2],
+        demo_override,
+        demo2_budget,
+        running,
+        oversized_daemon_err,
+        oversized_fg_err,
+        ple_fg_err,
+        fetched_size_ok,
+        fetched_serve_asks,
+    }
+}
+
+pub fn sole_local_instance(state_dir: &Path) -> kindling_local::local_state::LocalInstance {
+    let paths = kindling_local::paths::Paths::with_root(
+        state_dir.to_path_buf(),
+        kindling_local::paths::InstallMode::User,
+    );
+    let mut cfg = kindling_local::local_state::load_local_config(&paths)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cfg.instances.len(), 1);
+    cfg.instances.remove(0)
+}
+
+pub fn git_init_repo(repo: &Path) {
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"][..],
+        &["commit", "-qm", "no index yet"][..],
+    ] {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args);
+        assert!(git.current_dir(repo).status().unwrap().success());
+    }
+}
+
+pub fn recipe_asks(calls: &str) -> Vec<&str> {
+    calls.lines().filter(|l| l.contains(" recipe")).collect()
+}
+
+struct ForegroundCase {
+    label: &'static str,
+    env: Vec<(&'static str, String)>,
+    args: Vec<&'static str>,
+    want_recipe: String,
+    want_serve: &'static str,
+}
+
+fn foreground_v2_cases(dir: &str, discrete32: &str, discrete24_low: &str) -> Vec<ForegroundCase> {
+    vec![
+        ForegroundCase {
+            label: "unified-fg",
+            env: vec![("FAKE_VERSION", "0.8.5".into())],
+            args: vec![
+                "serve",
+                "demo",
+                "--variant",
+                "bit300",
+                "--slots",
+                "2",
+                "--max-model-len",
+                "16384",
+                "--kv-cache-tokens",
+                "32768",
+            ],
+            want_recipe: format!("--recipe {dir} --variant bit300 --slots 2 recipe --json"),
+            want_serve: "--max-model-len 16384 --slots 2 --kv-cache-tokens 32768",
+        },
+        ForegroundCase {
+            label: "discrete-fg",
+            env: vec![
+                ("FAKE_VERSION", "0.8.5".into()),
+                ("FAKE_MACHINE", discrete32.into()),
+            ],
+            args: vec!["serve", "demo", "--variant", "bit300", "--budget-gb", "12"],
+            want_recipe: format!(
+                "--recipe {dir} --variant bit300 recipe --json TESSERA_MEMORY={}",
+                12u64 << 30
+            ),
+            want_serve: "--max-model-len 32768 --slots 4 --kv-cache-tokens 65536",
+        },
+        ForegroundCase {
+            label: "discrete-lowfree-fg",
+            env: vec![
+                ("FAKE_VERSION", "0.8.5".into()),
+                ("FAKE_MACHINE", discrete24_low.into()),
+            ],
+            args: vec!["serve", "demo", "--variant", "bit300", "--budget-gb", "16"],
+            want_recipe: format!(
+                "--recipe {dir} --variant bit300 recipe --json TESSERA_MEMORY={}",
+                8u64 << 30
+            ),
+            want_serve: "--max-model-len 32768 --slots 4 --kv-cache-tokens 65536",
+        },
+    ]
 }

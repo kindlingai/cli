@@ -9,7 +9,7 @@ use crate::machine::{
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{InstanceKnobs, MachineInventory};
 use crate::recipe::parse_knobs;
-use crate::recipes_cli::resolve_recipe_target;
+use crate::recipes_cli::{is_v2_target, resolve_recipe_target, resolve_v2_recipe};
 use crate::supervisor::terminate_child;
 use crate::update::release_keyring;
 use crate::{
@@ -57,6 +57,9 @@ pub struct BenchCliArgs {
     /// Optional recipe profile name (recipe mode).
     #[arg(long)]
     pub profile: Option<String>,
+    /// v2 recipe variant (default: the engine picks).
+    #[arg(long)]
+    pub variant: Option<String>,
     /// Runtime knobs as `key=value` pairs (e.g. `max_model_len=8192,slots=4`).
     #[arg(long = "knobs", value_delimiter = ',')]
     pub knobs: Vec<String>,
@@ -297,6 +300,7 @@ fn validate_args(args: &BenchCliArgs) -> Result<ValidatedTarget> {
             bail!("--model <MODEL> is required when benchmarking an endpoint with --url");
         };
         if args.profile.is_some()
+            || args.variant.is_some()
             || !args.knobs.is_empty()
             || args.max_model_len.is_some()
             || args.slots.is_some()
@@ -308,7 +312,7 @@ fn validate_args(args: &BenchCliArgs) -> Result<ValidatedTarget> {
             || args.tesserax.is_some()
         {
             bail!(
-                "recipe options (--profile, --knobs, --max-model-len, --slots, --kv-cache-tokens, --name, --default-reasoning-effort, --repo, --ref, --tesserax) cannot be used with --url"
+                "recipe options (--profile, --variant, --knobs, --max-model-len, --slots, --kv-cache-tokens, --name, --default-reasoning-effort, --repo, --ref, --tesserax) cannot be used with --url"
             );
         }
         return Ok(ValidatedTarget::Endpoint {

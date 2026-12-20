@@ -141,6 +141,7 @@ fn linked_rejects_flags() {
     let recipe_file = base.join("prof.toml");
     fs::write(&recipe_file, profiled_recipe("prof-beta")).unwrap();
     for flags in [
+        ["--variant", "bit300"],
         ["--budget-gb", "4"],
         ["--repo", "owner/recipes"],
         ["--ref", "main"],
@@ -182,7 +183,6 @@ async fn v2_daemon_serve() {
     fs::write(state_dir.join("local.toml"), local).unwrap();
     let new = [("FAKE_VERSION", "0.8.5")];
     serve_refusals(&base, &new);
-    discrete_lookup(&base, &new);
     let daemon_calls = base.join("daemon-calls.log");
     // `size` needs the whole budget. Admission requires leftover headroom.
     let mut daemon = start_daemon(&state_dir, &daemon_calls, &[("FAKE_NEED_FROM_MEMORY", "1")]);
@@ -193,5 +193,20 @@ async fn v2_daemon_serve() {
     let _daemon = restart_offline(&base, &state_dir, &repo, &daemon_calls, &mut daemon).await;
     replace_kv(&base, &state_dir, &port, &new, id).await;
     stop_demo(&state_dir);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v2_discrete_and_foreground() {
+    let base = temp_state_dir("v2-discrete");
+    let repo = v2_repo(&base);
+    fs::write(repo.join("index.v2.json"), MOCK_INDEX_V2).unwrap();
+    let state_dir = base.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let port = pick_free_port().to_string();
+    let local = format!("version = 1\n\n[settings]\nbind = \"127.0.0.1\"\nport = {port}\n");
+    fs::write(state_dir.join("local.toml"), local).unwrap();
+    check_discrete_daemon(&base, &repo, &state_dir, &port).await;
+    check_foreground_v2(&base, &repo);
     let _ = fs::remove_dir_all(&base);
 }
