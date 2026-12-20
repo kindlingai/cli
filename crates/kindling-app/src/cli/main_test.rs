@@ -332,6 +332,8 @@ fn parses_subcommands() {
     ));
 }
 
+// The file holds Unix. Windows adds hidden `daemon supervise`.
+#[cfg(unix)]
 #[test]
 fn cli_json_current() {
     let fix = "run `cargo run -p kindling-app --bin kindling -- --cli-json > crates/kindling-app/cli.json`";
