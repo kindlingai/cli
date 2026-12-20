@@ -50,8 +50,7 @@ pub(super) async fn cmd_run_model(
             p2p,
         )
         .await?;
-        let (resolved, chosen, _, _) =
-            finalize_v2_pick(&model, target.served_name, &pick, &mut knobs)?;
+        let (resolved, chosen, _, _) = finalize_v2_pick(&model, &target, &pick, &mut knobs)?;
         announce_v2(&model, &pick, &chosen);
         resolved
     } else {
@@ -84,28 +83,21 @@ pub(super) async fn cmd_run_model(
     }
 
     let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
-    let remove_tmp = || {
-        let _ = fs::remove_dir_all(&tmp_dir);
-    };
-    if let Err(err) = preflight_fit(
+    preflight_fit(
         &tesserax_bin,
         &paths,
-        &tmp_dir,
+        tmp_dir.path(),
         profile.as_deref(),
         &knobs,
         None,
         &model,
         p2p,
     )
-    .await
-    {
-        remove_tmp();
-        return Err(err);
-    }
+    .await?;
 
     let model_name = resolved.model_name;
     let mut cmd = TokioCommand::new(&tesserax_bin);
-    cmd.arg("--recipe").arg(&tmp_dir);
+    cmd.arg("--recipe").arg(tmp_dir.path());
     if let Some(ref p) = profile {
         cmd.arg("--profile").arg(p);
     }
@@ -138,7 +130,6 @@ pub(super) async fn cmd_run_model(
     let ready_res = wait_for_tesserax_ready(&mut child, &http, &base_url).await;
     if let Err(err) = ready_res {
         terminate_child(&mut child).await;
-        remove_tmp();
         return Err(err);
     }
 
@@ -187,7 +178,6 @@ pub(super) async fn cmd_run_model(
     };
 
     terminate_child(&mut child).await;
-    remove_tmp();
     run_res
 }
 
@@ -502,6 +492,7 @@ pub(super) async fn cmd_serve(
                     budget_bytes,
                     disk_bytes: None,
                     gated: false,
+                    min_tesserax: resolved.min_tesserax.clone(),
                     knobs,
                     numeric_override,
                     bind: Some(host.clone()),
@@ -550,6 +541,7 @@ pub(super) async fn cmd_serve(
             budget_bytes: budget_bytes.unwrap_or(0),
             disk_bytes: 0,
             gated: false,
+            min_tesserax: resolved.min_tesserax.clone(),
             start_seq: 1,
             knobs,
             numeric_override,
@@ -573,24 +565,20 @@ pub(super) async fn cmd_serve(
     let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
 
     // `serve` fetches weights immediately, so check the fit first.
-    if let Err(err) = preflight_fit(
+    preflight_fit(
         &tesserax_bin,
         &paths,
-        &tmp_dir,
+        tmp_dir.path(),
         profile.as_deref(),
         &knobs,
         budget_bytes,
         &model,
         p2p,
     )
-    .await
-    {
-        let _ = fs::remove_dir_all(&tmp_dir);
-        return Err(err);
-    }
+    .await?;
 
     let mut cmd = TokioCommand::new(&tesserax_bin);
-    cmd.arg("--recipe").arg(&tmp_dir);
+    cmd.arg("--recipe").arg(tmp_dir.path());
     if let Some(ref p) = profile {
         cmd.arg("--profile").arg(p);
     }
@@ -628,7 +616,6 @@ pub(super) async fn cmd_serve(
         }
     };
 
-    let _ = fs::remove_dir_all(&tmp_dir);
     exit_res
 }
 

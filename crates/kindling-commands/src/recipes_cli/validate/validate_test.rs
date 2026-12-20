@@ -52,6 +52,25 @@ fn validates_v2_inputs() {
     assert!(check_v2_version("dual", &model, "0.8.6", None).is_ok());
     assert!(check_v2_version("dual", &model, "0.8.6", Some("new")).is_err());
     assert!(check_v2_version("dual", &model, "0.8.5", None).is_err());
+    let (base_floor, var_floors) = v2_min_tesserax_floors(&model);
+    assert_eq!(base_floor, "0.8.5");
+    assert_eq!(var_floors.get("fast").map(String::as_str), Some("0.8.6"));
+    assert_eq!(var_floors.get("new").map(String::as_str), Some("0.9.0"));
+
+    // Bare and v-prefixed gates work. Bad comparators fail.
+    let bare = serde_json::json!({
+        "schema": "2.0.0", "kind": "model", "model": {"id": "bare"},
+        "base": {"min_tesserax": "v0.8.7", "weights": {"hf": hf}, "serve": {"task": "generate"}},
+        "variants": [{"name": "v1", "min_tesserax": "0.8.9"}]
+    });
+    assert!(check_v2_version("bare", &bare, "0.8.8", None).is_err());
+    assert!(check_v2_version("bare", &bare, "0.8.9", None).is_ok());
+    let malformed = serde_json::json!({
+        "schema": "2.0.0", "kind": "model", "model": {"id": "bad"},
+        "base": {"min_tesserax": ">0.8.5", "weights": {"hf": hf}},
+        "variants": [{"name": "v1"}]
+    });
+    assert!(check_v2_version("bad", &malformed, "0.9.0", None).is_err());
 
     let v2 = base.join("v2");
     fs::create_dir_all(&v2).unwrap();

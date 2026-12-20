@@ -499,21 +499,11 @@ pub async fn pull_model(
         }
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "kindling-pull-{}-{:016x}",
-        std::process::id(),
-        rand::random::<u64>()
-    ));
-    fs::create_dir_all(&tmp_dir)?;
-    fs::write(tmp_dir.join("recipe.toml"), resolved.recipe_toml.as_bytes())?;
-
+    let tmp_dir = crate::recipes_cli::temp_recipe_dir(&resolved.recipe_toml)?;
     let mut cmd = Command::new(tesserax_bin);
-    cmd.arg("--recipe").arg(&tmp_dir).arg("fetch");
+    cmd.arg("--recipe").arg(tmp_dir.path()).arg("fetch");
     apply_tesserax_env(&mut cmd, paths, None, None, p2p);
-
-    let res = run_tesserax_fetch_checked(&mut cmd, tesserax_bin, trimmed, p2p.p2p).await;
-    let _ = fs::remove_dir_all(&tmp_dir);
-    res
+    run_tesserax_fetch_checked(&mut cmd, tesserax_bin, trimmed, p2p.p2p).await
 }
 
 /// Writes a Hugging Face token to `<state>/hf_token` with mode `0600`.

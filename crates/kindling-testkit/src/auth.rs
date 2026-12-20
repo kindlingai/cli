@@ -415,6 +415,7 @@ pub fn seed_instance(paths: &Paths) -> (PathBuf, LocalConfig) {
         budget_bytes: 0,
         disk_bytes: 0,
         gated: false,
+        min_tesserax: None,
         start_seq: 1,
         knobs: InstanceKnobs {
             max_model_len: Some(8192),
