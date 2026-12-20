@@ -1,9 +1,9 @@
 use kindling_components::net::Interface;
 use kindling_core::{
     metrics::MetricsStore,
-    paths::{InstallMode, Paths},
     proto::{ClusterSpec, DesiredState, InstanceReason, InstanceState},
 };
+use kindling_local::paths::{InstallMode, Paths};
 use kindling_runtime::supervisor::validate_cluster_spec;
 use kindling_testkit::{
     cluster::{make_instance, supervisor},

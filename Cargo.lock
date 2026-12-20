@@ -964,6 +964,7 @@ dependencies = [
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
+ "kindling-local",
  "kindling-runtime",
 ]
 
@@ -986,6 +987,8 @@ dependencies = [
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
+ "kindling-local",
+ "kindling-release",
  "kindling-runtime",
  "kindling-testkit",
  "rand 0.9.5",
@@ -1018,6 +1021,8 @@ dependencies = [
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
+ "kindling-local",
+ "kindling-release",
  "kindling-runtime",
  "kindling-testkit",
  "libc",
@@ -1041,18 +1046,18 @@ version = "0.7.8"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "ed25519-dalek",
  "flate2",
  "futures-util",
  "hmac",
  "http",
  "kindling-core",
+ "kindling-local",
+ "kindling-release",
  "kindling-testkit",
- "ml-dsa",
+ "kindling-tunnel",
  "nix",
  "rand 0.9.5",
  "reqwest",
- "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -1068,15 +1073,11 @@ dependencies = [
 
 [[package]]
 name = "kindling-core"
-version = "0.7.8"
+version = "0.1.0"
+source = "git+https://github.com/kindlingai/kindling-common?tag=v0.1.0#7f48b140785a9be3fb46554430dea83c59bd7d5a"
 dependencies = [
  "anyhow",
- "chrono",
- "junction",
- "kindling-testkit",
- "kindling-testkit-proxy",
  "nix",
- "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",
@@ -1095,20 +1096,17 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
- "hyper-util",
  "kindling-components",
  "kindling-core",
+ "kindling-local",
+ "kindling-proxy",
  "kindling-runtime",
  "kindling-testkit",
  "kindling-testkit-proxy",
- "multer",
  "nix",
- "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
- "subtle",
  "sysinfo",
  "tokio",
  "tokio-tungstenite",
@@ -1116,16 +1114,86 @@ dependencies = [
 ]
 
 [[package]]
-name = "kindling-runtime"
+name = "kindling-donate"
+version = "0.1.0"
+source = "git+https://github.com/kindlingai/kindling-common?tag=v0.1.0#7f48b140785a9be3fb46554430dea83c59bd7d5a"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "kindling-core",
+ "serde",
+ "tokio",
+]
+
+[[package]]
+name = "kindling-local"
 version = "0.7.8"
 dependencies = [
  "anyhow",
  "chrono",
+ "junction",
+ "kindling-core",
+ "kindling-testkit",
+ "nix",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "kindling-proxy"
+version = "0.1.0"
+source = "git+https://github.com/kindlingai/kindling-common?tag=v0.1.0#7f48b140785a9be3fb46554430dea83c59bd7d5a"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kindling-core",
+ "multer",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+]
+
+[[package]]
+name = "kindling-release"
+version = "0.1.0"
+source = "git+https://github.com/kindlingai/kindling-common?tag=v0.1.0#7f48b140785a9be3fb46554430dea83c59bd7d5a"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "ml-dsa",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+]
+
+[[package]]
+name = "kindling-runtime"
+version = "0.7.8"
+dependencies = [
+ "anyhow",
  "futures-util",
  "http",
  "kindling-components",
  "kindling-core",
+ "kindling-donate",
+ "kindling-local",
  "kindling-testkit",
+ "kindling-tunnel",
  "rand 0.9.5",
  "reqwest",
  "semver",
@@ -1155,6 +1223,8 @@ dependencies = [
  "kindling-components",
  "kindling-core",
  "kindling-daemon",
+ "kindling-local",
+ "kindling-release",
  "kindling-runtime",
  "nix",
  "reqwest",
@@ -1197,6 +1267,19 @@ dependencies = [
  "kindling-runtime",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "kindling-tunnel"
+version = "0.1.0"
+source = "git+https://github.com/kindlingai/kindling-common?tag=v0.1.0#7f48b140785a9be3fb46554430dea83c59bd7d5a"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "http",
+ "rustls",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

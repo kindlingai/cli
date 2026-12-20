@@ -1,7 +1,7 @@
-use crate::gpu::{GpuProbe, SystemGpuProbe};
-use crate::proto::DonateHours;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{Local, Timelike};
+use kindling_core::gpu::{GpuProbe, SystemGpuProbe};
+use kindling_core::proto::{DonateHours, is_within_hours};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -369,17 +369,6 @@ pub fn format_hours_window(hours: &DonateHours) -> String {
 }
 
 /// Inside `[start, end)`, wraps midnight. `start == end` means all-day.
-pub fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
-    if hours.start_min == hours.end_min {
-        return true;
-    }
-    if hours.start_min < hours.end_min {
-        minute_of_day >= hours.start_min && minute_of_day < hours.end_min
-    } else {
-        minute_of_day >= hours.start_min || minute_of_day < hours.end_min
-    }
-}
-
 fn parse_hhmm(raw: &str) -> Result<u16> {
     let Some((h_str, m_str)) = raw.split_once(':') else {
         bail!("expected HH:MM, got `{raw}`");

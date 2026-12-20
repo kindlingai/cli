@@ -80,7 +80,7 @@ async fn donate_crash_backoff() {
     let _ = fs::remove_dir_all(&root);
 }
 
-fn check_loader(paths: &kindling_core::paths::Paths) {
+fn check_loader(paths: &kindling_local::paths::Paths) {
     let requests = kindling_testkit::donate::root_requests(paths);
     assert!(!requests.is_empty());
     for [mode, selection, request] in requests {

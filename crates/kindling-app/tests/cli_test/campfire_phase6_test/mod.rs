@@ -12,7 +12,7 @@ use crate::campfire::{
 };
 use kindling_app::campfire_cli::{collect_donate_status, configure_local_donate_off};
 use kindling_app::hw_runner::default_k8s_gpu_resource;
-use kindling_core::paths::{InstallMode, Paths};
+use kindling_local::paths::{InstallMode, Paths};
 use std::fs;
 use std::sync::{Arc, Mutex};
 

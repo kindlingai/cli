@@ -10,12 +10,12 @@ use crate::supervisor::Supervisor;
 use crate::{DAEMON_VERSION, resolve_installed_tesserax_version};
 use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
-pub use kindling_components::update::{
+pub use kindling_release::{
     LEGACY_ED25519_PUBKEY, ML_DSA_87_PUBKEY_LEN, RELEASE_MLDSA87_PUBKEYS_RAW, ReleaseKeyring,
     SignatureAlgorithm, derive_mldsa87_pubkey, release_keyring, sign_manifest_mldsa87,
     verify_manifest_signature,
 };
-use kindling_components::update::{current_platform, validate_asset_url, verify_sha256_hex};
+use kindling_release::{current_platform, validate_asset_url, verify_sha256_hex};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

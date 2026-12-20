@@ -333,7 +333,7 @@ pub(super) async fn cmd_models(action: ModelCommands) -> Result<()> {
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             paths.ensure_layout()?;
-            let p2p = P2pEnv::from_paths(&paths, no_p2p, p2p_seed);
+            let p2p = crate::machine::p2p_env_from_paths(&paths, no_p2p, p2p_seed);
             let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
             crate::machine::use_engine(&tesserax_bin, &paths).await;
             pull_model(

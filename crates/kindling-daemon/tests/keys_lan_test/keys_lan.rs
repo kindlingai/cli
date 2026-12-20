@@ -130,7 +130,7 @@ async fn wait_proxy(ctx: &ProxyContext, client: &Client, port1: u16, secret1: &s
     .unwrap_or_else(|_| panic!("timed out waiting for LAN proxy"));
 
     assert_eq!(
-        fs::read_to_string(ctx.status.as_ref().unwrap().paths.port_file())
+        fs::read_to_string(kindling_daemon::proxy::daemon_status(ctx).paths.port_file())
             .unwrap()
             .trim()
             .parse::<u16>()
@@ -207,7 +207,8 @@ pub async fn rebind_loopback(
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(raw) = fs::read_to_string(ctx.status.as_ref().unwrap().paths.port_file())
+            if let Ok(raw) =
+                fs::read_to_string(kindling_daemon::proxy::daemon_status(ctx).paths.port_file())
                 && raw.trim().parse::<u16>().ok() == Some(port2)
             {
                 break;
@@ -292,10 +293,7 @@ pub async fn blocked_rebind(
     configure_proxy(ctx, "127.0.0.1", port_blocked, vec![k1.clone()], vec![inst]).await;
 
     tokio::time::timeout(Duration::from_secs(5), async {
-        while ctx
-            .status
-            .as_ref()
-            .unwrap()
+        while kindling_daemon::proxy::daemon_status(ctx)
             .supervisor
             .proxy_error()
             .await
@@ -395,6 +393,9 @@ pub async fn with_lan(
     .await;
     let _ = shutdown_tx.send(true);
     let _ = proxy_task.await;
-    ctx.status.as_ref().unwrap().supervisor.stop_all().await;
+    kindling_daemon::proxy::daemon_status(&ctx)
+        .supervisor
+        .stop_all()
+        .await;
     let _ = fs::remove_dir_all(&state_dir);
 }

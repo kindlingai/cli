@@ -5,9 +5,9 @@ use http::header::{
 };
 use http::{Method, Response, StatusCode};
 use kindling_core::metrics::{MetricsStore, now_epoch_ms};
-use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::{ClusterSpec, DesiredState, InstanceReason, InstanceState};
 use kindling_daemon::proxy::{ProxyBody, ProxyContext, handle_request, portal_origin};
+use kindling_local::paths::{InstallMode, Paths};
 use kindling_runtime::supervisor::Supervisor;
 pub(crate) use kindling_testkit::cluster::*;
 use kindling_testkit::temp_state_dir;

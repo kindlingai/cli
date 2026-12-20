@@ -1,7 +1,7 @@
 //! Windows uninstall plan. Pure `build_plan` runs everywhere.
 
 use kindling_commands::uninstall::{CommandSpec, build_plan};
-use kindling_core::paths::InstallMode;
+use kindling_local::paths::InstallMode;
 use kindling_testkit::windows::windows_env;
 use std::path::PathBuf;
 

@@ -2,7 +2,8 @@ use crate::PROTOCOL_VERSION;
 use futures_util::{SinkExt, StreamExt};
 use http::HeaderValue;
 use http::header::AUTHORIZATION;
-use std::sync::{Arc, Once};
+pub use kindling_tunnel::ensure_rustls_provider;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
@@ -13,16 +14,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 const WS_BACKOFF_SECS: [u64; 5] = [5, 10, 20, 40, 60];
 const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
 const WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
-
-static RUSTLS_CRYPTO_INIT: Once = Once::new();
-
-/// Installs rustls `ring` provider once, before any TLS connect.
-#[allow(deprecated)]
-pub fn ensure_rustls_provider() {
-    RUSTLS_CRYPTO_INIT.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WsConfig {

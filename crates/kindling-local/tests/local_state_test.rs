@@ -1,4 +1,5 @@
-use kindling_core::{local_state::*, proto::GIB, recipe::validate_recipe};
+use kindling_core::{proto::GIB, recipe::validate_recipe};
+use kindling_local::local_state::*;
 use kindling_testkit::local::*;
 use std::fs;
 
@@ -64,7 +65,7 @@ fn toml_round_trips() {
 #[test]
 fn synthesized_recipe_validates() {
     let spec = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
-    let (name, toml_str) = synthesize_pinned_hf_recipe(spec, None).unwrap();
+    let (name, toml_str) = synthesize_hf_recipe(spec, None).unwrap();
     assert_eq!(name, "demo-model");
     let validated = validate_recipe(&toml_str).unwrap();
     assert_eq!(validated.repos, vec!["kindlingai/demo-model".to_string()]);

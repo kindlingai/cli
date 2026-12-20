@@ -31,8 +31,8 @@ use crate::guard::{
     wait_for_port_file, wait_recovery,
 };
 use kindling_core::machine::is_supported_backend;
-use kindling_core::paths::write_atomic;
 use kindling_core::proto::{InstanceKnobs, InstanceReason, InstanceState};
+use kindling_local::paths::write_atomic;
 use kindling_runtime::guard::GIB;
 use reqwest::Client;
 use std::fs;

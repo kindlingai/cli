@@ -1,5 +1,6 @@
 //! `validate_recipe` vectors. `RECIPES_DIR=<dir> cargo test --test recipe_validator_test -- --ignored`
 
+use kindling_commands::recipes_cli::check_recipe_path;
 use kindling_core::proto::InstanceKnobs;
 use kindling_core::recipe::{
     parse_knobs, validate_knobs, validate_profile_choice, validate_recipe,
@@ -771,4 +772,5 @@ fn profile_serve_types() {
     let body = "[serve]\nallow_weight_streaming = true\n[profile.off]\nunset = [\"allow_weight_streaming\"]\n[profile.off.serve]\nallow_weight_streaming = false";
     validate_recipe(&recipe("good-weight-streaming", body))
         .expect("boolean allow_weight_streaming must pass");
+    assert!(check_recipe_path(Path::new("/nonexistent/recipe.toml")).is_err());
 }

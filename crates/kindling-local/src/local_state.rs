@@ -1,17 +1,17 @@
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
-use crate::proto::{
+use anyhow::{Context, Result, bail};
+pub use kindling_core::net::is_loopback_bind;
+use kindling_core::proto::{
     DesiredDonate, DesiredInstance, DesiredSettings, DesiredState, DonateHours, InstanceKnobs,
     P2pSettings, PersistedDesired, default_headroom_bytes,
 };
-use crate::recipe::{
+use kindling_core::recipe::{
     LIVE_WORKLOAD, effective_task, is_valid_instance_id, is_valid_model_name, is_valid_workload,
     parse_pinned_hf_parts,
 };
-use anyhow::{Context, Result, bail};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::net::IpAddr;
 
 const LOCAL_STATE_VERSION: u32 = 1;
 
@@ -26,13 +26,6 @@ fn default_bind() -> String {
 pub fn load_persisted_desired(paths: &Paths) -> Option<PersistedDesired> {
     let raw = fs::read_to_string(paths.desired_file()).ok()?;
     serde_json::from_str(&raw).ok()
-}
-
-/// True when `bind` parses as a loopback IP address.
-pub fn is_loopback_bind(bind: &str) -> bool {
-    bind.trim()
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub fn validate_standalone_bind(bind: &str) -> Result<()> {
@@ -494,7 +487,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
 }
 
 /// Minimal `recipe.toml` from a pinned `owner/name@<sha>`.
-pub fn synthesize_pinned_hf_recipe(
+pub fn synthesize_hf_recipe(
     pinned_spec: &str,
     served_model_name: Option<&str>,
 ) -> Result<(String, String)> {

@@ -1,5 +1,5 @@
 #![cfg(unix)]
-use kindling_core::pause::PauseGate;
+use kindling_local::pause::PauseGate;
 use kindling_testkit::campfire::{http_gate, pause_gate, temp_dir};
 use std::{
     fs,

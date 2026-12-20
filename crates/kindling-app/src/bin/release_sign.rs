@@ -4,7 +4,7 @@ use kindling_commands::update::{
     ML_DSA_87_PUBKEY_LEN, ReleaseKeyring, derive_mldsa87_pubkey, sign_manifest_mldsa87,
     verify_manifest_signature,
 };
-use kindling_components::update::decode_hex_32;
+use kindling_release::decode_hex_32;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;

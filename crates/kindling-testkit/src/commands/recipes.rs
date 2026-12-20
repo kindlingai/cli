@@ -1,5 +1,5 @@
 use kindling_commands::recipes_cli::{ListFilters, RecipeIndex, filter_recipes};
-use kindling_core::paths::{InstallMode, Paths};
+use kindling_local::paths::{InstallMode, Paths};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;

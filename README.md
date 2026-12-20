@@ -123,8 +123,8 @@ Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your 
 <tr><td>&emsp;<a href="crates/kindling-app">kindling-app/</a></td><td>kindling-app</td><td>CLI dispatch, authentication and Campfire hardware runs for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-commands">kindling-commands/</a></td><td>kindling-commands</td><td>Local control, diagnostics and maintenance commands for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-components">kindling-components/</a></td><td>kindling-components</td><td>Engine components, networking and service processes for Kindling</td></tr>
-<tr><td>&emsp;<a href="crates/kindling-core">kindling-core/</a></td><td>kindling-core</td><td>Host capabilities, recipes, protocol types and local state for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-daemon">kindling-daemon/</a></td><td>kindling-daemon</td><td>Portal linking, state synchronization and request routing for Kindling</td></tr>
+<tr><td>&emsp;<a href="crates/kindling-local">kindling-local/</a></td><td>kindling-local</td><td>Local paths, state, install origin and pause rules for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-runtime">kindling-runtime/</a></td><td>kindling-runtime</td><td>Workload scheduling, supervision and resource management for Kindling</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-testkit">kindling-testkit/</a></td><td>kindling-testkit</td><td>Shared helpers for Kindling integration tests</td></tr>
 <tr><td>&emsp;<a href="crates/kindling-testkit-processes">kindling-testkit-processes/</a></td><td>kindling-testkit-processes</td><td>Stand-in executables for Kindling process tests</td></tr>

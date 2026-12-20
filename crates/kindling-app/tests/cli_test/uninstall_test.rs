@@ -10,7 +10,7 @@ use kindling_commands::uninstall::{
     HostEnv, LINUX_SYSTEM_SERVICE_PATH, LINUX_SYSTEM_STATE_DIR, SYSTEM_BIN_LINK, build_plan,
     execute_plan, resolve_mode,
 };
-use kindling_core::paths::InstallMode;
+use kindling_local::paths::InstallMode;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;

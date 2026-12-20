@@ -6,10 +6,8 @@ use crate::guard::{
 };
 use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, write_atomic};
-use crate::proto::DesiredInstance;
-pub use crate::proto::{
-    DownloadEntry, DownloadInventory, DownloadLocation, DownloadPin, LocationState,
-};
+use crate::proto::{DesiredInstance, DownloadEntry, DownloadLocation};
+pub use crate::proto::{DownloadInventory, DownloadPin, LocationState};
 use crate::recipe::validate_recipe;
 use crate::supervisor::terminate_child_with_grace;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

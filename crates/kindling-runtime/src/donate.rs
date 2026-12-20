@@ -7,181 +7,34 @@ use crate::components::{
 use crate::gpu::{GpuProbe, SystemGpuProbe};
 use crate::guard::{
     DONATE_OOM_SCORE_ADJ, MemoryReader, SysinfoMemoryReader, apply_linux_isolation,
-    cleanup_linux_cgroup, effective_headroom_bytes,
+    cleanup_linux_cgroup,
 };
 use crate::machine::{MachineProbe, apply_gpu_env_passthrough};
 use crate::paths::{Paths, read_trimmed_secret, write_atomic};
-use crate::proto::{DesiredDonate, DonateHours, DonateState, DonateStatus};
+use crate::proto::{DesiredDonate, DonateState, DonateStatus};
 use crate::supervisor::{Supervisor, open_truncated_log, terminate_child_with_grace};
-use chrono::{Datelike, Local, Timelike};
+pub use kindling_core::idle::{IdleTracker, InFlightGuard};
+pub(crate) use kindling_donate::{
+    DEFAULT_CAMPFIRE_URL, DONATE_BUDGET, EXLR8ENC_VRAM_MB, GateVerdict, SystemDonateClock,
+};
+pub use kindling_donate::{
+    DonateClock, DonateGate, DonateIdle, DonateSupervisorSnapshot, DonateSupervisorView,
+    DonateTimings, GateSpec, IDLE_WINDOW, campfire_url,
+};
 use reqwest::Client;
 use serde::Deserialize;
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, watch};
 
-pub(crate) const DEFAULT_CAMPFIRE_URL: &str = "https://campfire.kindlingai.dev";
-pub(crate) const IDLE_WINDOW: Duration = Duration::from_secs(600);
-const GPU_IDLE_PCT: u8 = 10;
-const LISTEN_EVERY: Duration = Duration::from_secs(600);
-const LISTEN_SETTLE: Duration = Duration::from_secs(10);
-const LISTEN_SAMPLE_GAP: Duration = Duration::from_secs(2);
-const LISTEN_SAMPLES: usize = 3;
-pub(crate) const DONATE_BUDGET: u64 = 8 * (1u64 << 30);
-pub(crate) const EXLR8ENC_VRAM_MB: u64 = 4096;
-pub(crate) const PAUSED_KILL_AFTER: Duration = Duration::from_secs(900);
-const LOOP_INTERVAL: Duration = Duration::from_secs(5);
-const RESTART_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_EXITS_PER_HOUR: usize = 5;
-const TOTAL_PERSIST_INTERVAL: Duration = Duration::from_secs(60);
-const STOP_GRACE: Duration = Duration::from_secs(10);
-
-pub fn campfire_url() -> String {
-    #[cfg(debug_assertions)]
-    if let Ok(val) = std::env::var("KINDLING_CAMPFIRE_URL")
-        && !val.trim().is_empty()
-    {
-        return val.trim_end_matches('/').to_string();
-    }
-    DEFAULT_CAMPFIRE_URL.to_string()
-}
-
-pub trait DonateClock: Send + Sync {
-    fn now_unix_s(&self) -> i64;
-    fn local_minute_of_day(&self) -> u16;
-    fn local_hour_key(&self) -> i64;
-}
-
-// The operator node agent uses this clock.
-pub struct SystemDonateClock;
-
-impl DonateClock for SystemDonateClock {
-    fn now_unix_s(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
-    }
-
-    fn local_minute_of_day(&self) -> u16 {
-        let now = Local::now();
-        (now.hour() * 60 + now.minute()) as u16
-    }
-
-    fn local_hour_key(&self) -> i64 {
-        let now = Local::now();
-        (now.num_days_from_ce() as i64) * 24 + (now.hour() as i64)
-    }
-}
-
-/// Tracks active inference requests and when one last ran.
-pub struct IdleTracker {
-    in_flight: AtomicUsize,
-    last_active_at: std::sync::Mutex<Instant>,
-}
-
-impl IdleTracker {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            in_flight: AtomicUsize::new(0),
-            last_active_at: std::sync::Mutex::new(Instant::now()),
-        })
-    }
-
-    pub fn begin(self: &Arc<Self>) -> InFlightGuard {
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut guard) = self.last_active_at.lock() {
-            *guard = Instant::now();
-        }
-        InFlightGuard {
-            tracker: Arc::clone(self),
-            upstream: None,
-        }
-    }
-
-    pub fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::SeqCst)
-    }
-
-    pub fn idle_duration(&self) -> Duration {
-        if self.in_flight.load(Ordering::SeqCst) > 0 {
-            return Duration::ZERO;
-        }
-        let last = self
-            .last_active_at
-            .lock()
-            .map(|g| *g)
-            .unwrap_or_else(|e| *e.into_inner());
-        if self.in_flight.load(Ordering::SeqCst) > 0 {
-            return Duration::ZERO;
-        }
-        last.elapsed()
-    }
-
-    pub fn is_idle_for(&self, window: Duration) -> bool {
-        self.idle_duration() >= window
-    }
-}
-
-pub struct InFlightGuard {
-    tracker: Arc<IdleTracker>,
-    upstream: Option<Arc<AtomicUsize>>,
-}
-
-impl InFlightGuard {
-    /// Also counts this request against one upstream until drop.
-    pub fn count_upstream(mut self, counter: Option<Arc<AtomicUsize>>) -> Self {
-        if let Some(c) = &counter {
-            c.fetch_add(1, Ordering::SeqCst);
-        }
-        self.upstream = counter;
-        self
-    }
-}
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.tracker.last_active_at.lock() {
-            *guard = Instant::now();
-        }
-        self.tracker.in_flight.fetch_sub(1, Ordering::SeqCst);
-        if let Some(c) = &self.upstream {
-            c.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-}
-
-pub trait DonateIdle: Send + Sync {
-    fn is_idle_for(&self, window: Duration) -> bool;
-}
-
-impl DonateIdle for IdleTracker {
-    fn is_idle_for(&self, window: Duration) -> bool {
-        IdleTracker::is_idle_for(self, window)
-    }
-}
-
-pub trait DonateSupervisorView: Send + Sync {
-    fn snapshot<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = DonateSupervisorSnapshot> + Send + 'a>>;
-}
-
-#[derive(Debug, Clone)]
-pub struct DonateSupervisorSnapshot {
-    pub active_budget_sum: u64,
-    pub has_blocking_instance: bool,
-    pub headroom_bytes: u64,
-    pub total_memory_bytes: u64,
-}
 
 impl DonateSupervisorView for Supervisor {
     fn snapshot<'a>(
@@ -198,46 +51,10 @@ impl DonateSupervisorView for Supervisor {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct DonateTimings {
-    pub loop_interval: Duration,
-    pub idle_window: Duration,
-    pub listen_every: Duration,
-    pub listen_settle: Duration,
-    pub listen_sample_gap: Duration,
-    pub paused_kill_after: Duration,
-    pub restart_backoff: Duration,
-    pub total_persist_interval: Duration,
-    pub stop_grace: Duration,
-}
-
-impl Default for DonateTimings {
-    fn default() -> Self {
-        Self {
-            loop_interval: LOOP_INTERVAL,
-            idle_window: IDLE_WINDOW,
-            listen_every: LISTEN_EVERY,
-            listen_settle: LISTEN_SETTLE,
-            listen_sample_gap: LISTEN_SAMPLE_GAP,
-            paused_kill_after: PAUSED_KILL_AFTER,
-            restart_backoff: RESTART_BACKOFF,
-            total_persist_interval: TOTAL_PERSIST_INTERVAL,
-            stop_grace: STOP_GRACE,
-        }
-    }
-}
-
-pub(crate) fn is_within_hours(hours: &DonateHours, minute_of_day: u16) -> bool {
-    crate::pause::is_within_hours(hours, minute_of_day)
-}
-
 #[derive(Deserialize)]
 struct DonateKeyResponse {
     key: String,
 }
-
-mod gate;
-pub use gate::*;
 
 struct RunningEncoder {
     child: Child,
@@ -776,36 +593,7 @@ impl DonateManager {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BlockReason {
-    Hours,
-    Idle,
-    DutyCycle,
-    Memory,
-    GpuBusy,
-    Backoff,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ListenOutcome {
-    Ok,
-    Busy,
-    NoProbe,
-    Aborted,
-}
-
 enum KeyError {
     Unsupported,
     Transient(String),
-}
-
-fn read_persisted_total(dir: &Path) -> u64 {
-    fs::read_to_string(dir.join("total"))
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0)
-}
-
-fn persist_total(dir: &Path, total: u64) -> anyhow::Result<()> {
-    write_atomic(&dir.join("total"), format!("{total}\n").as_bytes(), false)
 }

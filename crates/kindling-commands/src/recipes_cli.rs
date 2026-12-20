@@ -1,6 +1,6 @@
 use crate::guard::{TesseraxSizeOutput, parse_size_json};
-use crate::local_state::{sanitize_model_name, synthesize_pinned_hf_recipe};
-use crate::machine::{P2pEnv, apply_tesserax_env};
+use crate::local_state::{sanitize_model_name, synthesize_hf_recipe};
+use crate::machine::{apply_tesserax_env, p2p_env_from_paths};
 use crate::paths::{Paths, write_atomic};
 use crate::recipe::{parse_pinned_hf_parts, validate_recipe};
 use anyhow::{Context, Result, bail};
@@ -823,7 +823,7 @@ pub async fn resolve_recipe_target(
     }
 
     if parse_pinned_hf_parts(trimmed).is_some() {
-        let (model_name, recipe_toml) = synthesize_pinned_hf_recipe(trimmed, served_name_override)?;
+        let (model_name, recipe_toml) = synthesize_hf_recipe(trimmed, served_name_override)?;
         return Ok(ResolvedRecipe {
             model_name,
             recipe_source: Some(trimmed.to_string()),
@@ -897,7 +897,7 @@ pub async fn run_recipe_size(
         paths,
         None,
         None,
-        P2pEnv::from_paths(paths, false, false),
+        p2p_env_from_paths(paths, false, false),
     );
 
     let output = cmd.output().await;

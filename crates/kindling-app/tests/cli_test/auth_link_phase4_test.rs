@@ -6,7 +6,7 @@ use crate::auth::{
     require_login, seed_credentials, seed_instance, start_mock_campfire, start_mock_portal,
     temp_dir, unlink_machine,
 };
-use kindling_core::paths::{InstallMode, Paths};
+use kindling_local::paths::{InstallMode, Paths};
 use std::fs;
 use std::sync::atomic::Ordering;
 

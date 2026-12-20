@@ -1,12 +1,13 @@
 [package]
-name = "kindling-core"
+name = "kindling-local"
 version = "0.7.8"
 edition = "2024"
-description = "Host capabilities, recipes, protocol types and local state for Kindling"
+description = "Local paths, state, install origin and pause rules for Kindling"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+kindling-core.workspace = true
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rand = "0.9"
@@ -24,5 +25,4 @@ nix = { version = "0.29", features = ["signal", "user", "fs", "hostname", "net",
 junction = "1"
 
 [dev-dependencies]
-kindling-testkit-proxy = { path = "../kindling-testkit-proxy" }
 kindling-testkit = { path = "../kindling-testkit" }

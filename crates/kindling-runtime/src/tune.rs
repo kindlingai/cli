@@ -1,7 +1,7 @@
 use crate::PROTOCOL_VERSION;
 use crate::downloads::revisions_cached;
 use crate::guard::{FetchTotals, all_repos_cached, append_recipe_args};
-use crate::machine::{P2pEnv, apply_tesserax_env};
+use crate::machine::{P2pEnv, apply_tesserax_env, p2p_env_from_paths};
 use crate::metrics::now_epoch_ms;
 use crate::osproc::{kill_pid, terminate_pid};
 use crate::paths::{read_trimmed_secret, write_atomic};
@@ -153,7 +153,7 @@ fn build_tune_command(
         paths,
         None,
         None,
-        P2pEnv::from_paths(paths, false, false),
+        p2p_env_from_paths(paths, false, false),
     );
     append_recipe_args(&mut cmd, tune_dir, job.profile.as_deref());
     cmd.arg("tune")

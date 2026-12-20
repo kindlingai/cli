@@ -1,5 +1,22 @@
 [workspace]
-members = ["crates/kindling-core", "crates/kindling-components", "crates/kindling-runtime", "crates/kindling-daemon", "crates/kindling-commands", "crates/kindling-app", "crates/kindling-testkit", "crates/kindling-testkit-processes", "crates/kindling-testkit-proxy"]
+members = [
+    "crates/kindling-local",
+    "crates/kindling-components",
+    "crates/kindling-runtime",
+    "crates/kindling-daemon",
+    "crates/kindling-commands",
+    "crates/kindling-app",
+    "crates/kindling-testkit",
+    "crates/kindling-testkit-processes",
+    "crates/kindling-testkit-proxy",
+]
+
+[workspace.dependencies]
+kindling-core = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.0" }
+kindling-donate = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.0" }
+kindling-proxy = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.0" }
+kindling-release = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.0" }
+kindling-tunnel = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.0" }
 
 [package]
 name = "kindling"
@@ -15,6 +32,7 @@ publish = false
 kindling-app = { path = "crates/kindling-app" }
 kindling-commands = { path = "crates/kindling-commands" }
 kindling-components = { path = "crates/kindling-components" }
-kindling-core = { path = "crates/kindling-core" }
+kindling-core.workspace = true
 kindling-daemon = { path = "crates/kindling-daemon" }
+kindling-local = { path = "crates/kindling-local" }
 kindling-runtime = { path = "crates/kindling-runtime" }

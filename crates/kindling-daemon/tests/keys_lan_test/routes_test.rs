@@ -42,7 +42,9 @@ async fn lan_enforces_keys() {
     let secret = "kd_lan_valid_secret_0000000000000001";
     let key_entry = make_key(secret);
     configure_proxy(&ctx, "0.0.0.0", 8080, vec![key_entry], vec![]).await;
-    let sub = ctx.status.as_ref().unwrap().supervisor.subscribe_settings();
+    let sub = kindling_daemon::proxy::daemon_status(&ctx)
+        .supervisor
+        .subscribe_settings();
     assert_eq!(sub.borrow().bind, "0.0.0.0");
     assert_eq!(sub.borrow().port, 8080);
     public_health(&ctx, lan_peer).await;

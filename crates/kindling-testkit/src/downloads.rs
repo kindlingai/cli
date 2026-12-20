@@ -1,5 +1,5 @@
 use crate::{fake_tesserax_bin, temp_state_dir};
-use kindling_core::paths::{InstallMode, Paths};
+use kindling_local::paths::{InstallMode, Paths};
 use kindling_runtime::downloads::{DownloadManager, DownloadPin};
 use kindling_runtime::guard::DiskReader;
 use std::fs;

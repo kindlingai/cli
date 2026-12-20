@@ -3,16 +3,16 @@ pub mod loader;
 pub mod mentat;
 pub mod net;
 pub mod osproc;
-pub mod update;
 pub mod ws;
 
-use kindling_core::{machine, paths, proto, recipe};
+use kindling_core::{proto, recipe};
+use kindling_local::{machine, paths};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const PROTOCOL_VERSION: &str = "1";
+pub use kindling_core::PROTOCOL_VERSION;
 
 pub fn tesserax_version() -> &'static str {
     include_str!("../../../TESSERAX_VERSION").trim()

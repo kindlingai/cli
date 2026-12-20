@@ -1,10 +1,10 @@
 use crate::{fake_tesserax_bin, temp_state_dir};
 use kindling_core::machine::parse_machine_json;
 use kindling_core::metrics::MetricsStore;
-use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::{
     DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, default_headroom_bytes,
 };
+use kindling_local::paths::{InstallMode, Paths};
 use kindling_runtime::guard::{DiskReader, GIB, MemoryReader, run_watchdog_with_interval};
 use kindling_runtime::supervisor::Supervisor;
 use std::fs;
@@ -72,10 +72,6 @@ impl DiskReader for MockDiskReader {
     fn disk_free_bytes(&self, _path: &Path) -> u64 {
         self.free.load(Ordering::SeqCst)
     }
-}
-
-pub fn make_recipe(repo_name: &str, model_name: &str) -> String {
-    crate::make_recipe(repo_name, model_name, 8192)
 }
 
 pub fn make_instance(
