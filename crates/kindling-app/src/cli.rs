@@ -93,7 +93,7 @@ use crate::{
     tesserax_version,
 };
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use kindling_components::update::current_platform;
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -121,6 +121,7 @@ mod component_commands;
 use component_commands::*;
 mod network_commands;
 use network_commands::*;
+mod cli_json;
 
 #[derive(Parser)]
 #[command(
@@ -262,6 +263,10 @@ fn should_run_as_daemon(
 
 #[tokio::main]
 pub async fn main() -> Result<()> {
+    if std::env::args().skip(1).eq(["--cli-json"]) {
+        print!("{}", cli_json::render(&Cli::command()));
+        return Ok(());
+    }
     let cli = Cli::parse();
 
     match cli.command {

@@ -11,3 +11,5 @@ Build the CLI with `cargo build --release --locked -p kindling-app --bin kindlin
 ## Checks
 
 - Run `tools/stickler.sh lint --base origin/main` before pushing.
+- A command or flag change needs `cargo run -p kindling-app --bin kindling -- --cli-json > crates/kindling-app/cli.json`.
+- PRs touching CI, lint rules, fixtures, the CLI surface, release keys, the toolchain or docs get `needs-human-review`. A maintainer removes it after review.

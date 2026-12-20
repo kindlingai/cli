@@ -1,7 +1,8 @@
 name: CI gate
 
-# Posts stickler findings and failed tests as one PR comment, and reports
-# the `success` check run through the CI gate GitHub App.
+# Posts stickler findings and failed tests as one PR comment, labels PRs
+# that need a human review, and reports the `success` check run through
+# the CI gate GitHub App.
 on:
   workflow_run:
     workflows: [CI]
@@ -35,5 +36,6 @@ jobs:
     steps:
       - uses: kindlingai/tessera-stickler/gate@36c09e187d6d6608e4708be24169ccd48ffb0b15 # v0.4.37
         with:
+          pr-checks: tools/scripts/pr-checks.sh
           app-client-id: ${{ secrets.CI_GATE_APP_ID }}
           app-private-key: ${{ secrets.CI_GATE_APP_PRIVATE_KEY }}

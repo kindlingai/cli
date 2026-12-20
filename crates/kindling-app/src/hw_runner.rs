@@ -10,7 +10,7 @@ use crate::supervisor::terminate_child_with_grace;
 use crate::{DAEMON_VERSION, PROTOCOL_VERSION};
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
-use reqwest::Client;
+use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -152,6 +152,18 @@ pub struct HwTelemetry {
     pub gpu_util_pct: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vram_used_mib: Option<u64>,
+}
+
+impl HwTelemetry {
+    /// Adds the readings present to a JSON object.
+    fn extend(&self, body: &mut Value) {
+        if let Some(u) = self.gpu_util_pct {
+            body["gpu_util_pct"] = json!(u);
+        }
+        if let Some(m) = self.vram_used_mib {
+            body["vram_used_mib"] = json!(m);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -463,6 +475,14 @@ impl CampfireHwClient {
         }
     }
 
+    /// Campfire request with the protocol header and API key.
+    fn request(&self, method: Method, url: &str) -> RequestBuilder {
+        self.client
+            .request(method, url)
+            .header("X-Protocol-Version", PROTOCOL_VERSION)
+            .bearer_auth(&self.api_key)
+    }
+
     pub async fn register_device(
         &self,
         device: &HardwareDeviceProfile,
@@ -483,20 +503,10 @@ impl CampfireHwClient {
             "runner_status": runner_status,
             "watcher_reason": watcher_reason,
         });
-        if let Some(obj) = body.as_object_mut() {
-            if let Some(u) = telemetry.gpu_util_pct {
-                obj.insert("gpu_util_pct".to_string(), json!(u));
-            }
-            if let Some(m) = telemetry.vram_used_mib {
-                obj.insert("vram_used_mib".to_string(), json!(m));
-            }
-        }
+        telemetry.extend(&mut body);
         let url = format!("{}/api/v1/hw/devices", self.base_url);
         let resp = self
-            .client
-            .post(&url)
-            .header("X-Protocol-Version", PROTOCOL_VERSION)
-            .bearer_auth(&self.api_key)
+            .request(Method::POST, &url)
             .json(&body)
             .send()
             .await
@@ -540,23 +550,9 @@ impl CampfireHwClient {
             "watcher_reason": watcher_reason,
             "agent_version": DAEMON_VERSION,
         });
-        if let Some(obj) = body.as_object_mut() {
-            if let Some(u) = telemetry.gpu_util_pct {
-                obj.insert("gpu_util_pct".to_string(), json!(u));
-            }
-            if let Some(m) = telemetry.vram_used_mib {
-                obj.insert("vram_used_mib".to_string(), json!(m));
-            }
-        }
+        telemetry.extend(&mut body);
         let url = format!("{}/api/v1/hw/devices/{device_id}/ping", self.base_url);
-        let _ = self
-            .client
-            .post(&url)
-            .header("X-Protocol-Version", PROTOCOL_VERSION)
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .send()
-            .await;
+        let _ = self.request(Method::POST, &url).json(&body).send().await;
         Ok(())
     }
 
@@ -575,10 +571,7 @@ impl CampfireHwClient {
             "request_id": request_id,
         });
         let resp = self
-            .client
-            .post(&url)
-            .header("X-Protocol-Version", PROTOCOL_VERSION)
-            .bearer_auth(&self.api_key)
+            .request(Method::POST, &url)
             .json(&body)
             .send()
             .await
@@ -608,24 +601,9 @@ impl CampfireHwClient {
 
     pub async fn send_heartbeat(&self, lease_id: &str, telemetry: &HwTelemetry) -> String {
         let mut body = json!({ "runner_status": "running" });
-        if let Some(obj) = body.as_object_mut() {
-            if let Some(u) = telemetry.gpu_util_pct {
-                obj.insert("gpu_util_pct".to_string(), json!(u));
-            }
-            if let Some(m) = telemetry.vram_used_mib {
-                obj.insert("vram_used_mib".to_string(), json!(m));
-            }
-        }
+        telemetry.extend(&mut body);
         let url = format!("{}/api/v1/hw/claims/{lease_id}/heartbeat", self.base_url);
-        match self
-            .client
-            .post(&url)
-            .header("X-Protocol-Version", PROTOCOL_VERSION)
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .send()
-            .await
-        {
+        match self.request(Method::POST, &url).json(&body).send().await {
             Ok(resp) => {
                 let code = resp.status().as_u16();
                 if (200..300).contains(&code) {
@@ -647,10 +625,7 @@ impl CampfireHwClient {
     pub async fn release_lease(&self, lease_id: &str, reason: &str, detail: &str) -> Result<()> {
         let url = format!("{}/api/v1/hw/claims/{lease_id}", self.base_url);
         let _ = self
-            .client
-            .delete(&url)
-            .header("X-Protocol-Version", PROTOCOL_VERSION)
-            .bearer_auth(&self.api_key)
+            .request(Method::DELETE, &url)
             .json(&json!({ "reason": reason, "detail": detail }))
             .send()
             .await;
@@ -661,10 +636,7 @@ impl CampfireHwClient {
         let url = format!("{}/api/v1/hw/claims/{lease_id}/result", self.base_url);
         for attempt in 1..=3 {
             let resp = self
-                .client
-                .put(&url)
-                .header("X-Protocol-Version", PROTOCOL_VERSION)
-                .bearer_auth(&self.api_key)
+                .request(Method::PUT, &url)
                 .json(result_json)
                 .send()
                 .await;

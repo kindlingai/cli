@@ -1,2 +1,4 @@
 # Pinned engine surface: keep byte-identical to the Tessera release asset on every OS.
 schema/tessera/cli.json -text
+# The CLI surface, from kindling --cli-json.
+crates/kindling-app/cli.json -text

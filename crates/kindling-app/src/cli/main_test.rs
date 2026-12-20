@@ -331,3 +331,10 @@ fn parses_subcommands() {
         }
     ));
 }
+
+#[test]
+fn cli_json_current() {
+    let fix = "run `cargo run -p kindling-app --bin kindling -- --cli-json > crates/kindling-app/cli.json`";
+    let got = cli_json::render(&Cli::command());
+    assert_eq!(got, include_str!("../../cli.json"), "{fix}");
+}

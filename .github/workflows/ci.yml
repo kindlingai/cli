@@ -93,7 +93,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           node scripts/npm-stage-test.mjs
-          shellcheck scripts/update-homebrew.sh scripts/tessera-cli-json.sh scripts/check-workload-literals.sh
+          shellcheck scripts/update-homebrew.sh scripts/tessera-cli-json.sh scripts/check-workload-literals.sh tools/scripts/*.sh
 
       - name: Check workload literals
         if: runner.os == 'Linux'
