@@ -72,47 +72,7 @@ enum HaltedRecordWire {
     LegacySeq(u64),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedApiKey {
-    pub id: String,
-    pub sha256: [u8; 32],
-}
-
-pub fn decode_api_keys(entries: &[ApiKeyEntry]) -> Vec<DecodedApiKey> {
-    entries
-        .iter()
-        .filter_map(|e| {
-            let bytes = decode_hex_32(e.sha256.trim())?;
-            Some(DecodedApiKey {
-                id: e.id.clone(),
-                sha256: bytes,
-            })
-        })
-        .collect()
-}
-
-fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 {
-        return None;
-    }
-    let raw = hex.as_bytes();
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        let hi = hex_nibble(raw[i * 2])?;
-        let lo = hex_nibble(raw[i * 2 + 1])?;
-        out[i] = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
+pub use kindling_core::proto::{DecodedApiKey, decode_api_keys};
 
 #[derive(Debug, Clone)]
 pub struct DetailedInstanceStatus {

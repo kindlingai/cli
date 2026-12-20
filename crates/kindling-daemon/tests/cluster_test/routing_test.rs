@@ -22,7 +22,10 @@ async fn realtime_ws_proxy() {
     check_usage(&ctx).await;
     let _ = stop_tx.send(true);
     let _ = proxy_task.await;
-    ctx.status.as_ref().unwrap().supervisor.stop_all().await;
+    kindling_daemon::proxy::daemon_status(&ctx)
+        .supervisor
+        .stop_all()
+        .await;
     let _ = fs::remove_dir_all(&ctx_dir);
 }
 
@@ -51,8 +54,14 @@ async fn lan_router_forwards() {
     let _ = stop_tx.send(true);
     let _ = task_a.await;
     let _ = task_b.await;
-    ctx_a.status.as_ref().unwrap().supervisor.stop_all().await;
-    ctx_b.status.as_ref().unwrap().supervisor.stop_all().await;
+    kindling_daemon::proxy::daemon_status(&ctx_a)
+        .supervisor
+        .stop_all()
+        .await;
+    kindling_daemon::proxy::daemon_status(&ctx_b)
+        .supervisor
+        .stop_all()
+        .await;
     let _ = fs::remove_dir_all(&dir_a);
     let _ = fs::remove_dir_all(&dir_b);
 }

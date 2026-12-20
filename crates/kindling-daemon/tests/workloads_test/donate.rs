@@ -1,8 +1,8 @@
 use kindling_core::machine::MachineProbe;
 use kindling_core::metrics::MetricsStore;
-use kindling_core::paths::Paths;
 use kindling_core::proto::{DesiredSettings, DesiredState, DonateState};
 use kindling_daemon::proxy::IdleTracker;
+use kindling_local::paths::Paths;
 use kindling_runtime::donate::DonateManager;
 use kindling_runtime::guard::run_watchdog_with_donate;
 use kindling_runtime::supervisor::Supervisor;
@@ -131,7 +131,7 @@ pub async fn with_encoder(
     ),
 ) {
     let (root, paths) = temp_paths("donate-proxy");
-    kindling_core::paths::write_atomic(&paths.token_file(), b"machine-tok-proxy\n", true).unwrap();
+    kindling_local::paths::write_atomic(&paths.token_file(), b"machine-tok-proxy\n", true).unwrap();
     let site_state = mock_site(200, "eq_proxy_key");
     let (site_url, site_srv) =
         spawn_mock_site(|auth| assert!(auth.is_none()), Arc::clone(&site_state)).await;

@@ -351,7 +351,7 @@ pub(super) async fn cmd_link(args: LinkArgs) -> Result<()> {
             }
         }
         LocalHandoffMode::Replace => {
-            let cleared = clear_local_config_instances(&paths)?;
+            let cleared = clear_local_instances(&paths)?;
             if cleared > 0 {
                 println!("Cleared {cleared} local instance(s) from local.toml.");
             }

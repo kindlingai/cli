@@ -17,8 +17,10 @@ path = "src/bin/release_sign.rs"
 [dependencies]
 kindling-commands = { path = "../kindling-commands" }
 kindling-components = { path = "../kindling-components" }
-kindling-core = { path = "../kindling-core" }
+kindling-core.workspace = true
 kindling-daemon = { path = "../kindling-daemon" }
+kindling-local = { path = "../kindling-local" }
+kindling-release.workspace = true
 kindling-runtime = { path = "../kindling-runtime" }
 anyhow = "1"
 base64 = "0.22"

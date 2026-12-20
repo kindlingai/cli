@@ -4,8 +4,7 @@ use crate::components::{
 };
 use crate::guard::append_knob_flags;
 use crate::machine::{
-    MachineProbe, P2pEnv, apply_tesserax_env, detect_backend_native, fallback_native_probe,
-    probe_machine,
+    MachineProbe, apply_tesserax_env, detect_backend_native, fallback_native_probe, probe_machine,
 };
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{InstanceKnobs, MachineInventory};
@@ -20,7 +19,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
 use clap::{ArgAction, Args};
-use kindling_components::update::current_platform;
+use kindling_release::current_platform;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -1,6 +1,6 @@
 //! Host probes with Windows arms, run on every OS.
 
-use kindling_core::machine::{detect_backend_from_fs, disk_free_bytes, get_hostname};
+use kindling_local::machine::{detect_backend_from_fs, disk_free_bytes, get_hostname};
 use kindling_testkit::windows::tempfile_dir;
 
 #[test]

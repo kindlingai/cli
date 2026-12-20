@@ -31,8 +31,8 @@ use crate::guard::{
 use crate::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use crate::install_origin::detect_install_origin;
 use crate::link::{
-    ActiveLink, AdoptLocalInstance, archive_adopted_config, clear_local_config_instances,
-    link_with_token, run_device_link_flow, unlink_machine,
+    ActiveLink, AdoptLocalInstance, archive_adopted_config, clear_local_instances, link_with_token,
+    run_device_link_flow, unlink_machine,
 };
 #[cfg(unix)]
 use crate::loader::query_loader_catalog_sync;
@@ -49,8 +49,8 @@ use crate::local_state::{
 };
 use crate::logs;
 use crate::machine::{
-    MachineProbe, P2pEnv, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env,
-    detect_backend_native, fallback_native_probe, probe_machine, resolve_v2, v2_recipe_toml,
+    MachineProbe, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
+    fallback_native_probe, probe_machine, resolve_v2, v2_recipe_toml,
 };
 use crate::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -73,7 +73,7 @@ use crate::proto::{
     DesiredMentat, DesiredModelLoader, GIB, InstanceKnobs, InstanceReason, InstanceState,
     LocalStatus, UpdateSpec,
 };
-use crate::proxy::{IdleTracker, ProxyContext, run_proxy};
+use crate::proxy::{IdleTracker, daemon_proxy_context, run_proxy, with_donate};
 use crate::recipe::LIVE_WORKLOAD;
 use crate::recipe::{is_valid_model_name, parse_knobs};
 use crate::recipes_cli::{
@@ -94,7 +94,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use kindling_components::update::current_platform;
+use kindling_release::current_platform;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::fs;
@@ -565,16 +565,18 @@ async fn cmd_daemon_run(state_dir: Option<PathBuf>, tesserax: Option<PathBuf>) -
     loader.attach_mentat(Arc::clone(&mentat)).await;
     supervisor.attach_loader(Arc::clone(&loader)).await;
 
-    let proxy_ctx = ProxyContext::new(
-        paths.clone(),
-        probe.clone(),
-        tesserax_ver.clone(),
-        Arc::clone(&supervisor),
-        Arc::clone(&metrics),
-        Arc::clone(&active_link),
-        Arc::clone(&idle),
-    )
-    .with_donate(Arc::clone(&donate));
+    let proxy_ctx = with_donate(
+        daemon_proxy_context(
+            paths.clone(),
+            probe.clone(),
+            tesserax_ver.clone(),
+            Arc::clone(&supervisor),
+            Arc::clone(&metrics),
+            Arc::clone(&active_link),
+            Arc::clone(&idle),
+        ),
+        Arc::clone(&donate),
+    );
     let proxy_task = tokio::spawn(run_proxy(proxy_ctx, shutdown_rx.clone()));
 
     let control_ctx = ControlContext::new(

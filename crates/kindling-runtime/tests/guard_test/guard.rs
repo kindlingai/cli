@@ -1,5 +1,5 @@
-use kindling_core::paths::Paths;
 use kindling_core::proto::{DesiredInstance, DesiredState, InstanceReason, InstanceState};
+use kindling_local::paths::Paths;
 use kindling_runtime::guard::GIB;
 use kindling_runtime::supervisor::Supervisor;
 pub(crate) use kindling_testkit::guard::*;

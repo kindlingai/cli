@@ -9,7 +9,7 @@ use checks::{
 use kindling_components::components::{
     COMPONENT_REALMARK, read_component_current_version, verify_components,
 };
-use kindling_core::paths::{InstallMode, Paths};
+use kindling_local::paths::{InstallMode, Paths};
 use kindling_testkit::temp_state_dir;
 use serde_json::Value;
 use std::fs;

@@ -375,7 +375,7 @@ impl<D: LendDocker> LendManager<D> {
             for spec in desired.sessions {
                 if let Some(port) = self.session_port(&spec.id) {
                     tunnels.entry(spec.id.clone()).or_insert_with(|| {
-                        tokio::spawn(crate::lend_tunnel::run_tunnel(
+                        tokio::spawn(kindling_tunnel::run_tunnel(
                             desired.relay_url.clone(),
                             spec.id,
                             spec.label,

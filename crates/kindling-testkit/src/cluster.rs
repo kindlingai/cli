@@ -16,7 +16,7 @@ use kindling::proto::{
     ApiKeyEntry, ClusterSpec, DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs,
     RouterRoute, RouterSpec, SyncRequest, SyncResponse,
 };
-use kindling::proxy::{IdleTracker, ProxyBody, ProxyContext};
+use kindling::proxy::{IdleTracker, ProxyBody, ProxyContext, daemon_proxy_context};
 use kindling::supervisor::Supervisor;
 use kindling::sync::run_control_loop;
 use reqwest::Client;
@@ -73,7 +73,7 @@ fn fake_probe() -> kindling::machine::MachineProbe {
     .unwrap()
 }
 
-pub fn make_recipe(name: &str) -> String {
+fn make_recipe(name: &str) -> String {
     format!(
         r#"name = "{name}"
 about = "Test recipe for {name}"
@@ -171,7 +171,7 @@ pub fn make_test_ctx(prefix: &str, tesserax: PathBuf) -> (PathBuf, ProxyContext)
     );
     let active_link: ActiveLink = Arc::new(RwLock::new(None));
     let idle = IdleTracker::new();
-    let ctx = ProxyContext::new(
+    let ctx = daemon_proxy_context(
         paths,
         fake_probe(),
         "0.6.11".to_string(),
@@ -399,9 +399,7 @@ pub async fn set_realtime(
     key_entry: &ApiKeyEntry,
     realtime: bool,
 ) {
-    ctx.status
-        .as_ref()
-        .unwrap()
+    kindling::proxy::daemon_status(ctx)
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
@@ -427,10 +425,7 @@ pub async fn start_remote(ctx_b: &ProxyContext, port_b: u16, fleet_key: &str) {
     };
 
     // Daemon B: LAN mode with key_fleet and running `remote-llm`.
-    ctx_b
-        .status
-        .as_ref()
-        .unwrap()
+    kindling::proxy::daemon_status(ctx_b)
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {

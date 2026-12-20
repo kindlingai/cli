@@ -105,7 +105,7 @@ pub fn weights_file(value: &str) -> String {
 #[cfg(unix)]
 pub fn engine_keys(bin: &Path, json: &str) {
     std::fs::write(bin, format!("#!/bin/sh\necho '{json}'\n")).unwrap();
-    kindling_core::paths::set_mode(bin, 0o700).unwrap();
+    kindling_local::paths::set_mode(bin, 0o700).unwrap();
 }
 
 pub const RECIPE_KEYS: &str = r#"{"schema":1,"recipe":{"remote_allow":["brand_new"],"remote_checked":[],"remote_extra":["novel"]}}"#;

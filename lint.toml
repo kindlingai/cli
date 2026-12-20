@@ -30,31 +30,15 @@ max_module_test_percent = 25
 max_crate_test_percent = 15
 crate_test_limits = [
     { path = "crates/kindling-app/", max = 30, reason = "Measured 30 with the end-to-end suites. Target 15." },
-    { path = "crates/kindling-core/", max = 23, reason = "Measured 23 after test consolidation. Target 15." },
-    { path = "crates/kindling-daemon/", max = 46, reason = "Measured 46 with the proxy and sync suites. Target 15." },
-    { path = "crates/kindling-runtime/", max = 26, reason = "Measured 26 with the supervisor suites. Target 15." },
+    { path = "crates/kindling-commands/", max = 24, reason = "Measured 23 with recipe_validator_test moved from kindling-core. Target 15." },
+    { path = "crates/kindling-components/", max = 18, reason = "Measured 17 after shared release and net code moved to kindling-common. Target 15." },
+    { path = "crates/kindling-daemon/", max = 72, reason = "Measured 70 after proxy moved to kindling-common. Target 15." },
+    { path = "crates/kindling-local/", max = 30, reason = "Measured with the local state and host suites. Target 15." },
+    { path = "crates/kindling-runtime/", max = 30, reason = "Measured with the supervisor suites. Target 15." },
 ]
 
 # Twin types the crate split exposed. Merge them later.
-allowed_type_copies = [
-    ["crates/kindling-core/src/machine.rs::MachineProbe", "crates/kindling-commands/src/bench_cli.rs::BenchMachine"],
-    ["crates/kindling-core/src/proto.rs::DeviceCodeResponse", "crates/kindling-app/src/auth_cli.rs::CliDeviceCodeResponse"],
-    ["crates/kindling-core/src/proto.rs::LoaderState", "crates/kindling-components/src/mentat.rs::MentatState"],
-    ["crates/kindling-core/src/proto.rs::NetInterface", "crates/kindling-components/src/net.rs::Interface"],
-]
-
-# Public items that only another repository names.
-external_api = [
-    { item = "crates/kindling-core/src/gpu.rs::OwnPidGpuProbe", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "crates/kindling-daemon/src/proxy.rs::DEFAULT_MAX_MULTIPART_BODY_BYTES", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "crates/kindling-runtime/src/donate.rs::SystemDonateClock", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "crates/kindling-runtime/src/guard.rs::CGROUP_EXTRA_BYTES", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "crates/kindling-runtime/src/guard.rs::knob_args", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "crates/kindling-runtime/src/guard.rs::mentat_cluster_args", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "crates/kindling-runtime/src/lend_tunnel.rs::run_tunnel", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "src/lib.rs::surface", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-    { item = "src/lib.rs::lend_tunnel", reason = "Used by the Kubernetes operator (kindlingai/kindling-operator)." },
-]
+allowed_type_copies = []
 
 # Near-copy check: window lines, spacing and the cosine that fails.
 similar_window = 20
@@ -80,7 +64,6 @@ file_types = [
 
 # Test files whose timing is the point: speed assertions, clock inputs.
 timing_exempt = [
-    "crates/kindling-daemon/src/proxy/proxy_test",
     "tests/campfire_phase6_test/",
     "crates/kindling-daemon/tests/donate_and_loader_test/",
     "crates/kindling-components/tests/fake_tesserax/",

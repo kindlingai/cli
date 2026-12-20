@@ -4,12 +4,14 @@ use http::{Method, Request};
 use http_body_util::{BodyExt, Full};
 use kindling_core::machine::parse_machine_json;
 use kindling_core::metrics::MetricsStore;
-use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::{
     ApiKeyEntry, DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs,
 };
 use kindling_daemon::link::ActiveLink;
-use kindling_daemon::proxy::{IdleTracker, ProxyBody, ProxyContext, handle_request, run_proxy};
+use kindling_daemon::proxy::{
+    IdleTracker, ProxyBody, ProxyContext, daemon_proxy_context, handle_request, run_proxy,
+};
+use kindling_local::paths::{InstallMode, Paths};
 use kindling_runtime::guard::{DiskReader, GIB};
 use kindling_runtime::supervisor::Supervisor;
 use reqwest::Client;
@@ -64,7 +66,7 @@ pub fn make_test_ctx(prefix: &str, tesserax: PathBuf) -> (PathBuf, ProxyContext)
     );
     let active_link: ActiveLink = Arc::new(RwLock::new(None));
     let idle = IdleTracker::new();
-    let ctx = ProxyContext::new(
+    let ctx = daemon_proxy_context(
         paths,
         probe,
         "0.6.7".to_string(),
@@ -131,9 +133,7 @@ pub async fn configure_proxy(
     keys: Vec<ApiKeyEntry>,
     instances: Vec<DesiredInstance>,
 ) {
-    ctx.status
-        .as_ref()
-        .unwrap()
+    kindling_daemon::proxy::daemon_status(ctx)
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {

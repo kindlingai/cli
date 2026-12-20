@@ -13,12 +13,12 @@ use kindling_components::net::Interface;
 use kindling_core::gpu::GpuProbe;
 use kindling_core::machine::{MachineProbe, is_supported_backend};
 use kindling_core::metrics::MetricsStore;
-use kindling_core::paths::{InstallMode, Paths};
 use kindling_core::proto::{
     DesiredDonate, DesiredInstance, DesiredModelLoader, InstanceKnobs, MachineInventory,
 };
 use kindling_daemon::link::ActiveLink;
-use kindling_daemon::proxy::{IdleTracker, ProxyContext, run_proxy};
+use kindling_daemon::proxy::{IdleTracker, daemon_proxy_context, run_proxy, with_donate};
+use kindling_local::paths::{InstallMode, Paths};
 use kindling_runtime::donate::{
     ComponentResolver, DonateClock, DonateGate, DonateIdle, DonateManager,
     DonateSupervisorSnapshot, DonateSupervisorView, DonateTimings,
@@ -513,16 +513,18 @@ pub async fn start_proxy(
 ) -> tokio::task::JoinHandle<()> {
     // Start proxy with donate attached.
     let active_link: ActiveLink = Arc::new(RwLock::new(None));
-    let ctx = ProxyContext::new(
-        paths.clone(),
-        probe,
-        "0.6.11".to_string(),
-        Arc::clone(supervisor),
-        Arc::clone(metrics),
-        active_link,
-        Arc::clone(idle_real),
-    )
-    .with_donate(Arc::clone(donate));
+    let ctx = with_donate(
+        daemon_proxy_context(
+            paths.clone(),
+            probe,
+            "0.6.11".to_string(),
+            Arc::clone(supervisor),
+            Arc::clone(metrics),
+            active_link,
+            Arc::clone(idle_real),
+        ),
+        Arc::clone(donate),
+    );
     let proxy_task = tokio::spawn(run_proxy(ctx, shutdown_rx.clone()));
     let _ = tokio::time::timeout(Duration::from_secs(3), async {
         while !paths.port_file().exists() {

@@ -17,7 +17,7 @@ async fn sync_reprobes_free() {
     let _ = fs::remove_dir_all(&state_dir);
 }
 
-use kindling_core::paths::Paths;
+use kindling_local::paths::Paths;
 use kindling_runtime::guard::GIB;
 pub async fn check_reprobe(
     free_file: &std::path::Path,

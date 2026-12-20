@@ -2,29 +2,6 @@ use super::*;
 use kindling_testkit::catalog::peer_routes;
 
 #[test]
-fn inventory_skips_local() {
-    assert!(!is_inventory_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
-    assert!(!is_inventory_ipv4(Ipv4Addr::new(169, 254, 3, 4)));
-    assert!(is_inventory_ipv4(Ipv4Addr::new(192, 168, 1, 5)));
-}
-
-#[test]
-fn parse_memlock_limits_output() {
-    let unlimited = "\
-Limit                     Soft Limit           Hard Limit           Units     
-Max cpu time              unlimited            unlimited            seconds   
-Max locked memory         unlimited            unlimited            bytes     
-";
-    assert!(parse_proc_limits_memlock(unlimited));
-
-    let capped = "\
-Limit                     Soft Limit           Hard Limit           Units     
-Max locked memory         65536                65536                bytes     
-";
-    assert!(!parse_proc_limits_memlock(capped));
-}
-
-#[test]
 fn cidr_router_filtering() {
     let ifaces = vec![Interface {
         name: "eth0".to_string(),

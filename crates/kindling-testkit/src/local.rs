@@ -1,9 +1,7 @@
 use crate::commands::sample_recipe;
 pub use crate::commands::temp_paths;
-use kindling_core::{
-    local_state::*,
-    proto::{GIB, InstanceKnobs},
-};
+use kindling_core::proto::{GIB, InstanceKnobs};
+use kindling_local::local_state::*;
 
 pub fn instance(id: &str, name: &str, workload: &str) -> LocalInstance {
     LocalInstance {

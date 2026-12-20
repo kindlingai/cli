@@ -6,8 +6,8 @@ use kindling_components::{
     components::{COMPONENT_TESSERAX, read_component_current_version},
     resolve_installed_tesserax_version,
 };
-use kindling_core::install_origin::{HOMEBREW_UPGRADE_CMD, InstallOrigin, NPM_UPGRADE_CMD};
 use kindling_daemon::proxy::IdleTracker;
+use kindling_local::install_origin::{HOMEBREW_UPGRADE_CMD, InstallOrigin, NPM_UPGRADE_CMD};
 use kindling_testkit::commands::update::*;
 use std::{
     fs,
@@ -19,7 +19,7 @@ use tokio::sync::watch;
 
 mod updates_test;
 
-use kindling_core::paths::Paths;
+use kindling_local::paths::Paths;
 
 async fn expect_restart(mut watcher: EngineWatcher) {
     if let Some(busy_guard) = watcher.busy.take() {

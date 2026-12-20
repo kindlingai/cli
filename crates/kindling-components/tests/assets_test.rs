@@ -1,7 +1,5 @@
-use kindling_components::{
-    components::*,
-    update::{ReleaseKeyring, derive_mldsa87_pubkey},
-};
+use kindling_components::components::*;
+use kindling_release::{ReleaseKeyring, derive_mldsa87_pubkey};
 use kindling_testkit::{assets::*, serve_routes};
 use reqwest::Client;
 use std::fs;
@@ -249,7 +247,7 @@ async fn accepts_mldsa87_signatures() {
     let _ = fs::remove_dir_all(root);
 }
 
-use kindling_core::paths::Paths;
+use kindling_local::paths::Paths;
 use std::path::Path;
 pub fn assert_binary(path: &Path, expected: &[u8]) {
     assert_eq!(fs::read(path).unwrap(), expected, "{path:?}");

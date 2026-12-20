@@ -1,6 +1,6 @@
 use crate::donate::DonateManager;
 use crate::loader::loader_model_name;
-use crate::machine::{MachineProbe, P2pEnv, apply_tesserax_env, probe_machine};
+use crate::machine::{MachineProbe, apply_tesserax_env, p2p_env_from_paths, probe_machine};
 use crate::paths::{InstallMode, Paths};
 use crate::proto::{
     ClusterSpec, DesiredInstance, InstanceKnobs, InstanceReason, MentatClusterSpec,
@@ -8,6 +8,11 @@ use crate::proto::{
 use crate::recipe::validate_recipe;
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
+pub use kindling_core::guard::{
+    DiskReader, GIB, MemoryReader, SysinfoMemoryReader, effective_free_bytes,
+    effective_headroom_bytes,
+};
+pub(crate) use kindling_core::guard::{StatvfsDiskReader, knob_args, mentat_cluster_args};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -17,11 +22,8 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::watch;
 
-pub const GIB: u64 = 1u64 << 30;
 const DISK_HEADROOM_BYTES: u64 = 5 * GIB;
 const SIZE_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
-// The operator uses this budget and both argument builders.
-pub const CGROUP_EXTRA_BYTES: u64 = 2 * GIB;
 pub(crate) const INSTANCE_OOM_SCORE_ADJ: i32 = 800;
 pub(crate) const DONATE_OOM_SCORE_ADJ: i32 = 900;
 pub const METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES: u64 = 512 * (1u64 << 20);
@@ -29,30 +31,6 @@ const WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
 const WATCHDOG_SAMPLES: u32 = 3;
 const WATCHDOG_STOP_GRACE: Duration = Duration::from_secs(10);
 pub(crate) const WEIGHTS_SCAN_INTERVAL: Duration = Duration::from_secs(300);
-
-pub trait MemoryReader: Send + Sync {
-    fn host_available_bytes(&self) -> u64;
-}
-
-pub struct SysinfoMemoryReader;
-
-impl MemoryReader for SysinfoMemoryReader {
-    fn host_available_bytes(&self) -> u64 {
-        crate::machine::host_available_bytes()
-    }
-}
-
-pub trait DiskReader: Send + Sync {
-    fn disk_free_bytes(&self, path: &Path) -> u64;
-}
-
-pub(crate) struct StatvfsDiskReader;
-
-impl DiskReader for StatvfsDiskReader {
-    fn disk_free_bytes(&self, path: &Path) -> u64 {
-        crate::machine::disk_free_bytes(path)
-    }
-}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TesseraxSizeDevice {
@@ -118,53 +96,6 @@ pub(crate) fn append_recipe_args(cmd: &mut Command, dir: &Path, profile: Option<
     if let Some(p) = profile {
         cmd.arg("--profile").arg(p);
     }
-}
-
-pub fn knob_args(knobs: &InstanceKnobs) -> Vec<String> {
-    let mut args = Vec::new();
-    if let Some(max_len) = knobs.max_model_len {
-        args.extend(["--max-model-len".into(), max_len.to_string()]);
-    }
-    if let Some(slots) = knobs.slots {
-        args.extend(["--slots".into(), slots.to_string()]);
-    }
-    if let Some(name) = &knobs.served_model_name {
-        args.extend(["--served-model-name".into(), name.clone()]);
-    }
-    if let Some(kv) = knobs.kv_cache_tokens {
-        args.extend(["--kv-cache-tokens".into(), kv.to_string()]);
-    }
-    if let Some(effort) = &knobs.default_reasoning_effort {
-        args.extend(["--default-reasoning-effort".into(), effort.clone()]);
-    }
-    args
-}
-
-pub fn mentat_cluster_args(
-    addr: &str,
-    group: &str,
-    ranks: u32,
-    head: &str,
-    shape: &str,
-    peer_port: u16,
-) -> Vec<String> {
-    let mut args = vec![
-        "--mentat".into(),
-        addr.into(),
-        "--group".into(),
-        group.into(),
-        "--ranks".into(),
-        ranks.to_string(),
-    ];
-    for (flag, value) in [("--head", head.trim()), ("--mentat-shape", shape.trim())] {
-        if !value.is_empty() {
-            args.extend([flag.into(), value.into()]);
-        }
-    }
-    if peer_port > 0 {
-        args.extend(["--peer-port".into(), peer_port.to_string()]);
-    }
-    args
 }
 
 /// Minimum `tesserax` version that supports native `--mentat` cluster convergence.
@@ -273,7 +204,7 @@ pub async fn probe_size(
         paths,
         budget_bytes,
         None,
-        P2pEnv::from_paths(paths, false, false),
+        p2p_env_from_paths(paths, false, false),
     );
 
     // A hung engine must not hold the reconcile lock.
@@ -311,38 +242,6 @@ fn budget_fits(
         .saturating_add(budget_bytes)
         .saturating_add(headroom_bytes)
         <= total_bytes
-}
-
-/// Headroom minus Metal's built-in OS reserve, avoiding double counting.
-pub fn effective_headroom_bytes(headroom_bytes: u64, probe: &MachineProbe) -> u64 {
-    if probe.inventory.backend == "metal" {
-        let os_reserved = probe
-            .inventory
-            .host_memory_bytes
-            .saturating_sub(probe.inventory.device_memory_bytes);
-        headroom_bytes.saturating_sub(os_reserved)
-    } else {
-        headroom_bytes
-    }
-}
-
-/// Free memory for check (c): docs/internals.md#live-free-memory
-pub fn effective_free_bytes(probe: &MachineProbe) -> u64 {
-    // Unified non-Metal: the lower of device and host free.
-    if probe.inventory.shares_host_memory && probe.inventory.backend != "metal" {
-        match probe.device_free_bytes {
-            Some(df) => df.min(probe.host_available_bytes),
-            None => probe.host_available_bytes,
-        }
-    } else if probe.inventory.shares_host_memory {
-        probe
-            .device_free_bytes
-            .unwrap_or(probe.host_available_bytes)
-    } else {
-        probe
-            .device_free_bytes
-            .unwrap_or(probe.inventory.device_memory_bytes)
-    }
 }
 
 /// Maximum need for new instances passing checks (a) and (c).

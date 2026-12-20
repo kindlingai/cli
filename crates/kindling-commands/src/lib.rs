@@ -14,6 +14,7 @@ use kindling_components::{
     DAEMON_VERSION, components, loader, net, resolve_bin_with, resolve_installed_tesserax_version,
     tesserax_version,
 };
-use kindling_core::{install_origin, local_state, machine, paths, portal_url, proto, recipe};
+use kindling_core::{portal_url, proto, recipe};
 use kindling_daemon::{link, proxy};
+use kindling_local::{install_origin, local_state, machine, paths};
 use kindling_runtime::{guard, supervisor};

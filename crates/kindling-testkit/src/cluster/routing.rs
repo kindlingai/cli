@@ -1,10 +1,7 @@
 use super::*;
 pub async fn set_routes(ctx_a: &ProxyContext, port_a: u16, port_b: u16, fleet_key: &str) {
     // A: loopback, one local LLM, routes to B and off-LAN.
-    ctx_a
-        .status
-        .as_ref()
-        .unwrap()
+    kindling::proxy::daemon_status(ctx_a)
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
@@ -41,10 +38,7 @@ pub async fn set_routes(ctx_a: &ProxyContext, port_a: u16, port_b: u16, fleet_ke
 
 pub async fn remove_local(ctx_a: &ProxyContext, port_a: u16, port_b: u16, fleet_key: &str) {
     // No local candidates + X-Kindling-Forwarded: 503, never forwarded.
-    ctx_a
-        .status
-        .as_ref()
-        .unwrap()
+    kindling::proxy::daemon_status(ctx_a)
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {
@@ -71,9 +65,7 @@ pub async fn remove_local(ctx_a: &ProxyContext, port_a: u16, port_b: u16, fleet_
 }
 
 pub async fn set_playground(ctx: &ProxyContext, bind: &str, playground: bool) {
-    ctx.status
-        .as_ref()
-        .unwrap()
+    kindling::proxy::daemon_status(ctx)
         .supervisor
         .apply_desired(DesiredState {
             settings: DesiredSettings {

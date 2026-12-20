@@ -1,7 +1,7 @@
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use kindling_commands::uninstall::{HostEnv, Platform};
-use kindling_core::paths::{InstallMode, KINDLING_BIN, Paths};
+use kindling_local::paths::{InstallMode, KINDLING_BIN, Paths};
 use std::fs;
 use std::path::PathBuf;
 

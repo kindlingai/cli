@@ -20,7 +20,7 @@ use kindling_core::machine::parse_machine_json;
 
 use kindling_core::metrics::MetricsStore;
 
-use kindling_core::paths::{InstallMode, Paths};
+use kindling_local::paths::{InstallMode, Paths};
 
 use kindling_core::proto::{
     DesiredInstance, DesiredSettings, DesiredState, SyncRequest, SyncResponse,
@@ -28,7 +28,7 @@ use kindling_core::proto::{
 
 use kindling_daemon::link::ActiveLink;
 
-use kindling_daemon::proxy::{IdleTracker, ProxyContext, run_proxy};
+use kindling_daemon::proxy::{IdleTracker, daemon_proxy_context, run_proxy};
 
 use kindling_daemon::sync::run_control_loop;
 
@@ -163,7 +163,7 @@ fn spawn_proxy(
     link: ActiveLink,
     shutdown: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    let ctx = ProxyContext::new(
+    let ctx = daemon_proxy_context(
         paths.clone(),
         probe,
         version.to_string(),

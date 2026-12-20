@@ -8,11 +8,11 @@ use kindling_commands::control::{ControlContext, is_socket_reachable, run_contro
 use kindling_core::{
     machine::MachineProbe,
     metrics::MetricsStore,
-    paths::{InstallMode, Paths, write_atomic},
     proto::{
         DesiredInstance, DesiredState, GIB, InstanceKnobs, MachineInventory, PersistedDesired,
     },
 };
+use kindling_local::paths::{InstallMode, Paths, write_atomic};
 use kindling_runtime::supervisor::Supervisor;
 use std::{
     fs,

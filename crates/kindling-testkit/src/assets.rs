@@ -3,8 +3,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signer, SigningKey};
 use flate2::{Compression, write::GzEncoder};
-use kindling_components::{components::*, update::ReleaseKeyring};
-use kindling_core::paths::{InstallMode, Paths};
+use kindling_components::components::*;
+use kindling_local::paths::{InstallMode, Paths};
+use kindling_release::ReleaseKeyring;
 use reqwest::Client;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
@@ -267,14 +268,14 @@ pub async fn pq_channel(seed: &[u8; 32], payload: &[u8]) -> (String, tokio::task
         assets,
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-    let manifest_sig = kindling_components::update::sign_manifest_mldsa87(seed, &manifest_bytes);
+    let manifest_sig = kindling_release::sign_manifest_mldsa87(seed, &manifest_bytes);
 
     let ptr_bytes = serde_json::to_vec(&ComponentChannelPointer {
         name: COMPONENT_TESSERAX.to_string(),
         version: "0.7.0".to_string(),
     })
     .unwrap();
-    let ptr_sig = kindling_components::update::sign_manifest_mldsa87(seed, &ptr_bytes);
+    let ptr_sig = kindling_release::sign_manifest_mldsa87(seed, &ptr_bytes);
 
     let mut routes = BTreeMap::new();
     routes.insert("/dl/components/tesserax/stable.json".to_string(), ptr_bytes);
@@ -371,14 +372,14 @@ pub fn write_exec(path: PathBuf) -> PathBuf {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(&path, b"#!/bin/sh\necho ok\n").unwrap();
-    kindling_core::paths::set_mode(&path, 0o755).unwrap();
+    kindling_local::paths::set_mode(&path, 0o755).unwrap();
     path
 }
 
 pub fn engine_file(paths: &Paths, version: &str) -> PathBuf {
     let bin = paths
         .component_version_dir("tesserax", version)
-        .join(kindling_core::paths::TESSERAX_BIN);
+        .join(kindling_local::paths::TESSERAX_BIN);
     write_exec(bin)
 }
 

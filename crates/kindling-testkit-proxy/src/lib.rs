@@ -28,7 +28,7 @@ use tokio::{
     sync::watch,
 };
 
-pub fn full_body(bytes: Bytes) -> ProxyBody {
+fn full_body(bytes: Bytes) -> ProxyBody {
     Full::new(bytes).map_err(|never| match never {}).boxed()
 }
 

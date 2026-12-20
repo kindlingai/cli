@@ -1,4 +1,4 @@
-use kindling_core::machine::{gb_to_bytes, parse_machine_json};
+use kindling_local::machine::{gb_to_bytes, parse_machine_json};
 use kindling_testkit::fake_tesserax_bin;
 use std::process::Command;
 #[test]

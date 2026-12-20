@@ -1,10 +1,10 @@
 use kindling_components::loader::{LoaderCatalog, LoaderManager, loader_model_name};
-use kindling_core::machine::{P2pEnv, apply_tesserax_env};
-use kindling_core::paths::Paths;
 use kindling_core::proto::{
     DesiredDonate, DesiredInstance, DesiredModelLoader, DesiredState, DonateHours, DonateState,
     LoaderState,
 };
+use kindling_local::machine::{P2pEnv, apply_tesserax_env};
+use kindling_local::paths::Paths;
 use kindling_runtime::donate::{
     DonateClock, DonateGate, DonateIdle, DonateManager, DonateSupervisorView, GateSpec,
 };

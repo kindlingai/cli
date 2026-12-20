@@ -63,7 +63,7 @@ pub fn kindling_bin() -> &'static str {
                     .parent()
                     .and_then(Path::parent)
                     .expect("locate Cargo profile directory");
-                profile.join(kindling_core::paths::KINDLING_BIN)
+                profile.join(kindling_local::paths::KINDLING_BIN)
             })
     })
     .to_str()

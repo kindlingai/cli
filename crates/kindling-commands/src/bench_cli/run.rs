@@ -92,7 +92,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 &paths,
                 None,
                 None,
-                P2pEnv::from_paths(&paths, false, false),
+                crate::machine::p2p_env_from_paths(&paths, false, false),
             );
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())

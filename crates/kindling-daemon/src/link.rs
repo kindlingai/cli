@@ -202,7 +202,7 @@ pub fn archive_adopted_config(paths: &Paths) -> Result<bool> {
 }
 
 /// Clears `local.toml` instances for `link --replace`.
-pub fn clear_local_config_instances(paths: &Paths) -> Result<usize> {
+pub fn clear_local_instances(paths: &Paths) -> Result<usize> {
     let Some(mut cfg) = load_local_config(paths)? else {
         return Ok(0);
     };
