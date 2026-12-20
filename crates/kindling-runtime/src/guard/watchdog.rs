@@ -187,7 +187,7 @@ pub(crate) fn apply_linux_isolation(
         return None;
     }
 
-    let limit = budget_bytes.saturating_add(CGROUP_EXTRA_BYTES);
+    let limit = budget_bytes.saturating_add(kindling_core::guard::CGROUP_EXTRA_BYTES);
     if let Err(err) = fs::write(child_dir.join("memory.max"), limit.to_string()) {
         eprintln!(
             "kindling: failed to set memory.max on {}: {err}",
