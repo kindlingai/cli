@@ -1,0 +1,914 @@
+{
+  "args": [],
+  "commands": [
+    {
+      "args": [
+        "<model>",
+        "<prompt>",
+        "--host",
+        "--port",
+        "--profile",
+        "--variant",
+        "--knobs",
+        "--max-model-len",
+        "--slots",
+        "--kv-cache-tokens",
+        "--name",
+        "--default-reasoning-effort",
+        "--repo",
+        "--ref",
+        "--no-p2p",
+        "--p2p-seed",
+        "--state-dir",
+        "--tesserax"
+      ],
+      "commands": [],
+      "name": "run"
+    },
+    {
+      "args": [
+        "<model> (required)",
+        "-d, --detach",
+        "--host",
+        "--port",
+        "--profile",
+        "--knobs",
+        "--max-model-len",
+        "--slots",
+        "--kv-cache-tokens",
+        "--name",
+        "--default-reasoning-effort",
+        "--budget-gb",
+        "--repo",
+        "--ref",
+        "--no-p2p",
+        "--p2p-seed",
+        "--state-dir",
+        "--tesserax"
+      ],
+      "commands": [],
+      "name": "serve"
+    },
+    {
+      "args": [
+        "--json",
+        "--state-dir"
+      ],
+      "commands": [],
+      "name": "status"
+    },
+    {
+      "args": [
+        "<target>",
+        "--all",
+        "--state-dir"
+      ],
+      "commands": [],
+      "name": "stop"
+    },
+    {
+      "args": [
+        "<target>",
+        "-n, --lines",
+        "-f, --follow",
+        "--state-dir"
+      ],
+      "commands": [],
+      "name": "logs"
+    },
+    {
+      "args": [],
+      "commands": [
+        {
+          "args": [
+            "--hardware",
+            "--backend",
+            "--arch",
+            "--model",
+            "--all",
+            "--json",
+            "--repo",
+            "--ref",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "list"
+        },
+        {
+          "args": [
+            "<id> (required)",
+            "--json",
+            "--repo",
+            "--ref",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "show"
+        },
+        {
+          "args": [
+            "<id> (required)",
+            "<dir>",
+            "--out",
+            "--history",
+            "--repo",
+            "--ref",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "fetch"
+        },
+        {
+          "args": [
+            "<target> (required)",
+            "--profile",
+            "--json",
+            "--repo",
+            "--ref",
+            "--state-dir",
+            "--tesserax"
+          ],
+          "commands": [],
+          "name": "size"
+        },
+        {
+          "args": [
+            "<path> (required)"
+          ],
+          "commands": [],
+          "name": "check"
+        },
+        {
+          "args": [
+            "<target>",
+            "--url",
+            "--model",
+            "--api-key-env",
+            "--profile",
+            "--knobs",
+            "--max-model-len",
+            "--slots",
+            "--kv-cache-tokens",
+            "--name",
+            "--default-reasoning-effort",
+            "--repo",
+            "--ref",
+            "--tesserax",
+            "--state-dir",
+            "--probe",
+            "--probe-only",
+            "--lanes",
+            "--tasks",
+            "--repeats",
+            "--warmup-tasks",
+            "--history-words",
+            "--context-window",
+            "--max-server-context",
+            "--extra-body",
+            "--strict",
+            "--timeout",
+            "--realmark",
+            "--realmark-version",
+            "--python",
+            "--realmark-arg",
+            "--json",
+            "--out",
+            "--telemetry-out",
+            "--card-out"
+          ],
+          "commands": [],
+          "name": "bench"
+        }
+      ],
+      "name": "recipes"
+    },
+    {
+      "args": [],
+      "commands": [
+        {
+          "args": [
+            "--json",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "ls"
+        },
+        {
+          "args": [
+            "<target> (required)",
+            "--repo",
+            "--ref",
+            "--no-p2p",
+            "--p2p-seed",
+            "--state-dir",
+            "--tesserax"
+          ],
+          "commands": [],
+          "name": "pull"
+        },
+        {
+          "args": [
+            "<repo> (required)",
+            "--force",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "rm"
+        },
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "--token",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "set"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            },
+            {
+              "args": [
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "clear"
+            }
+          ],
+          "name": "hf-token"
+        },
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "<path> (required)",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "set"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            },
+            {
+              "args": [
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "clear"
+            }
+          ],
+          "name": "weights-dir"
+        }
+      ],
+      "name": "models"
+    },
+    {
+      "args": [
+        "<target>",
+        "--url",
+        "--model",
+        "--api-key-env",
+        "--profile",
+        "--knobs",
+        "--max-model-len",
+        "--slots",
+        "--kv-cache-tokens",
+        "--name",
+        "--default-reasoning-effort",
+        "--repo",
+        "--ref",
+        "--tesserax",
+        "--state-dir",
+        "--probe",
+        "--probe-only",
+        "--lanes",
+        "--tasks",
+        "--repeats",
+        "--warmup-tasks",
+        "--history-words",
+        "--context-window",
+        "--max-server-context",
+        "--extra-body",
+        "--strict",
+        "--timeout",
+        "--realmark",
+        "--realmark-version",
+        "--python",
+        "--realmark-arg",
+        "--json",
+        "--out",
+        "--telemetry-out",
+        "--card-out"
+      ],
+      "commands": [],
+      "name": "bench"
+    },
+    {
+      "args": [],
+      "commands": [
+        {
+          "args": [
+            "--device",
+            "--token",
+            "--portal"
+          ],
+          "commands": [],
+          "name": "login"
+        },
+        {
+          "args": [
+            "--machine",
+            "--all",
+            "--portal",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "logout"
+        },
+        {
+          "args": [
+            "--json",
+            "--portal",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "whoami"
+        },
+        {
+          "args": [
+            "--adopt",
+            "--replace",
+            "--name",
+            "--code",
+            "--portal",
+            "--state-dir",
+            "--tesserax"
+          ],
+          "commands": [],
+          "name": "link"
+        },
+        {
+          "args": [
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "unlink"
+        }
+      ],
+      "name": "auth"
+    },
+    {
+      "args": [
+        "--watch",
+        "--job",
+        "--cache-gb",
+        "--shared-hess-cache",
+        "--pause-on",
+        "--pause-idle",
+        "--vram-mb",
+        "--url",
+        "--key-file",
+        "--backend",
+        "--encoder-version",
+        "--exlr8enc",
+        "--state-dir"
+      ],
+      "commands": [
+        {
+          "args": [
+            "--watch",
+            "--job",
+            "--cache-gb",
+            "--shared-hess-cache",
+            "--pause-on",
+            "--pause-idle",
+            "--vram-mb",
+            "--url",
+            "--key-file",
+            "--backend",
+            "--encoder-version",
+            "--exlr8enc",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "encode"
+        },
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "--pct",
+                "--hours",
+                "--cache-gb",
+                "--url",
+                "--key-file",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "on"
+            },
+            {
+              "args": [
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "off"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            }
+          ],
+          "name": "donate"
+        },
+        {
+          "args": [
+            "--json",
+            "--url",
+            "--key-file",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "status"
+        },
+        {
+          "args": [
+            "--probe",
+            "--json",
+            "--watch",
+            "--once",
+            "--executor",
+            "--backend",
+            "--gpu",
+            "--suites",
+            "--pause-on",
+            "--pause-idle",
+            "--busy-sustain",
+            "--poll-secs",
+            "--heartbeat-secs",
+            "--job-timeout-secs",
+            "--on-error",
+            "--no-default-watch",
+            "--url",
+            "--key-file",
+            "--cache-dir",
+            "--k8s-namespace",
+            "--k8s-node",
+            "--k8s-gpu-resource",
+            "--k8s-image-pull-secret",
+            "--k8s-toleration-key",
+            "--k8s-cpu-limit",
+            "--k8s-mem-limit",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "hw"
+        }
+      ],
+      "name": "campfire"
+    },
+    {
+      "args": [
+        "--json",
+        "--model",
+        "--state-dir",
+        "--tesserax"
+      ],
+      "commands": [],
+      "name": "doctor"
+    },
+    {
+      "args": [],
+      "commands": [
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "on"
+            },
+            {
+              "args": [
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "off"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            }
+          ],
+          "name": "lend"
+        },
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            },
+            {
+              "args": [
+                "<targets>",
+                "--backend",
+                "--channel",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "install"
+            },
+            {
+              "args": [
+                "<targets>",
+                "--backend",
+                "--channel",
+                "--check",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "update"
+            },
+            {
+              "args": [
+                "--keep",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "prune"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "verify"
+            },
+            {
+              "args": [
+                "--out (required)",
+                "--platform",
+                "--backend",
+                "--online",
+                "--channel",
+                "--state-dir",
+                "<targets>"
+              ],
+              "commands": [],
+              "name": "export"
+            },
+            {
+              "args": [
+                "<archive> (required)",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "import"
+            }
+          ],
+          "name": "components"
+        },
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "--state-dir",
+                "--tesserax"
+              ],
+              "commands": [],
+              "name": "run"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            },
+            {
+              "args": [
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "stop"
+            }
+          ],
+          "name": "daemon"
+        },
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "--bind",
+                "--port",
+                "--http-port",
+                "--router-port",
+                "--universe",
+                "--peers",
+                "--version",
+                "--force",
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "init"
+            },
+            {
+              "args": [
+                "--bind",
+                "--port",
+                "--http-port",
+                "--peers",
+                "--secret-file",
+                "--universe",
+                "--version",
+                "--mentat-bin",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "up"
+            },
+            {
+              "args": [
+                "--purge-secret",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "down"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            },
+            {
+              "args": [],
+              "commands": [
+                {
+                  "args": [
+                    "--port",
+                    "--mentat-bin",
+                    "--state-dir"
+                  ],
+                  "commands": [],
+                  "name": "up"
+                },
+                {
+                  "args": [
+                    "--state-dir"
+                  ],
+                  "commands": [],
+                  "name": "down"
+                },
+                {
+                  "args": [
+                    "--json",
+                    "--state-dir"
+                  ],
+                  "commands": [],
+                  "name": "status"
+                }
+              ],
+              "name": "router"
+            }
+          ],
+          "name": "mesh"
+        },
+        {
+          "args": [],
+          "commands": [
+            {
+              "args": [
+                "--listen",
+                "--peers",
+                "--discovery",
+                "--mentat-url",
+                "--version",
+                "--loader-bin",
+                "--no-p2p",
+                "--p2p-seed",
+                "--p2p-rate",
+                "--p2p-seed-rate",
+                "--p2p-port-map",
+                "--p2p-port",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "up"
+            },
+            {
+              "args": [
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "down"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "status"
+            },
+            {
+              "args": [
+                "--json",
+                "--state-dir"
+              ],
+              "commands": [],
+              "name": "peers"
+            }
+          ],
+          "name": "loader"
+        }
+      ],
+      "name": "system"
+    },
+    {
+      "args": [
+        "--check",
+        "--channel",
+        "--state-dir"
+      ],
+      "commands": [],
+      "name": "update"
+    },
+    {
+      "args": [
+        "--state-dir"
+      ],
+      "commands": [],
+      "name": "version"
+    },
+    {
+      "args": [
+        "--purge",
+        "--system",
+        "--user",
+        "--state-dir"
+      ],
+      "commands": [],
+      "name": "uninstall"
+    },
+    {
+      "args": [],
+      "commands": [
+        {
+          "args": [
+            "--state-dir",
+            "--tesserax"
+          ],
+          "commands": [],
+          "name": "run"
+        },
+        {
+          "args": [
+            "--json",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "status"
+        },
+        {
+          "args": [
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "stop"
+        }
+      ],
+      "name": "daemon"
+    },
+    {
+      "args": [],
+      "commands": [
+        {
+          "args": [
+            "--json",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "status"
+        },
+        {
+          "args": [
+            "<targets>",
+            "--backend",
+            "--channel",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "install"
+        },
+        {
+          "args": [
+            "<targets>",
+            "--backend",
+            "--channel",
+            "--check",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "update"
+        },
+        {
+          "args": [
+            "--keep",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "prune"
+        },
+        {
+          "args": [
+            "--json",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "verify"
+        },
+        {
+          "args": [
+            "--out (required)",
+            "--platform",
+            "--backend",
+            "--online",
+            "--channel",
+            "--state-dir",
+            "<targets>"
+          ],
+          "commands": [],
+          "name": "export"
+        },
+        {
+          "args": [
+            "<archive> (required)",
+            "--state-dir"
+          ],
+          "commands": [],
+          "name": "import"
+        }
+      ],
+      "name": "components"
+    },
+    {
+      "args": [
+        "--adopt",
+        "--replace",
+        "--name",
+        "--code",
+        "--portal",
+        "--state-dir",
+        "--tesserax"
+      ],
+      "commands": [],
+      "name": "link"
+    },
+    {
+      "args": [
+        "--state-dir"
+      ],
+      "commands": [],
+      "name": "unlink"
+    }
+  ],
+  "name": "kindling"
+}
