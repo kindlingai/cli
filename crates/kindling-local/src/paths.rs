@@ -62,8 +62,8 @@ impl Paths {
 
     /// Keeps state dir while writable, else uses user cache.
     pub fn for_local_run(self) -> Result<Self> {
-        let user_dir = default_state_dir(InstallMode::User).unwrap_or_else(|_| fallback_run_dir());
-        Ok(local_run_paths(self, detect_install_mode(), user_dir))
+        let user_dir = default_state_dir(InstallMode::User).ok();
+        local_run_paths(self, detect_install_mode(), user_dir)
     }
 
     pub fn with_root(root: PathBuf, install_mode: InstallMode) -> Self {
@@ -603,14 +603,14 @@ fn create_private_dir(dir: &Path) -> bool {
     builder.create(dir).is_ok() && dir_owned_private(dir)
 }
 
-fn fallback_run_in(base: &Path) -> PathBuf {
+fn fallback_run_in(base: &Path) -> Result<PathBuf> {
     #[cfg(unix)]
     let prefix = format!("kindling-local-{}", nix::unistd::geteuid().as_raw());
     #[cfg(not(unix))]
     let prefix = "kindling-local".to_string();
     let preferred = base.join(&prefix);
     if dir_owned_private(&preferred) || create_private_dir(&preferred) {
-        return preferred;
+        return Ok(preferred);
     }
     for attempt in 0..16u32 {
         let nanos = std::time::SystemTime::now()
@@ -621,13 +621,16 @@ fn fallback_run_in(base: &Path) -> PathBuf {
             std::process::id()
         ));
         if create_private_dir(&unique) {
-            return unique;
+            return Ok(unique);
         }
     }
-    base.join(format!("{prefix}-{}", std::process::id()))
+    anyhow::bail!(
+        "failed to create private fallback run dir in {}",
+        base.display()
+    )
 }
 
-fn fallback_run_dir() -> PathBuf {
+fn fallback_run_dir() -> Result<PathBuf> {
     fallback_run_in(&std::env::temp_dir())
 }
 
@@ -637,17 +640,23 @@ fn path_run_writable(paths: &Paths) -> bool {
         && (!paths.hf_dir().exists() || dir_writable(&paths.hf_dir()))
 }
 
-fn local_run_paths(paths: Paths, detected_mode: InstallMode, user_dir: PathBuf) -> Paths {
+fn local_run_paths(
+    paths: Paths,
+    detected_mode: InstallMode,
+    user_dir: Option<PathBuf>,
+) -> Result<Paths> {
     if path_run_writable(&paths)
         || (paths.install_mode == InstallMode::System && detected_mode == InstallMode::System)
     {
-        return paths;
+        return Ok(paths);
     }
-    let user_paths = Paths::with_root(user_dir, InstallMode::User);
-    if user_paths.root() != paths.root() && path_run_writable(&user_paths) {
-        return user_paths;
+    if let Some(dir) = user_dir {
+        let user_paths = Paths::with_root(dir, InstallMode::User);
+        if user_paths.root() != paths.root() && path_run_writable(&user_paths) {
+            return Ok(user_paths);
+        }
     }
-    Paths::with_root(fallback_run_dir(), InstallMode::User)
+    Ok(Paths::with_root(fallback_run_dir()?, InstallMode::User))
 }
 
 fn dir_writable(dir: &Path) -> bool {

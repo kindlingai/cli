@@ -22,6 +22,11 @@ pub async fn fetch_recipe_folder(
     if !is_valid_id(clean_target) {
         bail!("invalid recipe ID `{target}`");
     }
+    if let Some(r) = git_ref
+        && (r.starts_with('-') || r.contains('\0'))
+    {
+        bail!("invalid git ref `{r}`");
+    }
     let origin = RepoOrigin::parse(repo);
     let resolved_ref = resolve_ref(git_ref);
     let index = fetch_index_v2(paths, repo, git_ref).await?;
@@ -158,16 +163,15 @@ fn copy_dir_tree(src: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn writable_cache_dir(paths: &Paths) -> PathBuf {
-    let primary = paths.recipes_cache_dir();
-    if is_dir_writable(&primary) {
-        return primary;
-    }
-    let fallback = paths.client_recipes_dir().join("cache");
-    if is_dir_writable(&fallback) {
-        return fallback;
-    }
-    std::env::temp_dir().join("kindling-recipes-cache")
+pub(super) fn first_writable_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|dir| is_dir_writable(dir)).cloned()
+}
+
+pub(super) fn writable_cache_dir(paths: &Paths) -> Option<PathBuf> {
+    first_writable_dir(&[
+        paths.recipes_cache_dir(),
+        paths.client_recipes_dir().join("cache"),
+    ])
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
@@ -298,7 +302,7 @@ pub(super) async fn stage_v2_folder(
     }
     validate_v2_model(doc, id)?;
     let cache_root = writable_cache_dir(paths);
-    let overlay = load_v2_overlay(paths, origin, resolved_ref, id, &cache_root).await?;
+    let overlay = load_v2_overlay(paths, origin, resolved_ref, id, cache_root.as_deref()).await?;
     if let Some(ref ov_text) = overlay {
         let ov_doc: serde_json::Value = serde_json::from_str(ov_text)
             .with_context(|| format!("invalid JSON in overlay for `{id}`"))?;
@@ -324,7 +328,7 @@ async fn load_v2_overlay(
     origin: &RepoOrigin,
     resolved_ref: &str,
     id: &str,
-    cache_root: &Path,
+    cache_root: Option<&Path>,
 ) -> Result<Option<String>> {
     let cache_name = format!("{}-{OVERLAYS_V2_FILE}", origin.cache_key(resolved_ref));
     let raw = if is_offline_mode() {
@@ -346,7 +350,9 @@ async fn load_v2_overlay(
         };
         match fetched {
             Ok(text) => {
-                let _ = write_atomic(&cache_root.join(&cache_name), text.as_bytes(), false);
+                if let Some(dir) = cache_root {
+                    let _ = write_atomic(&dir.join(&cache_name), text.as_bytes(), false);
+                }
                 Some(text)
             }
             Err(_) => {

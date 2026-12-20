@@ -32,7 +32,7 @@ fn unwritable_uses_user() {
     fs::create_dir_all(&recipes).unwrap();
     let resolve = |mode, detected| {
         let paths = Paths::with_root(system_dir.clone(), mode);
-        local_run_paths(paths, detected, user_dir.clone())
+        local_run_paths(paths, detected, Some(user_dir.clone())).unwrap()
     };
     set_mode(&recipes, 0o555).unwrap();
     let read_only = !dir_writable(&recipes);
@@ -174,7 +174,7 @@ fn fallback_rejects_unsafe() {
     let outside = root.join("outside");
     fs::create_dir_all(&outside).unwrap();
     symlink(&outside, &preferred).unwrap();
-    let picked = fallback_run_in(&root);
+    let picked = fallback_run_in(&root).unwrap();
     assert_ne!(picked, preferred);
     assert_eq!(
         fs::symlink_metadata(&picked).unwrap().permissions().mode() & 0o777,
@@ -185,11 +185,14 @@ fn fallback_rejects_unsafe() {
 
     fs::create_dir(&preferred).unwrap();
     set_mode(&preferred, 0o755).unwrap();
-    let picked2 = fallback_run_in(&root);
+    let picked2 = fallback_run_in(&root).unwrap();
     assert_ne!(picked2, preferred);
     assert_eq!(
         fs::symlink_metadata(&picked2).unwrap().permissions().mode() & 0o777,
         0o700
     );
+    let unwritable = root.join("not-a-dir");
+    fs::write(&unwritable, "x").unwrap();
+    assert!(fallback_run_in(&unwritable).is_err());
     let _ = fs::remove_dir_all(&root);
 }

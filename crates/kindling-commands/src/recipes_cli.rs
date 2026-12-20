@@ -180,6 +180,11 @@ pub async fn fetch_index_v2(
     repo: Option<&str>,
     git_ref: Option<&str>,
 ) -> Result<RecipeIndexV2> {
+    if let Some(r) = git_ref
+        && (r.starts_with('-') || r.contains('\0'))
+    {
+        bail!("invalid git ref `{r}`");
+    }
     let origin = RepoOrigin::parse(repo);
     let resolved_ref = resolve_ref(git_ref);
 
@@ -211,14 +216,14 @@ pub async fn fetch_index_v2(
 
     let cache_dir = writable_cache_dir(paths);
     let cache_name = format!("{}-{INDEX_V2_FILE}", origin.cache_key(&resolved_ref));
-    let cache_file = cache_dir.join(&cache_name);
+    let cache_file = cache_dir.as_ref().map(|d| d.join(&cache_name));
 
     if is_offline_mode() {
         let cached = read_offline_file(paths, &origin, &resolved_ref, INDEX_V2_FILE, &cache_name)
             .with_context(|| {
             format!(
-                "offline mode enabled and no cached recipe index at {}",
-                cache_file.display()
+                "offline mode enabled and no cached recipe index for `{}`",
+                origin.cache_key(&resolved_ref)
             )
         })?;
         return parse_index_v2(&cached);
@@ -227,12 +232,13 @@ pub async fn fetch_index_v2(
     // TTL cache for remotes only, so localhost tests see updates.
     let use_ttl_cache = !matches!(origin, RepoOrigin::HttpBase(_));
     if use_ttl_cache
-        && let Ok(meta) = fs::metadata(&cache_file)
+        && let Some(ref file) = cache_file
+        && let Ok(meta) = fs::metadata(file)
         && let Ok(modified) = meta.modified()
         && SystemTime::now()
             .duration_since(modified)
             .is_ok_and(|age| age < INDEX_CACHE_TTL)
-        && let Ok(raw) = fs::read_to_string(&cache_file)
+        && let Ok(raw) = fs::read_to_string(file)
         && let Ok(idx) = parse_index_v2(&raw)
     {
         return Ok(idx);
@@ -256,18 +262,23 @@ pub async fn fetch_index_v2(
     match fetched {
         Ok(raw) => {
             let index = parse_index_v2(&raw)?;
-            let _ = write_atomic(&cache_file, raw.as_bytes(), false);
-            cache_overlays_v2(&client, &origin, &resolved_ref, &cache_dir).await;
+            if let Some(ref dir) = cache_dir {
+                let _ = write_atomic(&dir.join(&cache_name), raw.as_bytes(), false);
+                cache_overlays_v2(&client, &origin, &resolved_ref, dir).await;
+            }
             Ok(index)
         }
         Err(err) => {
             // A 404 is authoritative, so drop any stale cache.
             if err.to_string().ends_with("status 404") {
-                let _ = fs::remove_file(&cache_file);
+                if let Some(ref file) = cache_file {
+                    let _ = fs::remove_file(file);
+                }
                 return Err(err)
                     .with_context(|| format!("failed to fetch recipe index from {url}"));
             }
-            if let Ok(cached) = fs::read_to_string(&cache_file)
+            if let Some(ref file) = cache_file
+                && let Ok(cached) = fs::read_to_string(file)
                 && let Ok(index) = parse_index_v2(&cached)
             {
                 eprintln!("kindling: failed to refresh recipes index ({err}); using cached index");

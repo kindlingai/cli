@@ -28,6 +28,11 @@ fn validates_v2_inputs() {
         "foo ",
         "CON",
         "NUL.txt",
+        "COM0",
+        "COM¹",
+        "LPT².txt",
+        "LPT³",
+        "CON .txt",
     ] {
         assert!(!is_safe_ref(bad_ref), "{bad_ref}");
     }
@@ -101,6 +106,26 @@ fn validates_v2_inputs() {
     fs::write(v2.join("model.json"), req_comp.to_string()).unwrap();
     let checked = check_recipe_path(&v2).unwrap();
     assert_eq!(checked.pinned_repos.len(), 2);
+
+    let many: Vec<_> = (0..8)
+        .map(|i| {
+            serde_json::json!({
+                "name": format!("c{i}"), "required": true,
+                "ladder": [
+                    {"name": "a", "weights": {"hf": hf}},
+                    {"name": "b", "weights": {"hf": hf2}}
+                ]
+            })
+        })
+        .collect();
+    let huge = serde_json::json!({
+        "schema": "2.0.0", "kind": "model", "model": {"id": "huge-demo"},
+        "base": {"serve": {"task": "generate"}},
+        "variants": [{"name": "k4"}],
+        "components": many
+    });
+    fs::write(v2.join("model.json"), huge.to_string()).unwrap();
+    assert!(check_recipe_path(&v2).is_err());
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -140,6 +165,19 @@ async fn git_fetch_rejects_links() {
         run_git(&args, Some(&git_repo)).unwrap();
     }
     let git_str = git_repo.to_str().unwrap();
+    let dash_err = fetch_index_v2(&paths, Some(git_str), Some("--not-a-ref"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(dash_err.contains("invalid git ref"), "{dash_err}");
+    let blocked = base.join("not-a-dir");
+    fs::write(&blocked, "x").unwrap();
+    assert!(first_writable_dir(&[blocked.join("a"), blocked.join("b")]).is_none());
+    let blocked_paths = Paths::with_root(blocked, kindling_local::paths::InstallMode::User);
+    assert_ne!(
+        writable_cache_dir(&blocked_paths),
+        Some(std::env::temp_dir().join("kindling-recipes-cache"))
+    );
     for hist in [false, true] {
         let out = base.join(format!("git-link-out-{hist}"));
         assert!(

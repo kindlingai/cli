@@ -52,31 +52,21 @@ impl Drop for StagedDir {
 
 /// Rejects Windows reserved device names (with or without extension).
 pub(super) fn is_windows_reserved(id: &str) -> bool {
-    let stem = id.split('.').next().unwrap_or("");
+    let stem = id.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let mut chars = stem.chars();
+    let prefix: String = chars
+        .by_ref()
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
     matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
+        (prefix.as_str(), chars.next(), chars.next()),
+        ("CON" | "PRN" | "AUX" | "NUL", None, None)
+            | (
+                "COM" | "LPT",
+                Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'),
+                None
+            )
     )
 }
 
@@ -317,6 +307,8 @@ fn component_matches(comp: &Value, vname: &str) -> bool {
     }
 }
 
+const MAX_REQ_STATES: usize = 64;
+
 /// Expands applicable required component ladders into effective flattened maps.
 pub(super) fn expand_required(
     doc: &Value,
@@ -339,7 +331,14 @@ pub(super) fn expand_required(
             .and_then(Value::as_array)
             .filter(|l| !l.is_empty())
             .with_context(|| format!("required component `{cname}` has empty ladder"))?;
-        let mut next = Vec::with_capacity(states.len() * rungs.len());
+        let total = states
+            .len()
+            .checked_mul(rungs.len())
+            .filter(|&n| n <= MAX_REQ_STATES)
+            .with_context(|| {
+                format!("required components for `{vname}` exceed {MAX_REQ_STATES} states")
+            })?;
+        let mut next = Vec::with_capacity(total);
         for (label, state) in &states {
             for rung in rungs {
                 let rname = rung["name"].as_str().unwrap_or("rung");
