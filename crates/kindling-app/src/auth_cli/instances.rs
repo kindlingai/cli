@@ -80,13 +80,14 @@ pub(crate) struct PortalCreatedInstance {
 }
 
 /// Forwards `serve -d` through Portal on linked machines.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn portal_serve_instance(
     client: &Client,
     portal_base: &str,
     user_token: &str,
     machine_id: &str,
     model_query: &str,
-    profile: Option<&str>,
+    (profile, variant): (Option<&str>, Option<&str>),
     knobs: &InstanceKnobs,
 ) -> Result<PortalCreatedInstance> {
     let base = portal_base.trim_end_matches('/');
@@ -112,13 +113,23 @@ pub(crate) async fn portal_serve_instance(
         .json()
         .await
         .context("failed to decode Portal machine catalog JSON")?;
-    let catalog_id = response_catalog_id(&catalog_json, model_query)?;
 
     let mut body = serde_json::Map::new();
-    body.insert("catalog_id".to_string(), Value::String(catalog_id.clone()));
-    if let Some(p) = profile {
-        body.insert("profile".to_string(), Value::String(p.to_string()));
-    }
+    let fallback_id = if let Some(v) = variant.map(str::trim).filter(|s| !s.is_empty()) {
+        let model_id = response_model_id(&catalog_json, model_query)?;
+        body.insert(
+            "v2".to_string(),
+            json!({ "model_id": model_id, "variant": v }),
+        );
+        model_id
+    } else {
+        let catalog_id = response_catalog_id(&catalog_json, model_query)?;
+        body.insert("catalog_id".to_string(), Value::String(catalog_id.clone()));
+        if let Some(p) = profile {
+            body.insert("profile".to_string(), Value::String(p.to_string()));
+        }
+        catalog_id
+    };
     let mut knobs_map = serde_json::Map::new();
     if let Some(v) = knobs.max_model_len {
         knobs_map.insert("max_model_len".to_string(), Value::from(v));
@@ -175,7 +186,7 @@ pub(crate) async fn portal_serve_instance(
     let returned_catalog = inst
         .get("catalog_id")
         .and_then(|v| v.as_str())
-        .unwrap_or(&catalog_id)
+        .unwrap_or(&fallback_id)
         .to_string();
     let model_name = inst
         .get("knobs")
@@ -189,6 +200,71 @@ pub(crate) async fn portal_serve_instance(
         catalog_id: returned_catalog,
         model_name,
     })
+}
+
+/// Resolves a model query to a Portal v2 `model_id`.
+pub(super) fn response_model_id(catalog: &Value, query: &str) -> Result<String> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        bail!("model or catalog ID must not be empty");
+    }
+    let eq = |s: &str| s.eq_ignore_ascii_case(needle);
+
+    if let Some(models) = catalog.get("models").and_then(|m| m.as_array()) {
+        for m in models {
+            if let Some(mid) = m.get("id").and_then(Value::as_str)
+                && mid == needle
+            {
+                return Ok(mid.to_string());
+            }
+        }
+        for m in models {
+            if let Some(mid) = m.get("id").and_then(Value::as_str)
+                && eq(mid)
+            {
+                return Ok(mid.to_string());
+            }
+        }
+        for m in models {
+            let Some(mid) = m.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if m.get("title").and_then(Value::as_str).is_some_and(eq) {
+                return Ok(mid.to_string());
+            }
+            if let Some(vars) = m.get("variants").and_then(Value::as_array)
+                && vars.iter().any(|var| {
+                    var.get("id").and_then(Value::as_str).is_some_and(eq)
+                        || var
+                            .get("default_model_name")
+                            .and_then(Value::as_str)
+                            .is_some_and(eq)
+                })
+            {
+                return Ok(mid.to_string());
+            }
+        }
+    }
+
+    if let Some(items) = catalog.get("items").and_then(Value::as_array) {
+        for item in items {
+            let Some(mid) = item.get("model_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let matches = eq(mid)
+                || item.get("id").and_then(Value::as_str).is_some_and(eq)
+                || item.get("title").and_then(Value::as_str).is_some_and(eq)
+                || item
+                    .get("default_model_name")
+                    .and_then(Value::as_str)
+                    .is_some_and(eq);
+            if matches {
+                return Ok(mid.to_string());
+            }
+        }
+    }
+
+    bail!("model `{needle}` was not found in the Portal catalog for this machine")
 }
 
 /// Resolves a model or catalog ID against a Portal catalog.

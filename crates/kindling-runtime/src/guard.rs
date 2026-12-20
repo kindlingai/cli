@@ -1,6 +1,6 @@
 use crate::donate::DonateManager;
 use crate::loader::loader_model_name;
-use crate::machine::{MachineProbe, apply_tesserax_env, p2p_env_from_paths, probe_machine};
+use crate::machine::{MachineProbe, P2pEnv, apply_tesserax_env, probe_machine};
 use crate::paths::{InstallMode, Paths};
 use crate::proto::{
     ClusterSpec, DesiredInstance, InstanceKnobs, InstanceReason, MentatClusterSpec,
@@ -204,6 +204,7 @@ pub async fn probe_size(
     mentat_control_addr: Option<&str>,
     tesserax_version: &str,
     budget_bytes: Option<u64>,
+    p2p: P2pEnv,
 ) -> Result<TesseraxSizeOutput> {
     let mut cmd = Command::new(tesserax_bin);
     append_recipe_args(&mut cmd, instance_dir, profile);
@@ -212,13 +213,8 @@ pub async fn probe_size(
     if let Some(c) = cluster {
         append_cluster_flags(&mut cmd, c, mentat_control_addr, tesserax_version);
     }
-    apply_tesserax_env(
-        &mut cmd,
-        paths,
-        budget_bytes,
-        None,
-        p2p_env_from_paths(paths, false, false),
-    );
+    apply_tesserax_env(&mut cmd, paths, budget_bytes, None, p2p);
+    cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
 
     // A hung engine must not hold the reconcile lock.
     cmd.kill_on_drop(true);
@@ -288,16 +284,40 @@ pub fn v2_daemon_room(
     (limit, base_room)
 }
 
+const BUDGET_SLACK_MIN_BYTES: u64 = 256 * (1u64 << 20);
+const BUDGET_SLACK_DIVISOR: u64 = 20;
+
+/// Adds tolerance to an auto-derived v2 budget, capped by room.
+pub fn budget_with_slack(need: u64, cap: Option<u64>) -> Result<u64> {
+    if need == 0 {
+        anyhow::bail!("cannot determine positive memory requirement");
+    }
+    if cap == Some(0) {
+        anyhow::bail!("insufficient free device memory (0 B available)");
+    }
+    let slack = (need / BUDGET_SLACK_DIVISOR).max(BUDGET_SLACK_MIN_BYTES);
+    let padded = need.saturating_add(slack);
+    Ok(cap.map_or(padded, |c| padded.min(c)))
+}
+
 /// Foreground v2 room: min(live free, budget), keeping capacity.
 pub fn v2_foreground_room(probe: &MachineProbe, budget_gb: Option<u64>) -> Option<u64> {
     let cap = budget_gb?.saturating_mul(GIB);
     let installed = probe.inventory.device_memory_bytes;
-    let live = if installed > 0 {
-        effective_free_bytes(probe).min(installed)
+    let room = if probe.inventory.backend == "metal" {
+        if installed > 0 {
+            cap.min(installed)
+        } else {
+            cap
+        }
     } else {
-        effective_free_bytes(probe)
+        let live = if installed > 0 {
+            effective_free_bytes(probe).min(installed)
+        } else {
+            effective_free_bytes(probe)
+        };
+        cap.min(live)
     };
-    let room = cap.min(live);
     (installed == 0 || room < installed).then_some(room)
 }
 
@@ -516,6 +536,7 @@ pub(crate) async fn check_admission(
     active_budget_sum: u64,
     headroom_bytes: u64,
     total_bytes: u64,
+    p2p: P2pEnv,
 ) -> std::result::Result<Option<u64>, AdmissionFailure> {
     let fresh_probe = probe_machine(tesserax_bin, paths).await.map_err(|err| {
         let detail = format!("tesserax machine probe failed: {err}");
@@ -557,6 +578,7 @@ pub(crate) async fn check_admission(
         mentat_control_addr,
         tesserax_version,
         Some(budget_bytes),
+        p2p,
     )
     .await
     .map_err(|err| {

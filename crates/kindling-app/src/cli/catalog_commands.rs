@@ -8,15 +8,19 @@ pub(super) async fn cmd_doctor(
 ) -> Result<()> {
     let paths = Paths::resolve_cli_state_dir(state_dir)?;
     let mut report = collect_doctor_report(&paths, tesserax.as_deref()).await;
+    let mut model_err: Option<anyhow::Error> = None;
     if let Some(id) = model {
         match doctor_model(&paths, report.tesserax_bin.as_deref(), &id).await {
             Ok(pick) => report.model = Some(pick),
-            Err(err) => report.tips.push(DoctorTip {
-                severity: "warn".to_string(),
-                check: "model".to_string(),
-                message: format!("{err:#}"),
-                remediation: None,
-            }),
+            Err(err) => {
+                report.tips.push(DoctorTip {
+                    severity: "error".to_string(),
+                    check: "model".to_string(),
+                    message: format!("{err:#}"),
+                    remediation: None,
+                });
+                model_err = Some(err);
+            }
         }
     }
     if json_out {
@@ -24,18 +28,10 @@ pub(super) async fn cmd_doctor(
     } else {
         println!("{}", format_doctor_report(&report));
     }
+    if let Some(err) = model_err {
+        return Err(err);
+    }
     Ok(())
-}
-
-/// The engine's pick for `id`, bounded like the machine probe.
-async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> Result<V2Pick> {
-    let bin = bin.context("tesserax is not installed")?;
-    let version = runtime_tesserax_version(paths, bin).await;
-    let target = v2_target(paths, id, None, None, &version).await?;
-    let resolve = resolve_v2(bin, paths, &target.recipe, None, None, None);
-    tokio::time::timeout(Duration::from_secs(5), resolve)
-        .await
-        .with_context(|| format!("tesserax timed out resolving `{id}`"))?
 }
 
 pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
@@ -139,6 +135,9 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
                     print!("{text}");
                 }
                 return Ok(());
+            }
+            if !is_bare_id(&id) {
+                bail!("recipe file or directory not found: `{id}`");
             }
 
             let index = fetch_index_v2(&paths, repo.as_deref(), git_ref.as_deref()).await?;
@@ -283,6 +282,7 @@ pub(super) async fn cmd_models(action: ModelCommands) -> Result<()> {
         }
         ModelCommands::Pull {
             target,
+            variant,
             repo,
             git_ref,
             no_p2p,
@@ -299,8 +299,7 @@ pub(super) async fn cmd_models(action: ModelCommands) -> Result<()> {
                 &paths,
                 &tesserax_bin,
                 &target,
-                repo.as_deref(),
-                git_ref.as_deref(),
+                (variant.as_deref(), repo.as_deref(), git_ref.as_deref()),
                 p2p,
             )
             .await?;

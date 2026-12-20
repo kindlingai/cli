@@ -24,6 +24,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 recipe: None,
                 recipe_sha256: None,
                 profile: None,
+                variant: None,
                 knobs: None,
                 model,
                 base_url,
@@ -33,28 +34,43 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
             is_endpoint_mode = false;
             let tesserax_bin = ensure_tesserax_bin(&paths, args.tesserax.as_deref()).await?;
             crate::machine::use_engine(&tesserax_bin, &paths).await;
+            let p2p = crate::machine::p2p_env_from_paths(&paths, false, false);
             let variant = args.variant.as_deref().filter(|v| !v.trim().is_empty());
-            let resolved = if is_v2_target(&target) {
+            let (resolved, chosen_variant) = if is_v2_target(&target) {
                 if args.profile.is_some() {
                     bail!(
                         "`{target}` is a v2 recipe: choose weights with --variant, not --profile"
                     );
                 }
-                resolve_v2_recipe(
+                let (res, chosen) = resolve_v2_recipe(
                     &paths,
                     &tesserax_bin,
                     &target,
                     (variant, args.repo.as_deref(), args.git_ref.as_deref()),
                     &mut knobs,
+                    p2p,
                 )
-                .await?
-                .0
+                .await?;
+                (res, Some(chosen.variant))
             } else {
                 if variant.is_some() {
                     bail!("--variant applies to v2 recipes only, and `{target}` is not one");
                 }
-                resolve_recipe_target(&target, knobs.served_model_name.as_deref())?
+                (
+                    resolve_recipe_target(&target, knobs.served_model_name.as_deref())?,
+                    None,
+                )
             };
+            check_p2p_required(&resolved.recipe_toml, p2p.p2p, &target)?;
+            let runtime_ver = runtime_tesserax_version(&paths, &tesserax_bin).await;
+            if recipe_workload(&resolved.recipe_toml, args.profile.as_deref())? == LIVE_WORKLOAD
+                && !tesserax_supports_live(&runtime_ver)
+            {
+                bail!(
+                    "live recipes need tesserax {MIN_TESSERAX_LIVE_VERSION} or newer but {runtime_ver} is installed; \
+                     install a newer engine with `kindling system components install tesserax`"
+                );
+            }
             let recipe_sha = sha256_hex(resolved.recipe_toml.as_bytes());
             tesserax_ver_str = Some(resolve_installed_tesserax_version(
                 &paths,
@@ -69,6 +85,24 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                     .unwrap_or_else(fallback_native_probe);
             machine_probe = probed;
 
+            let recipe_dir = scratch.path().join("recipe");
+            fs::create_dir_all(&recipe_dir)?;
+            fs::write(
+                recipe_dir.join("recipe.toml"),
+                resolved.recipe_toml.as_bytes(),
+            )?;
+            preflight_fit(
+                &tesserax_bin,
+                &paths,
+                &recipe_dir,
+                args.profile.as_deref(),
+                &knobs,
+                None,
+                &target,
+                p2p,
+            )
+            .await?;
+
             let bind_port = pick_ephemeral_port("127.0.0.1")?;
             let server_root_url = format!("http://127.0.0.1:{bind_port}");
             let api_base_url = format!("{server_root_url}/v1");
@@ -78,17 +112,11 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 recipe: resolved.recipe_source.clone().or(Some(target.clone())),
                 recipe_sha256: Some(recipe_sha),
                 profile: args.profile.clone(),
+                variant: chosen_variant,
                 knobs: Some(knobs.clone()),
                 model: resolved.model_name.clone(),
                 base_url: api_base_url,
             };
-
-            let recipe_dir = scratch.path().join("recipe");
-            fs::create_dir_all(&recipe_dir)?;
-            fs::write(
-                recipe_dir.join("recipe.toml"),
-                resolved.recipe_toml.as_bytes(),
-            )?;
 
             let mut cmd = TokioCommand::new(&tesserax_bin);
             cmd.arg("--recipe").arg(&recipe_dir);
@@ -101,13 +129,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 .arg("--port")
                 .arg(bind_port.to_string());
             append_knob_flags(&mut cmd, &knobs);
-            apply_tesserax_env(
-                &mut cmd,
-                &paths,
-                None,
-                None,
-                crate::machine::p2p_env_from_paths(&paths, false, false),
-            );
+            apply_tesserax_env(&mut cmd, &paths, None, None, p2p);
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit())

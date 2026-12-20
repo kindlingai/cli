@@ -22,11 +22,11 @@ use crate::control::{
     client_get_status, client_reload, client_set_hf_token, client_shutdown, client_stop_all,
     get_token_status, is_socket_reachable, run_control_server,
 };
-use crate::doctor::{DoctorTip, collect_doctor_report, format_doctor_report};
+use crate::doctor::{DoctorTip, collect_doctor_report, doctor_model, format_doctor_report};
 use crate::donate::DonateManager;
 use crate::guard::{
-    MIN_TESSERAX_LIVE_VERSION, SysinfoMemoryReader, append_knob_flags, probe_size, run_watchdog,
-    tesserax_supports_live, v2_daemon_room, v2_foreground_room,
+    MIN_TESSERAX_LIVE_VERSION, SysinfoMemoryReader, append_knob_flags, run_watchdog,
+    tesserax_supports_live,
 };
 use crate::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use crate::install_origin::detect_install_origin;
@@ -49,8 +49,8 @@ use crate::local_state::{
 };
 use crate::logs;
 use crate::machine::{
-    MachineProbe, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
-    fallback_native_probe, probe_machine, resolve_v2,
+    apply_base_env, apply_tesserax_env, detect_backend_native, fallback_native_probe,
+    probe_machine, resolve_v2,
 };
 use crate::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -74,12 +74,14 @@ use crate::proto::{
     LocalStatus, UpdateSpec,
 };
 use crate::proxy::{IdleTracker, daemon_proxy_context, run_proxy, with_donate};
-use crate::recipe::LIVE_WORKLOAD;
-use crate::recipe::{is_valid_model_name, parse_knobs};
+use crate::recipe::{
+    LIVE_WORKLOAD, is_valid_model_name, parse_knobs, validate_knobs, validate_recipe,
+};
 use crate::recipes_cli::{
-    ListFilters, ResolvedRecipe, V2Target, check_recipe_path, fetch_index_v2, fetch_recipe_folder,
-    finalize_v2_pick, find_v2_model, is_v2_target, list_v2, resolve_recipe_target, run_recipe_size,
-    runtime_tesserax_version, v2_status, v2_target,
+    ListFilters, announce_v2, check_recipe_path, fetch_index_v2, fetch_recipe_folder,
+    finalize_v2_pick, find_v2_model, is_bare_id, is_v2_target, list_v2, preflight_fit,
+    resolve_recipe_target, resolve_v2_serve, run_recipe_size, runtime_tesserax_version,
+    supports_chat, temp_recipe_dir, v2_status, v2_target, validate_budget_gb, workload_routes,
 };
 use crate::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use crate::sync::run_control_with;

@@ -32,7 +32,7 @@ fn unwritable_uses_user() {
     fs::create_dir_all(&recipes).unwrap();
     let resolve = |mode, detected| {
         let paths = Paths::with_root(system_dir.clone(), mode);
-        local_run_paths(paths, detected, user_dir.clone())
+        local_run_paths(paths, detected, Some(user_dir.clone())).unwrap()
     };
     set_mode(&recipes, 0o555).unwrap();
     let read_only = !dir_writable(&recipes);
@@ -40,11 +40,28 @@ fn unwritable_uses_user() {
     if read_only {
         assert_eq!(resolved.root(), user_dir);
         assert_eq!(resolved.install_mode(), User);
+        // Explicit read-only --state-dir also falls back to user cache.
+        assert_eq!(resolve(User, User).root(), user_dir);
+        // Unwritable user dir falls back to writable user temp dir.
+        fs::create_dir_all(user_dir.join("recipes")).unwrap();
+        set_mode(&user_dir, 0o555).unwrap();
+        let temp_fallback = resolve(User, User);
+        assert_ne!(temp_fallback.root(), system_dir);
+        assert_ne!(temp_fallback.root(), user_dir);
+        assert!(dir_writable(temp_fallback.root()));
+        set_mode(&user_dir, 0o755).unwrap();
     }
     assert_eq!(resolve(System, System).root(), system_dir);
-    assert_eq!(resolve(User, User).root(), system_dir);
     set_mode(&recipes, 0o755).unwrap();
     assert_eq!(resolve(System, User).root(), system_dir);
+    assert_eq!(resolve(User, User).root(), system_dir);
+    // Read-only system root falls back even if recipes is writable.
+    set_mode(&system_dir, 0o555).unwrap();
+    if !dir_writable(&system_dir) {
+        assert_eq!(resolve(System, User).root(), user_dir);
+        assert_eq!(resolve(User, User).root(), user_dir);
+    }
+    set_mode(&system_dir, 0o755).unwrap();
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -144,5 +161,38 @@ fn recipes_skip_readonly_state() {
         assert_ne!(paths.client_recipes_dir(), root.join("recipes"));
     }
     set_mode(&root.join("recipes"), 0o755).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn fallback_rejects_unsafe() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = temp_dir("fallback-safe");
+    let uid = nix::unistd::geteuid().as_raw();
+    let preferred = root.join(format!("kindling-local-{uid}"));
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    symlink(&outside, &preferred).unwrap();
+    let picked = fallback_run_in(&root).unwrap();
+    assert_ne!(picked, preferred);
+    assert_eq!(
+        fs::symlink_metadata(&picked).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let _ = fs::remove_dir_all(&picked);
+    fs::remove_file(&preferred).unwrap();
+
+    fs::create_dir(&preferred).unwrap();
+    set_mode(&preferred, 0o755).unwrap();
+    let picked2 = fallback_run_in(&root).unwrap();
+    assert_ne!(picked2, preferred);
+    assert_eq!(
+        fs::symlink_metadata(&picked2).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let unwritable = root.join("not-a-dir");
+    fs::write(&unwritable, "x").unwrap();
+    assert!(fallback_run_in(&unwritable).is_err());
     let _ = fs::remove_dir_all(&root);
 }

@@ -1,11 +1,16 @@
-use crate::guard::{dir_size_bytes, is_valid_weight_repo, split_valid_weight_repo};
+use crate::guard::{
+    MIN_TESSERAX_LIVE_VERSION, dir_size_bytes, is_valid_weight_repo, split_valid_weight_repo,
+    tesserax_supports_live,
+};
 use crate::loader::loader_model_name;
-use crate::local_state::load_local_config;
+use crate::local_state::{load_local_config, recipe_workload};
 use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, system_user_name, write_atomic};
 use crate::proto::InstanceKnobs;
-use crate::recipe::validate_recipe;
-use crate::recipes_cli::{is_v2_target, resolve_recipe_target, resolve_v2_recipe};
+use crate::recipe::{LIVE_WORKLOAD, validate_recipe};
+use crate::recipes_cli::{
+    is_v2_target, resolve_recipe_target, resolve_v2_recipe, runtime_tesserax_version,
+};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -436,24 +441,29 @@ pub async fn pull_model(
     paths: &Paths,
     tesserax_bin: &Path,
     target: &str,
-    repo: Option<&str>,
-    git_ref: Option<&str>,
+    (variant, repo, git_ref): (Option<&str>, Option<&str>, Option<&str>),
     p2p: P2pEnv,
 ) -> Result<()> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
         bail!("model or recipe target must not be empty");
     }
+    let variant = variant.filter(|v| !v.trim().is_empty());
+    crate::machine::use_engine(tesserax_bin, paths).await;
 
     let as_path = Path::new(trimmed);
     let is_local_recipe = as_path.is_file()
         || (as_path.is_dir()
             && (as_path.join("recipe.toml").is_file() || as_path.join("model.json").is_file()));
-    let looks_like_raw_hf = trimmed.contains('/')
-        && !is_local_recipe
+    let hf_repo_part = trimmed.split('@').next().unwrap_or(trimmed);
+    let looks_like_raw_hf = !is_local_recipe
+        && is_valid_weight_repo(hf_repo_part)
         && crate::recipe::parse_pinned_hf_parts(trimmed).is_none();
 
     if looks_like_raw_hf {
+        if variant.is_some() {
+            bail!("--variant applies to v2 recipes only, and `{trimmed}` is not one");
+        }
         let mut cmd = Command::new(tesserax_bin);
         cmd.arg("fetch").arg(trimmed);
         apply_tesserax_env(&mut cmd, paths, None, None, p2p);
@@ -466,15 +476,28 @@ pub async fn pull_model(
             paths,
             tesserax_bin,
             trimmed,
-            (None, repo, git_ref),
+            (variant, repo, git_ref),
             &mut knobs,
+            p2p,
         )
         .await?
         .0
     } else {
+        if variant.is_some() {
+            bail!("--variant applies to v2 recipes only, and `{trimmed}` is not one");
+        }
         resolve_recipe_target(trimmed, None)?
     };
     check_p2p_required(&resolved.recipe_toml, p2p.p2p, trimmed)?;
+    if recipe_workload(&resolved.recipe_toml, None)? == LIVE_WORKLOAD {
+        let ver = runtime_tesserax_version(paths, tesserax_bin).await;
+        if !tesserax_supports_live(&ver) {
+            bail!(
+                "live recipes need tesserax {MIN_TESSERAX_LIVE_VERSION} or newer but {ver} is installed; \
+                 install a newer engine with `kindling system components install tesserax`"
+            );
+        }
+    }
 
     let tmp_dir = std::env::temp_dir().join(format!(
         "kindling-pull-{}-{:016x}",

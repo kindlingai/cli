@@ -2,20 +2,15 @@ use kindling::control::is_socket_reachable;
 use kindling_testkit::kindling_bin;
 pub(crate) use kindling_testkit::standalone::*;
 
+use kindling_testkit::standalone::serving::v2_ids;
 use reqwest::Client;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::fs;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-fn v2_ids(out: &std::process::Output) -> Vec<String> {
-    let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
-    rows.iter()
-        .map(|r| r["id"].as_str().unwrap().to_string())
-        .collect()
-}
 
 pub async fn start_standalone(state_dir: &Path, proxy_port: u16) -> (ChildGuard, PathBuf) {
     let (daemon, sock) = spawn_local(state_dir, proxy_port, false).await;

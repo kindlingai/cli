@@ -7,6 +7,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub const MOCK_INDEX_V2: &str = r#"{"schema": "2.0.0", "repo": "kindlingai/recipes", "models": {
+  "demo": {
+    "schema": "2.0.0", "kind": "model", "model": {"id": "demo", "title": "Demo Model"},
+    "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo"}},
+    "variants": [{"name": "bit400", "default": true, "status": "experimental"}, {"name": "bit300", "status": "stable"}]
+  },
+  "demo2": {
+    "schema": "2.0.0", "kind": "model", "model": {"id": "demo2", "title": "Second Model"},
+    "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo2"}},
+    "variants": [{"name": "bit400", "default": true, "status": "stable"}]
+  }
+}}"#;
+
 const WEIGHTS_FULL: &str =
     "kindlingai/Qwen4-35B-A3B-exlr8-k2-k3-k4@161790ba2d977a2e954fbef3b63a50f693418761";
 
@@ -159,6 +172,41 @@ pub async fn mock_server() -> (
     });
     let demo_doc = idx["models"]["demo"].to_string();
     crate::serve_recipes(&idx.to_string(), &demo_doc, "PORT=8080\n").await
+}
+
+/// Serves unsafe v2 model and overlay documents for staging checks.
+pub async fn mock_unsafe_server() -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let idx = json!({
+        "schema": "2.0.0",
+        "models": {
+            "evil-model": {
+                "schema": "2.0.0", "kind": "model", "model": {"id": "evil-model"},
+                "base": {"serve": {"evil_key": true}},
+                "variants": [{"name": "v1", "status": "stable"}]
+            },
+            "evil-ov": {
+                "schema": "2.0.0", "kind": "model", "model": {"id": "evil-ov"},
+                "base": {"serve": {"task": "generate"}},
+                "variants": [{"name": "v1", "status": "stable"}]
+            }
+        }
+    });
+    let ov = json!({
+        "schema": "2.0.0",
+        "overlays": {
+            "evil-ov": {
+                "schema": "2.0.0", "kind": "overlays",
+                "overlays": {"cuda": {"scoped": [{"serve": {"evil_key": true}}]}}
+            }
+        }
+    });
+    let routes = std::collections::BTreeMap::from([
+        ("/main/index.v2.json".into(), idx.to_string().into_bytes()),
+        ("/main/overlays.v2.json".into(), ov.to_string().into_bytes()),
+    ]);
+    (url, crate::serve_routes(listener, routes))
 }
 
 pub struct Tree {

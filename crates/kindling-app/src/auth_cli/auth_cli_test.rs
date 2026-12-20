@@ -100,9 +100,46 @@ fn matches_catalog_names() {
         response_catalog_id(&catalog, "qwen3-8b").unwrap(),
         "qwen3-8b-rtx5090-exlr8"
     );
+    assert_eq!(response_model_id(&catalog, "qwen3-8b").unwrap(), "qwen3-8b");
+    assert_eq!(
+        response_model_id(&catalog, "qwen3-8b-rtx5090-base").unwrap(),
+        "qwen3-8b"
+    );
     assert_eq!(
         response_catalog_id(&catalog, "my-custom").unwrap(),
         "standalone-custom-1"
     );
     assert!(response_catalog_id(&catalog, "does-not-exist").is_err());
+    assert!(response_model_id(&catalog, "does-not-exist").is_err());
+}
+
+#[tokio::test]
+async fn portal_v2_payload() {
+    let (url, seen, server) = kindling_testkit::portal::mock_v2_portal().await;
+    let client = build_cli_http_client(&url, Duration::from_secs(5)).unwrap();
+    let knobs = InstanceKnobs {
+        slots: Some(2),
+        ..Default::default()
+    };
+    let v2_args = (None, Some("bit300"));
+    portal_serve_instance(&client, &url, "tok", "m1", "qwen3-8b", v2_args, &knobs)
+        .await
+        .unwrap();
+    let v1_args = (Some("fast"), None);
+    portal_serve_instance(&client, &url, "tok", "m1", "qwen3-8b", v1_args, &knobs)
+        .await
+        .unwrap();
+
+    let posts = seen.lock().unwrap().clone();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(
+        posts[0]["v2"],
+        json!({"model_id": "qwen3-8b", "variant": "bit300"})
+    );
+    assert!(posts[0].get("catalog_id").is_none() && posts[0].get("variant").is_none());
+    assert_eq!(posts[0]["knobs"]["slots"], json!(2));
+    assert_eq!(posts[1]["catalog_id"], json!("qwen3-8b-rtx5090-exlr8"));
+    assert_eq!(posts[1]["profile"], json!("fast"));
+    assert!(posts[1].get("v2").is_none());
+    server.abort();
 }

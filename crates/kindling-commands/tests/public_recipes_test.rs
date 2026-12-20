@@ -25,16 +25,26 @@ async fn lists_v2_models() {
     let err = find_v2_model(&t.index, "kimi").unwrap_err().to_string();
     assert!(err.contains("kimi-k3.1-pro"), "{err}");
 
-    let target = v2_target(&t.paths, "kimi-k3.1-pro", Some(&t.repo), None, "0.8.5")
-        .await
-        .unwrap();
+    let target = v2_target(
+        &t.paths,
+        "kimi-k3.1-pro",
+        (None, Some(&t.repo), None),
+        "0.8.5",
+    )
+    .await
+    .unwrap();
     assert_eq!(target.served_name, "kimi-k3.1-pro");
     assert!(target.recipe.ends_with("kimi-k3.1-pro"));
 
-    let old_err = v2_target(&t.paths, "kimi-k3.1-pro", Some(&t.repo), None, "0.8.4")
-        .await
-        .unwrap_err()
-        .to_string();
+    let old_err = v2_target(
+        &t.paths,
+        "kimi-k3.1-pro",
+        (None, Some(&t.repo), None),
+        "0.8.4",
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(old_err.contains(">=0.8.5"), "{old_err}");
 }
 

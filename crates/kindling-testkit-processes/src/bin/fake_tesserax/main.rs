@@ -44,13 +44,16 @@ fn main() {
     if let Some(log) = std::env::var_os("FAKE_DUMP_ENV") {
         use std::io::Write;
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
-            let line = match (
+            let mut line = match (
                 args.iter().any(|a| a == "recipe"),
                 std::env::var("TESSERA_MEMORY").ok(),
             ) {
                 (true, Some(mem)) => format!("{} TESSERA_MEMORY={mem}", args.join(" ")),
                 _ => args.join(" "),
             };
+            if std::env::var("TESSERA_NO_P2P").as_deref() == Ok("1") {
+                line.push_str(" TESSERA_NO_P2P=1");
+            }
             let _ = writeln!(f, "{line}");
         }
     }
@@ -191,23 +194,41 @@ fn cmd_recipe(recipe_dir: Option<&std::path::Path>, variant: Option<&str>, args:
         .ok()
         .and_then(|s| s.parse::<u64>().ok());
     // Like the engine, the pick fills all available room.
-    let need = mem_cap
-        .or_else(|| vram_gib.map(|gib| (gib * (1u64 << 30) as f64).round() as u64))
-        .unwrap_or(2u64 << 30);
+    let need = if std::env::var("FAKE_RECIPE_ZERO_NEED").as_deref() == Ok("1") {
+        0
+    } else {
+        mem_cap
+            .or_else(|| vram_gib.map(|gib| (gib * (1u64 << 30) as f64).round() as u64))
+            .unwrap_or(2u64 << 30)
+    };
+    let weights = if std::env::var("FAKE_RECIPE_P2P_ONLY").as_deref() == Ok("1") {
+        json!({"magnet": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"})
+    } else {
+        json!({"hf": "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567"})
+    };
+    let mut serve = json!({
+        "task": "generate", "served_model_name": model_name, "manifest": variant,
+        "kv_dtype": "fp8", "slots": 4, "kv_cache_tokens": 65536,
+        "max_model_len": 32768, "mtp": 3
+    });
+    if std::env::var("FAKE_RECIPE_EVIL").as_deref() == Ok("1") {
+        serve["evil_key"] = json!(true);
+    }
+    let recipe_val = if std::env::var("FAKE_RECIPE_NO_RECIPE").as_deref() == Ok("1") {
+        json!(null)
+    } else {
+        json!({
+            "name": model_name, "about": null,
+            "weights": weights,
+            "serve": serve,
+            "config": {"generation_config.json": {"temperature": 1, "top_p": 0.95}}
+        })
+    };
     let chosen = json!({
         "variant": variant, "label": "EXLR8", "role": "default", "kv_dtype": "fp8",
         "slots": 4, "kv_cache_tokens": 65536, "max_model_len": 32768,
         "need_bytes": need,
-        "recipe": {
-            "name": model_name, "about": null,
-            "weights": {"hf": "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567"},
-            "serve": {
-                "task": "generate", "served_model_name": model_name, "manifest": variant,
-                "kv_dtype": "fp8", "slots": 4, "kv_cache_tokens": 65536,
-                "max_model_len": 32768, "mtp": 3
-            },
-            "config": {"generation_config.json": {"temperature": 1, "top_p": 0.95}}
-        },
+        "recipe": recipe_val,
         "layers": [
             {"doc": "model", "path": "base", "source": "model"},
             {"doc": "official", "path": "cuda/sm_12*", "source": "measured"}
@@ -266,6 +287,10 @@ fn cmd_fetch(recipe_dir: Option<&std::path::Path>) {
 }
 
 fn cmd_size(recipe_dir: Option<&std::path::Path>) {
+    if std::env::var("FAKE_SIZE_FAIL").as_deref() == Ok("1") {
+        eprintln!("fake: size failed");
+        std::process::exit(1);
+    }
     // Tests slow `size` with a marker file.
     if let Some(ms) = recipe_dir
         .and_then(|d| fs::read_to_string(d.join("fake-size-delay-ms")).ok())

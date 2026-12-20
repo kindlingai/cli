@@ -2,14 +2,18 @@ use crate::components::{
     self, COMPONENT_REALMARK, COMPONENT_TESSERAX, build_http_client, component_channel_fallback,
     ensure_with_config, latest_installed_component_bin, read_component_current_version,
 };
-use crate::guard::append_knob_flags;
+use crate::guard::{MIN_TESSERAX_LIVE_VERSION, append_knob_flags, tesserax_supports_live};
+use crate::local_state::recipe_workload;
 use crate::machine::{
     MachineProbe, apply_tesserax_env, detect_backend_native, fallback_native_probe, probe_machine,
 };
+use crate::models_cli::check_p2p_required;
 use crate::paths::{Paths, write_atomic};
 use crate::proto::{InstanceKnobs, MachineInventory};
-use crate::recipe::parse_knobs;
-use crate::recipes_cli::{is_v2_target, resolve_recipe_target, resolve_v2_recipe};
+use crate::recipe::{LIVE_WORKLOAD, parse_knobs};
+use crate::recipes_cli::{
+    is_v2_target, preflight_fit, resolve_recipe_target, resolve_v2_recipe, runtime_tesserax_version,
+};
 use crate::supervisor::terminate_child;
 use crate::update::release_keyring;
 use crate::{
@@ -204,6 +208,8 @@ struct BenchTargetInfo {
     pub recipe: Option<String>,
     pub recipe_sha256: Option<String>,
     pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     pub knobs: Option<InstanceKnobs>,
     pub model: String,
     pub base_url: String,

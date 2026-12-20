@@ -143,10 +143,16 @@ async fn pull_needs_p2p() {
         p2p_seed: false,
     };
     let bin = Path::new("/nonexistent/tesserax");
-    let err = pull_model(&paths, bin, recipe.to_str().unwrap(), None, None, disabled)
-        .await
-        .unwrap_err()
-        .to_string();
+    let err = pull_model(
+        &paths,
+        bin,
+        recipe.to_str().unwrap(),
+        (None, None, None),
+        disabled,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(
         err.contains("peer-to-peer") && err.contains("--no-p2p"),
         "{err}"
@@ -154,10 +160,16 @@ async fn pull_needs_p2p() {
     #[cfg(unix)]
     {
         let fake = kindling_testkit::commands::disabled_engine(&dir);
-        let err = pull_model(&paths, &fake, "kindlingai/raw-model", None, None, disabled)
-            .await
-            .unwrap_err()
-            .to_string();
+        let err = pull_model(
+            &paths,
+            &fake,
+            "kindlingai/raw-model",
+            (None, None, None),
+            disabled,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("requires peer-to-peer downloads"), "{err}");
     }
     let _ = fs::remove_dir_all(dir);

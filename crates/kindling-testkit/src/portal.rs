@@ -244,3 +244,71 @@ pub async fn start_linked(
     let (daemon, client) = start_daemon(&dir, &portal.url, &bin);
     (dir, port, portal, daemon, client)
 }
+
+/// Mock Portal catalog and instance-create server recording POST bodies.
+pub async fn mock_v2_portal() -> (
+    String,
+    Arc<std::sync::Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use hyper::service::service_fn;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto;
+    use std::convert::Infallible;
+    use tokio::net::TcpListener;
+
+    let seen: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen_srv = Arc::clone(&seen);
+    let handle = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let seen_req = Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let seen_req = Arc::clone(&seen_req);
+                    async move {
+                        let resp = if req.method() == Method::GET {
+                            let cat = json!({
+                                "models": [{
+                                    "id": "qwen3-8b",
+                                    "title": "Qwen3 8B",
+                                    "recommended_variant_id": "qwen3-8b-rtx5090-exlr8",
+                                    "variants": [{
+                                        "id": "qwen3-8b-rtx5090-exlr8",
+                                        "default_model_name": "qwen3-8b",
+                                        "fits": true
+                                    }]
+                                }]
+                            });
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .body(Full::new(Bytes::from(cat.to_string())))
+                                .unwrap()
+                        } else {
+                            let raw = req.into_body().collect().await.unwrap().to_bytes();
+                            let body: Value = serde_json::from_slice(&raw).unwrap();
+                            seen_req.lock().unwrap().push(body);
+                            let out = json!({
+                                "instance": {
+                                    "id": "inst00000001",
+                                    "catalog_id": "qwen3-8b-rtx5090-exlr8",
+                                    "knobs": {"served_model_name": "qwen3-8b"}
+                                }
+                            });
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .body(Full::new(Bytes::from(out.to_string())))
+                                .unwrap()
+                        };
+                        Ok::<_, Infallible>(resp)
+                    }
+                });
+                let _ = auto::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    (url, seen, handle)
+}

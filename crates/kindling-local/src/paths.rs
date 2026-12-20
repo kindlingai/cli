@@ -60,10 +60,10 @@ impl Paths {
         ))
     }
 
-    /// Keeps system dir only while its recipe cache is writable.
+    /// Keeps state dir while writable, else uses user cache.
     pub fn for_local_run(self) -> Result<Self> {
-        let user_dir = default_state_dir(InstallMode::User)?;
-        Ok(local_run_paths(self, detect_install_mode(), user_dir))
+        let user_dir = default_state_dir(InstallMode::User).ok();
+        local_run_paths(self, detect_install_mode(), user_dir)
     }
 
     pub fn with_root(root: PathBuf, install_mode: InstallMode) -> Self {
@@ -575,14 +575,89 @@ fn resolve_client_paths(
     Paths::with_root(user_dir, InstallMode::User)
 }
 
-fn local_run_paths(paths: Paths, detected_mode: InstallMode, user_dir: PathBuf) -> Paths {
-    if paths.install_mode != InstallMode::System
-        || detected_mode == InstallMode::System
-        || dir_writable(&paths.recipes_dir())
-    {
-        return paths;
+fn dir_owned_private(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
     }
-    Paths::with_root(user_dir, InstallMode::User)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.uid() == nix::unistd::geteuid().as_raw() && (meta.mode() & 0o777) == 0o700
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn create_private_dir(dir: &Path) -> bool {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).is_ok() && dir_owned_private(dir)
+}
+
+fn fallback_run_in(base: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    let prefix = format!("kindling-local-{}", nix::unistd::geteuid().as_raw());
+    #[cfg(not(unix))]
+    let prefix = "kindling-local".to_string();
+    let preferred = base.join(&prefix);
+    if dir_owned_private(&preferred) || create_private_dir(&preferred) {
+        return Ok(preferred);
+    }
+    for attempt in 0..16u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let unique = base.join(format!(
+            "{prefix}-{}-{nanos:x}-{attempt}",
+            std::process::id()
+        ));
+        if create_private_dir(&unique) {
+            return Ok(unique);
+        }
+    }
+    anyhow::bail!(
+        "failed to create private fallback run dir in {}",
+        base.display()
+    )
+}
+
+fn fallback_run_dir() -> Result<PathBuf> {
+    fallback_run_in(&std::env::temp_dir())
+}
+
+fn path_run_writable(paths: &Paths) -> bool {
+    dir_writable(paths.root())
+        && dir_writable(&paths.recipes_dir())
+        && (!paths.hf_dir().exists() || dir_writable(&paths.hf_dir()))
+}
+
+fn local_run_paths(
+    paths: Paths,
+    detected_mode: InstallMode,
+    user_dir: Option<PathBuf>,
+) -> Result<Paths> {
+    if path_run_writable(&paths)
+        || (paths.install_mode == InstallMode::System && detected_mode == InstallMode::System)
+    {
+        return Ok(paths);
+    }
+    if let Some(dir) = user_dir {
+        let user_paths = Paths::with_root(dir, InstallMode::User);
+        if user_paths.root() != paths.root() && path_run_writable(&user_paths) {
+            return Ok(user_paths);
+        }
+    }
+    Ok(Paths::with_root(fallback_run_dir()?, InstallMode::User))
 }
 
 fn dir_writable(dir: &Path) -> bool {
