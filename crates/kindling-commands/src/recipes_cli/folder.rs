@@ -365,25 +365,6 @@ async fn load_v2_overlay(
     Ok(extract_overlay_entry(&text, id))
 }
 
-fn merge_json_obj(base: &serde_json::Value, patch: &serde_json::Value) -> serde_json::Value {
-    match (base, patch) {
-        (serde_json::Value::Object(b), serde_json::Value::Object(p)) => {
-            let mut merged = b.clone();
-            for (k, v) in p {
-                if v.is_null() {
-                    merged.remove(k);
-                } else if let Some(prev) = merged.get(k) {
-                    merged.insert(k.clone(), merge_json_obj(prev, v));
-                } else {
-                    merged.insert(k.clone(), v.clone());
-                }
-            }
-            serde_json::Value::Object(merged)
-        }
-        (_, other) => other.clone(),
-    }
-}
-
 pub(super) fn check_v2_recipe(path: &Path) -> Result<crate::recipe::ValidatedRecipe> {
     let (dir, model_path) = if path.is_dir() {
         (path, path.join("model.json"))
@@ -424,55 +405,70 @@ pub(super) fn check_v2_recipe(path: &Path) -> Result<crate::recipe::ValidatedRec
             .with_context(|| format!("invalid variant name in {model_ctx}"))?;
         let mut flat = serde_json::Map::new();
         flat.insert("name".into(), serde_json::Value::String(id.to_string()));
-        for section in ["weights", "serve", "lower", "config", "draft"] {
-            let merged = match (base.get(section), variant.get(section)) {
-                (Some(b), Some(v)) => Some(merge_json_obj(b, v)),
-                (Some(b), None) => Some(b.clone()),
-                (None, Some(v)) => Some(v.clone()),
-                (None, None) => None,
-            };
-            if let Some(val) = merged
-                && !val.is_null()
-            {
-                flat.insert(section.into(), val);
-            }
-        }
-        let toml_text = v2_recipe_toml(&serde_json::Value::Object(flat))?;
-        let validated =
-            validate_recipe(&toml_text).map_err(|e| anyhow::anyhow!("variant `{vname}`: {e}"))?;
-        if let Some(acc) = combined.as_mut() {
-            for r in validated.repos {
-                if !acc.repos.contains(&r) {
-                    acc.repos.push(r);
+        apply_v2_sections(&mut flat, base);
+        apply_v2_sections(&mut flat, variant);
+        for (label, eff) in expand_required(&doc, vname, flat)? {
+            let toml_text = v2_recipe_toml(&serde_json::Value::Object(eff))?;
+            let validated = validate_recipe(&toml_text)
+                .map_err(|e| anyhow::anyhow!("variant `{label}`: {e}"))?;
+            if let Some(acc) = combined.as_mut() {
+                for r in validated.repos {
+                    if !acc.repos.contains(&r) {
+                        acc.repos.push(r);
+                    }
                 }
-            }
-            for p in validated.pinned_repos {
-                if !acc.pinned_repos.contains(&p) {
-                    acc.pinned_repos.push(p);
+                for p in validated.pinned_repos {
+                    if !acc.pinned_repos.contains(&p) {
+                        acc.pinned_repos.push(p);
+                    }
                 }
-            }
-            for m in validated.pinned_magnets {
-                if !acc.pinned_magnets.contains(&m) {
-                    acc.pinned_magnets.push(m);
+                for m in validated.pinned_magnets {
+                    if !acc.pinned_magnets.contains(&m) {
+                        acc.pinned_magnets.push(m);
+                    }
                 }
+            } else {
+                combined = Some(validated);
             }
-        } else {
-            combined = Some(validated);
         }
     }
     combined.context("expected at least one variant")
 }
 
-fn copy_env_example(dest: &Path) -> Result<bool> {
+pub(super) fn copy_env_example(dest: &Path) -> Result<bool> {
     let example = dest.join(".env.example");
     let env = dest.join(".env");
-    if example.is_file() && !env.exists() {
-        fs::copy(&example, &env).with_context(|| {
-            format!("failed to copy {} to {}", example.display(), env.display())
-        })?;
-        return Ok(true);
+    match fs::symlink_metadata(&example) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("refusing to follow symlink {}", example.display());
+        }
+        Ok(meta) if !meta.is_file() => return Ok(false),
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", example.display()));
+        }
     }
-    Ok(false)
+    match fs::symlink_metadata(&env) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("refusing to overwrite symlink {}", env.display());
+        }
+        Ok(_) => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", env.display()));
+        }
+    }
+    let mut src = fs::File::open(&example)
+        .with_context(|| format!("failed to open {}", example.display()))?;
+    let mut dst = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&env)
+        .with_context(|| format!("failed to create {}", env.display()))?;
+    std::io::copy(&mut src, &mut dst)
+        .with_context(|| format!("failed to copy {} to {}", example.display(), env.display()))?;
+    Ok(true)
 }
 
 async fn fetch_folder_via_http(
@@ -536,12 +532,35 @@ fn make_scratch_dir(parent: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn move_staged_dir(src: &Path, dest: &Path, allow_top_git: bool) -> Result<()> {
+    check_no_symlinks(src, allow_top_git)?;
+    check_dest_links(dest)?;
+    if let Ok(meta) = fs::symlink_metadata(dest) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            bail!("destination {} is not a safe directory", dest.display());
+        }
+        fs::remove_dir(dest)?;
+    }
+    fs::rename(src, dest).with_context(|| {
+        format!(
+            "failed to move fetched recipe {} to {}",
+            src.display(),
+            dest.display()
+        )
+    })
+}
+
 fn fetch_folder_sparse_git(
     repo_url: &str,
     git_ref: Option<&str>,
     id: &str,
     dest: &Path,
 ) -> Result<()> {
+    if let Some(r) = git_ref
+        && r.starts_with('-')
+    {
+        bail!("invalid git ref `{r}`");
+    }
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
     let tmp = make_scratch_dir(parent)?;
     let res = (|| -> Result<()> {
@@ -555,6 +574,7 @@ fn fetch_folder_sparse_git(
                 "1",
                 "--filter=blob:none",
                 "--no-checkout",
+                "--",
                 repo_url,
                 &clone_str,
             ],
@@ -585,21 +605,20 @@ fn fetch_folder_sparse_git(
             Some(&clone_dir),
         )?;
         run_git(&["checkout", "--quiet", &rev], Some(&clone_dir))?;
-        if let Ok(meta) = fs::symlink_metadata(dest) {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                bail!("destination {} is not a safe directory", dest.display());
-            }
-            fs::remove_dir(dest)?;
-        }
         let src = clone_dir.join(id);
-        fs::rename(&src, dest).with_context(|| {
-            format!(
-                "failed to move fetched recipe {} to {}",
-                src.display(),
-                dest.display()
-            )
-        })?;
-        Ok(())
+        let root_canon = fs::canonicalize(&clone_dir)
+            .with_context(|| format!("failed to canonicalize {}", clone_dir.display()))?;
+        let meta = fs::symlink_metadata(&src)
+            .with_context(|| format!("fetched recipe {} not found", src.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            bail!("fetched recipe {} is not a safe directory", src.display());
+        }
+        let src_canon = fs::canonicalize(&src)
+            .with_context(|| format!("failed to canonicalize {}", src.display()))?;
+        if !src_canon.starts_with(&root_canon) {
+            bail!("fetched recipe {} escapes clone directory", src.display());
+        }
+        move_staged_dir(&src, dest, false)
     })();
     let _ = fs::remove_dir_all(&tmp);
     res
@@ -611,12 +630,20 @@ fn fetch_folder_with_history(
     id: &str,
     dest: &Path,
 ) -> Result<()> {
+    if let Some(r) = git_ref
+        && r.starts_with('-')
+    {
+        bail!("invalid git ref `{r}`");
+    }
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
     let tmp = make_scratch_dir(parent)?;
     let res = (|| -> Result<()> {
         let bare_dir = tmp.join("history.git");
         let bare_str = bare_dir.to_string_lossy().into_owned();
-        run_git(&["clone", "--quiet", "--bare", repo_url, &bare_str], None)?;
+        run_git(
+            &["clone", "--quiet", "--bare", "--", repo_url, &bare_str],
+            None,
+        )?;
         let rev = if let Some(r) = git_ref {
             run_git(&["fetch", "--quiet", "origin", r], Some(&bare_dir))?;
             "FETCH_HEAD"
@@ -669,7 +696,8 @@ fn fetch_folder_with_history(
             }
         }
 
-        let dest_str = dest.to_string_lossy().into_owned();
+        let staged = tmp.join("staged");
+        let staged_str = staged.to_string_lossy().into_owned();
         run_git(
             &[
                 "clone",
@@ -678,18 +706,22 @@ fn fetch_folder_with_history(
                 "--single-branch",
                 "--branch",
                 "recipe",
+                "--",
                 &bare_str,
-                &dest_str,
+                &staged_str,
             ],
             None,
         )?;
-        run_git(&["branch", "--quiet", "-m", "recipe", "main"], Some(dest))?;
-        run_git(&["remote", "remove", "origin"], Some(dest))?;
+        run_git(
+            &["branch", "--quiet", "-m", "recipe", "main"],
+            Some(&staged),
+        )?;
+        run_git(&["remote", "remove", "origin"], Some(&staged))?;
 
         let prefix = format!("refs/tags/{id}/");
         let refs_out = run_git(
             &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
-            Some(dest),
+            Some(&staged),
         )?;
         for line in refs_out.lines() {
             let mut parts = line.split_whitespace();
@@ -698,13 +730,16 @@ fn fetch_folder_with_history(
             };
             if let Some(short) = full_ref.strip_prefix(&prefix) {
                 let new_ref = format!("refs/tags/{short}");
-                run_git(&["update-ref", &new_ref, sha], Some(dest))?;
-                run_git(&["update-ref", "-d", full_ref], Some(dest))?;
+                run_git(&["update-ref", &new_ref, sha], Some(&staged))?;
+                run_git(&["update-ref", "-d", full_ref], Some(&staged))?;
             }
         }
 
-        let exclude_file = dest.join(".git/info/exclude");
-        if exclude_file.exists() {
+        let exclude_file = staged.join(".git/info/exclude");
+        if let Ok(meta) = fs::symlink_metadata(&exclude_file)
+            && !meta.file_type().is_symlink()
+            && meta.is_file()
+        {
             let mut existing = fs::read_to_string(&exclude_file).unwrap_or_default();
             if !existing.ends_with('\n') && !existing.is_empty() {
                 existing.push('\n');
@@ -712,7 +747,7 @@ fn fetch_folder_with_history(
             existing.push_str(".env\n");
             let _ = fs::write(&exclude_file, existing);
         }
-        Ok(())
+        move_staged_dir(&staged, dest, true)
     })();
     let _ = fs::remove_dir_all(&tmp);
     res

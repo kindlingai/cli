@@ -575,23 +575,60 @@ fn resolve_client_paths(
     Paths::with_root(user_dir, InstallMode::User)
 }
 
-fn fallback_run_dir() -> PathBuf {
-    #[cfg(unix)]
-    let name = format!("kindling-local-{}", nix::unistd::geteuid().as_raw());
-    #[cfg(not(unix))]
-    let name = "kindling-local".to_string();
-    let dir = std::env::temp_dir().join(name);
-    if !dir.exists() {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        let _ = builder.create(&dir);
+fn dir_owned_private(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
     }
-    dir
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.uid() == nix::unistd::geteuid().as_raw() && (meta.mode() & 0o777) == 0o700
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn create_private_dir(dir: &Path) -> bool {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).is_ok() && dir_owned_private(dir)
+}
+
+fn fallback_run_in(base: &Path) -> PathBuf {
+    #[cfg(unix)]
+    let prefix = format!("kindling-local-{}", nix::unistd::geteuid().as_raw());
+    #[cfg(not(unix))]
+    let prefix = "kindling-local".to_string();
+    let preferred = base.join(&prefix);
+    if dir_owned_private(&preferred) || create_private_dir(&preferred) {
+        return preferred;
+    }
+    for attempt in 0..16u32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let unique = base.join(format!(
+            "{prefix}-{}-{nanos:x}-{attempt}",
+            std::process::id()
+        ));
+        if create_private_dir(&unique) {
+            return unique;
+        }
+    }
+    base.join(format!("{prefix}-{}", std::process::id()))
+}
+
+fn fallback_run_dir() -> PathBuf {
+    fallback_run_in(&std::env::temp_dir())
 }
 
 fn path_run_writable(paths: &Paths) -> bool {

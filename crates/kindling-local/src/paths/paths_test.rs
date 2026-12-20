@@ -163,3 +163,33 @@ fn recipes_skip_readonly_state() {
     set_mode(&root.join("recipes"), 0o755).unwrap();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn fallback_rejects_unsafe() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = temp_dir("fallback-safe");
+    let uid = nix::unistd::geteuid().as_raw();
+    let preferred = root.join(format!("kindling-local-{uid}"));
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    symlink(&outside, &preferred).unwrap();
+    let picked = fallback_run_in(&root);
+    assert_ne!(picked, preferred);
+    assert_eq!(
+        fs::symlink_metadata(&picked).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let _ = fs::remove_dir_all(&picked);
+    fs::remove_file(&preferred).unwrap();
+
+    fs::create_dir(&preferred).unwrap();
+    set_mode(&preferred, 0o755).unwrap();
+    let picked2 = fallback_run_in(&root);
+    assert_ne!(picked2, preferred);
+    assert_eq!(
+        fs::symlink_metadata(&picked2).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let _ = fs::remove_dir_all(&root);
+}

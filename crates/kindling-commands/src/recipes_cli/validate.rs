@@ -93,10 +93,16 @@ pub(super) fn is_safe_id(id: &str) -> bool {
 pub(super) fn is_safe_ref(r: &str) -> bool {
     !r.is_empty()
         && !r.starts_with('.')
+        && !r.ends_with('.')
+        && !r.ends_with(' ')
         && !r.contains("..")
         && !r.contains('/')
         && !r.contains('\\')
+        && !r.contains(':')
         && !r.contains('\0')
+        && !is_windows_reserved(r)
+        && Path::new(r).components().collect::<Vec<_>>()
+            == [Component::Normal(std::ffi::OsStr::new(r))]
 }
 
 fn is_macos_link(path: &Path) -> bool {
@@ -217,6 +223,136 @@ pub(super) fn check_no_overlap(
     Ok(())
 }
 
+/// Rejects symlinks and nested `.git` directories inside fetched trees.
+pub(super) fn check_no_symlinks(root: &Path, allow_top_git: bool) -> Result<()> {
+    let meta = fs::symlink_metadata(root)
+        .with_context(|| format!("failed to inspect {}", root.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        bail!("fetched recipe {} is not a safe directory", root.display());
+    }
+    check_dir_links(root, allow_top_git)
+}
+
+fn check_dir_links(dir: &Path, allow_top_git: bool) -> Result<()> {
+    for entry in
+        fs::read_dir(dir).with_context(|| format!("failed to read directory {}", dir.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = entry.path();
+        if name == ".git" {
+            if allow_top_git {
+                continue;
+            }
+            bail!(
+                "fetched recipe contains unexpected .git entry {}",
+                path.display()
+            );
+        }
+        let meta = fs::symlink_metadata(&path)
+            .with_context(|| format!("failed to inspect {}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            bail!("fetched recipe contains symlink {}", path.display());
+        }
+        if meta.is_dir() {
+            check_dir_links(&path, false)?;
+        } else if !meta.is_file() {
+            bail!(
+                "fetched recipe contains unsupported entry {}",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn merge_json_obj(base: &Value, patch: &Value) -> Value {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) => {
+            let mut merged = b.clone();
+            for (k, v) in p {
+                if v.is_null() {
+                    merged.remove(k);
+                } else if let Some(prev) = merged.get(k) {
+                    merged.insert(k.clone(), merge_json_obj(prev, v));
+                } else {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            Value::Object(merged)
+        }
+        (_, other) => other.clone(),
+    }
+}
+
+pub(super) fn apply_v2_sections(flat: &mut Map<String, Value>, patch: &Value) {
+    for section in ["weights", "serve", "lower", "config", "draft"] {
+        let Some(val) = patch.get(section) else {
+            continue;
+        };
+        if val.is_null() {
+            flat.remove(section);
+        } else if let Some(prev) = flat.get(section) {
+            let merged = merge_json_obj(prev, val);
+            if merged.is_null() {
+                flat.remove(section);
+            } else {
+                flat.insert(section.into(), merged);
+            }
+        } else {
+            flat.insert(section.into(), val.clone());
+        }
+    }
+}
+
+fn component_matches(comp: &Value, vname: &str) -> bool {
+    let Some(scope) = comp.get("for").and_then(Value::as_object) else {
+        return true;
+    };
+    match scope.get("variant") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s == vname,
+        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(vname)),
+        _ => false,
+    }
+}
+
+/// Expands applicable required component ladders into effective flattened maps.
+pub(super) fn expand_required(
+    doc: &Value,
+    vname: &str,
+    base_flat: Map<String, Value>,
+) -> Result<Vec<(String, Map<String, Value>)>> {
+    let mut states = vec![(vname.to_string(), base_flat)];
+    let Some(comps) = doc.get("components").and_then(Value::as_array) else {
+        return Ok(states);
+    };
+    for comp in comps {
+        if comp.get("required").and_then(Value::as_bool) != Some(true)
+            || !component_matches(comp, vname)
+        {
+            continue;
+        }
+        let cname = comp["name"].as_str().unwrap_or("component");
+        let rungs = comp
+            .get("ladder")
+            .and_then(Value::as_array)
+            .filter(|l| !l.is_empty())
+            .with_context(|| format!("required component `{cname}` has empty ladder"))?;
+        let mut next = Vec::with_capacity(states.len() * rungs.len());
+        for (label, state) in &states {
+            for rung in rungs {
+                let rname = rung["name"].as_str().unwrap_or("rung");
+                let mut merged = state.clone();
+                apply_v2_sections(&mut merged, rung);
+                next.push((format!("{label} ({cname}={rname})"), merged));
+            }
+        }
+        states = next;
+    }
+    Ok(states)
+}
+
 fn drop_nulls(val: &Value) -> Option<Value> {
     match val {
         Value::Null => None,
@@ -245,9 +381,7 @@ fn scaffold_live_patch(weights: &mut Map<String, Value>, serve: &mut Map<String,
             .and_then(Value::as_object)
             .is_some_and(|e| e.contains_key(k))
     };
-    let needs_tts = TTS_KEYS.iter().any(|k| serve.contains_key(*k))
-        || has_extra("tts")
-        || has_extra("codec_path");
+    let needs_tts = TTS_KEYS.iter().any(|k| serve.contains_key(*k)) || has_extra("tts");
     let is_live = serve.get("task").and_then(Value::as_str) == Some(crate::recipe::LIVE_WORKLOAD)
         || ASR_KEYS.iter().any(|k| serve.contains_key(*k))
         || needs_tts
