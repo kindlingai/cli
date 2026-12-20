@@ -31,9 +31,7 @@ pub(super) async fn cmd_doctor(
 async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> Result<V2Pick> {
     let bin = bin.context("tesserax is not installed")?;
     let version = runtime_tesserax_version(paths, bin).await;
-    let target = v2_target(paths, id, None, None, &version)
-        .await
-        .with_context(|| format!("`{id}` is not a v2 recipe tesserax {version} can resolve"))?;
+    let target = v2_target(paths, id, None, None, &version).await?;
     let resolve = resolve_v2(bin, paths, &target.recipe, None, None, None);
     tokio::time::timeout(Duration::from_secs(5), resolve)
         .await
@@ -43,9 +41,6 @@ async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> Result<V2P
 pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
     match action {
         RecipeCommands::List {
-            hardware,
-            backend,
-            arch,
             model,
             all,
             json: json_out,
@@ -55,71 +50,47 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             let (repo, git_ref) = (repo.as_deref(), git_ref.as_deref());
-            let index = fetch_index(&paths, repo, git_ref).await?;
-            let version = match resolve_bin_with(&paths, None) {
-                Some(bin) => runtime_tesserax_version(&paths, &bin).await,
-                None => "unknown".to_string(),
-            };
+            let index = fetch_index_v2(&paths, repo, git_ref).await?;
             let filters = ListFilters {
-                hardware,
-                backend,
                 model,
-                arch,
                 include_retired: all,
             };
-            let index_v2 = fetch_index_v2(&paths, repo, git_ref).await;
-            let v2_rows = list_v2(&index_v2, &filters, &version, (repo, git_ref));
-            // A listed v2 model replaces its per-hardware rows.
-            let entries: Vec<_> = filter_recipes(&index, &filters)
-                .into_iter()
-                .filter(|r| !v2_rows.iter().any(|v| v.model == r.model))
-                .collect();
+            let rows = list_v2(&index, &filters);
             if json_out {
-                let mut out: Vec<Value> = v2_rows.iter().map(|r| json!(r)).collect();
-                for row in &mut out {
-                    row["schema"] = json!(2);
-                }
-                out.extend(entries.iter().map(|r| json!(r)));
-                println!("{}", serde_json::to_string_pretty(&out)?);
+                println!("{}", serde_json::to_string_pretty(&rows)?);
                 return Ok(());
             }
-            if entries.is_empty() && v2_rows.is_empty() {
+            if rows.is_empty() {
                 println!("No matching recipes.");
                 return Ok(());
             }
-            let v2_table = v2_rows.iter().map(|r| {
-                let (id, status) = (r.id.clone(), r.status.clone());
-                [
-                    id.clone(),
-                    "any (v2)".into(),
-                    "auto".into(),
-                    status,
-                    format!("{id}/"),
-                ]
-            });
-            let rows: Vec<[String; 5]> = v2_table
-                .chain(entries.iter().map(|r| {
+            let table: Vec<[String; 4]> = rows
+                .iter()
+                .map(|r| {
+                    let variants = if r.variants.is_empty() {
+                        "-".to_string()
+                    } else {
+                        r.variants.join(",")
+                    };
                     [
                         r.id.clone(),
-                        r.hardware_display(),
-                        r.backend().unwrap_or("-").to_string(),
                         r.status.clone(),
-                        r.path.clone(),
+                        variants,
+                        r.title.clone().unwrap_or_else(|| "-".to_string()),
                     ]
-                }))
+                })
                 .collect();
-            let w0 = rows.iter().map(|r| r[0].len()).max().unwrap_or(2).max(2);
-            let w1 = rows.iter().map(|r| r[1].len()).max().unwrap_or(8).max(8);
-            let w2 = rows.iter().map(|r| r[2].len()).max().unwrap_or(7).max(7);
-            let w3 = rows.iter().map(|r| r[3].len()).max().unwrap_or(6).max(6);
+            let w0 = table.iter().map(|r| r[0].len()).max().unwrap_or(2).max(2);
+            let w1 = table.iter().map(|r| r[1].len()).max().unwrap_or(6).max(6);
+            let w2 = table.iter().map(|r| r[2].len()).max().unwrap_or(8).max(8);
             println!(
-                "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  PATH",
-                "ID", "HARDWARE", "BACKEND", "STATUS"
+                "{:<w0$}  {:<w1$}  {:<w2$}  TITLE",
+                "ID", "STATUS", "VARIANTS"
             );
-            for row in rows {
+            for row in table {
                 println!(
-                    "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}",
-                    row[0], row[1], row[2], row[3], row[4]
+                    "{:<w0$}  {:<w1$}  {:<w2$}  {}",
+                    row[0], row[1], row[2], row[3]
                 );
             }
             Ok(())
@@ -156,38 +127,34 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
                 }
                 return Ok(());
             }
+            if as_path.is_dir() && as_path.join("model.json").is_file() {
+                let target = as_path.join("model.json");
+                let text = fs::read_to_string(&target)
+                    .with_context(|| format!("failed to read {}", target.display()))?;
+                if json_out {
+                    let doc: Value = serde_json::from_str(&text)
+                        .with_context(|| format!("invalid JSON in {}", target.display()))?;
+                    println!("{}", serde_json::to_string_pretty(&doc)?);
+                } else {
+                    print!("{text}");
+                }
+                return Ok(());
+            }
 
-            let index = fetch_index(&paths, repo.as_deref(), git_ref.as_deref()).await?;
-            let entry = find_recipe(&index, &id)?.clone();
-            let toml_text =
-                fetch_entry_recipe_toml(&paths, &entry, repo.as_deref(), git_ref.as_deref())
-                    .await?;
+            let index = fetch_index_v2(&paths, repo.as_deref(), git_ref.as_deref()).await?;
+            let (model_id, doc) = find_v2_model(&index, &id)?;
             if json_out {
-                let parsed: Option<toml::Value> = toml::from_str(&toml_text).ok();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "entry": entry,
-                        "recipe_toml": toml_text,
-                        "parsed": parsed,
-                    }))?
-                );
+                println!("{}", serde_json::to_string_pretty(doc)?);
             } else {
-                println!(
-                    "# {} ({}, backend: {}, status: {})",
-                    entry.id,
-                    entry.hardware_display(),
-                    entry.backend().unwrap_or("-"),
-                    entry.status
-                );
-                if let Some(title) = entry.title() {
+                println!("# {model_id} (status: {})", v2_status(doc));
+                if let Some(title) = doc["model"]["title"].as_str() {
                     println!("# {title}");
                 }
-                if !entry.url.is_empty() {
-                    println!("# {}", entry.url);
+                if let Some(min) = doc["base"]["min_tesserax"].as_str() {
+                    println!("# min_tesserax: {min}");
                 }
                 println!();
-                print!("{toml_text}");
+                println!("{}", serde_json::to_string_pretty(doc)?);
             }
             Ok(())
         }
@@ -212,26 +179,18 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
             )
             .await?;
 
-            let title = res.entry.title().unwrap_or(&res.entry.id);
-            let variant = res
-                .entry
-                .kindling_variant()
-                .map(|v| format!(", {v}"))
-                .unwrap_or_default();
-            println!("{}: {title}{variant}", res.entry.id);
-            println!("on {} ({})", res.entry.hardware_display(), res.entry.status);
+            let title = res.title.as_deref().unwrap_or(&res.id);
+            println!("{}: {title} ({})", res.id, res.status);
             println!("Fetched to: {}", res.dest_dir.display());
             if res.copied_env {
                 println!("Copied .env.example to .env.");
-            }
-            if !res.entry.url.is_empty() {
-                println!("Browse: {}", res.entry.url);
             }
             Ok(())
         }
         RecipeCommands::Size {
             target,
             profile,
+            variant,
             json: json_out,
             repo,
             git_ref,
@@ -245,7 +204,7 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
                 &paths,
                 &tesserax_bin,
                 &target,
-                profile.as_deref(),
+                (profile.as_deref(), variant.as_deref()),
                 repo.as_deref(),
                 git_ref.as_deref(),
             )

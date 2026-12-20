@@ -37,6 +37,8 @@ pub struct TesseraxSizeDevice {
     #[serde(default)]
     pub backend: String,
     #[serde(default)]
+    pub integrated: bool,
+    #[serde(default)]
     pub total: u64,
     #[serde(default)]
     pub free: Option<u64>,
@@ -47,12 +49,16 @@ pub struct TesseraxSizeHost {
     #[serde(default)]
     pub total: u64,
     #[serde(default)]
-    pub available: u64,
+    pub available: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TesseraxSizeOutput {
     pub need: u64,
+    #[serde(default)]
+    pub ple: u64,
+    #[serde(default)]
+    pub host_need: u64,
     #[serde(default)]
     pub fits: bool,
     #[serde(default)]
@@ -61,6 +67,13 @@ pub struct TesseraxSizeOutput {
     pub device: TesseraxSizeDevice,
     #[serde(default)]
     pub host: TesseraxSizeHost,
+}
+
+impl TesseraxSizeOutput {
+    /// Separate host RAM required by discrete-GPU PLE or host offload.
+    pub fn host_required_bytes(&self) -> u64 {
+        self.host_need.max(self.ple)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +258,7 @@ fn budget_fits(
 }
 
 /// Maximum need for new instances passing checks (a) and (c).
-pub fn admission_room(probe: &MachineProbe, headroom_bytes: u64, active_budget_sum: u64) -> u64 {
+fn admission_room(probe: &MachineProbe, headroom_bytes: u64, active_budget_sum: u64) -> u64 {
     // (a): beside the active budgets on the whole device.
     let left = (probe.inventory.device_memory_bytes).saturating_sub(active_budget_sum);
     let free = match probe.inventory.backend == "metal" {
@@ -254,6 +267,38 @@ pub fn admission_room(probe: &MachineProbe, headroom_bytes: u64, active_budget_s
         false => effective_free_bytes(probe).min(left),
     };
     free.saturating_sub(effective_headroom_bytes(headroom_bytes, probe))
+}
+
+/// Room limit for daemon v2 picks, plus the admission cap.
+pub fn v2_daemon_room(
+    probe: &MachineProbe,
+    others: &kindling_local::local_state::LocalConfig,
+    budget_gb: Option<u64>,
+) -> (Option<u64>, u64) {
+    let inv = &probe.inventory;
+    let desired = others.to_desired_state(inv.device_memory_bytes, inv.shares_host_memory);
+    let active: u64 = desired.instances.iter().map(|i| i.budget_bytes).sum();
+    let base_room = admission_room(probe, desired.settings.headroom_bytes, active);
+    let room = budget_gb.map_or(base_room, |g| base_room.min(g.saturating_mul(GIB)));
+    let eff_headroom = effective_headroom_bytes(desired.settings.headroom_bytes, probe);
+    let capped = budget_gb.is_some_and(|g| g.saturating_mul(GIB) < inv.device_memory_bytes);
+    // Unconstrained machines let the engine read live free memory directly.
+    let constrained = active > 0 || eff_headroom > 0 || capped;
+    let limit = (constrained && room < inv.device_memory_bytes).then_some(room);
+    (limit, base_room)
+}
+
+/// Foreground v2 room: min(live free, budget), keeping capacity.
+pub fn v2_foreground_room(probe: &MachineProbe, budget_gb: Option<u64>) -> Option<u64> {
+    let cap = budget_gb?.saturating_mul(GIB);
+    let installed = probe.inventory.device_memory_bytes;
+    let live = if installed > 0 {
+        effective_free_bytes(probe).min(installed)
+    } else {
+        effective_free_bytes(probe)
+    };
+    let room = cap.min(live);
+    (installed == 0 || room < installed).then_some(room)
 }
 
 /// Admission check (c): `need + headroom_bytes <= effective_free_bytes(probe)`.
@@ -286,15 +331,23 @@ pub fn fits_live_free(
     (fits, eff_free, eff_headroom)
 }
 
-/// True when the user overrides any numeric sizing knob.
-fn has_numeric_knob_override(knobs: &InstanceKnobs) -> bool {
-    knobs.max_model_len.is_some() || knobs.slots.is_some() || knobs.kv_cache_tokens.is_some()
+/// True when the user explicitly overrides a numeric sizing knob.
+fn has_numeric_knob_override(knobs: &InstanceKnobs, numeric_override: Option<bool>) -> bool {
+    match numeric_override {
+        Some(explicit) => explicit,
+        None => {
+            knobs.max_model_len.is_some()
+                || knobs.slots.is_some()
+                || knobs.kv_cache_tokens.is_some()
+        }
+    }
 }
 
 /// (b), (c). docs/internals.md#guard-admission-checks
 #[allow(clippy::too_many_arguments)]
 fn evaluate_size_admission(
     knobs: &InstanceKnobs,
+    numeric_override: Option<bool>,
     budget_bytes: u64,
     active_budget_sum: u64,
     headroom_bytes: u64,
@@ -306,7 +359,7 @@ fn evaluate_size_admission(
 
     if size_out.need > budget_bytes {
         // Explicit numeric knobs may exceed budget if capacity fits.
-        if has_numeric_knob_override(knobs) {
+        if has_numeric_knob_override(knobs, numeric_override) {
             if !budget_fits(active_budget_sum, size_out.need, eff_headroom, total_bytes) {
                 let detail = format!(
                     "rule(b) knob-adjusted need exceeds total capacity: backend={} need={} budget={} active={} headroom={} effective_headroom={} total={} device_free={:?} size_device_free={:?} host_available={}",
@@ -378,6 +431,31 @@ fn evaluate_size_admission(
         });
     }
 
+    // Discrete GPUs hold PLE/offloaded tables in host RAM separately.
+    let host_need = size_out.host_required_bytes();
+    if !fresh_probe.inventory.shares_host_memory && host_need > 0 {
+        let host_avail = match size_out.host.available {
+            Some(avail) => fresh_probe.host_available_bytes.min(avail),
+            None => fresh_probe.host_available_bytes,
+        };
+        if host_need > host_avail {
+            let detail = format!(
+                "rule(c) host memory failed: backend={} host_need={} ple={} host_available={} size_host_available={:?} host_total={}",
+                fresh_probe.inventory.backend,
+                host_need,
+                size_out.ple,
+                fresh_probe.host_available_bytes,
+                size_out.host.available,
+                fresh_probe.inventory.host_memory_bytes,
+            );
+            return Err(AdmissionFailure {
+                reason: InstanceReason::NoFit,
+                detail,
+                need_bytes: Some(size_out.need),
+            });
+        }
+    }
+
     Ok(Some(size_out.need))
 }
 
@@ -430,6 +508,7 @@ pub(crate) async fn check_admission(
     instance_dir: &Path,
     profile: Option<&str>,
     knobs: &InstanceKnobs,
+    numeric_override: Option<bool>,
     cluster: Option<&ClusterSpec>,
     mentat_control_addr: Option<&str>,
     tesserax_version: &str,
@@ -499,6 +578,7 @@ pub(crate) async fn check_admission(
 
     evaluate_size_admission(
         knobs,
+        numeric_override,
         budget_bytes,
         active_budget_sum,
         headroom_bytes,

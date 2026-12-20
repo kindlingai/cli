@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 const MACHINE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const GIB: f64 = (1u64 << 30) as f64;
 
 /// Persisted P2P policy (`desired.json`/`local.toml`), overlaid by CLI flags.
 pub fn p2p_env_from_paths(paths: &Paths, no_p2p_flag: bool, p2p_seed_flag: bool) -> P2pEnv {
@@ -65,6 +64,7 @@ pub fn apply_tesserax_env(
         "FAKE_FETCH_DELAY_MS",
         "FAKE_SIZE_DEVICE_FREE",
         "FAKE_SIZE_BACKEND",
+        "FAKE_SIZE_PLE",
         "FAKE_JOIN_MS",
         "FAKE_REALTIME",
         "FAKE_DUMP_ENV",
@@ -141,7 +141,7 @@ pub async fn resolve_v2(
     recipe: &str,
     variant: Option<&str>,
     slots: Option<u64>,
-    room_bytes: Option<u64>,
+    room_cap_bytes: Option<u64>,
 ) -> Result<V2Pick> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(recipe);
@@ -152,12 +152,11 @@ pub async fn resolve_v2(
         cmd.arg("--slots").arg(n.to_string());
     }
     cmd.arg("recipe").arg("--json");
-    // Sets device memory too. Only shared-memory callers retain their class.
-    if let Some(bytes) = room_bytes {
-        cmd.arg("--vram-gib").arg((bytes as f64 / GIB).to_string());
-    }
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
-    apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
+    apply_tesserax_env(&mut cmd, paths, room_cap_bytes, None, P2pEnv::default());
+    if room_cap_bytes.is_none() {
+        cmd.env_remove("TESSERA_MEMORY");
+    }
     // Clients use their cache if daemon recipe cache is unwritable.
     cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
     let output = cmd

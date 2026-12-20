@@ -249,24 +249,24 @@ pub fn check_preflight(log: &Path) {
     );
 }
 
-pub fn list_legacy(state_dir: &Path, mock_url: &str, tesserax: &Path) {
-    // `kindling recipes list --backend cuda --hardware geforce --json`
-    let filters = ["--backend", "cuda", "--hardware", "geforce"];
-    let list_out = recipe_list(state_dir, mock_url, tesserax, "0.8.3", &filters);
-    crate::assert_success(&list_out, "recipes list");
-    // The default fake engine is too old for v2.
-    let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
-    let arr = listed.as_array().unwrap();
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["id"], "demo-rtx-5090");
-}
+pub fn check_v2_index(state_dir: &Path, mock_url: &str, tesserax: &Path) {
+    // Fetches and caches index.v2.json.
+    let listed = recipe_list(state_dir, mock_url, tesserax, "0.8.5", &[]);
+    crate::assert_success(&listed, "recipes list");
+    let rows: Vec<Value> = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(v2_ids(&listed), ["demo", "demo2"]);
+    assert_eq!(rows[0]["schema"], 2);
 
-pub fn check_index(state_dir: &Path, mock_url: &str, tesserax: &Path) {
-    // index.v2.json is fetched and cached like index.json.
-    let list_v2 = recipe_list(state_dir, mock_url, tesserax, "0.8.5", &[]);
-    let ids = v2_ids(&list_v2);
-    // The engine cannot read this repo, so no v2 row.
-    assert_eq!(ids, ["demo-rtx-5090", "demo-mac-m4"]);
+    let filtered = recipe_list(
+        state_dir,
+        mock_url,
+        tesserax,
+        "0.8.5",
+        &["--model", "demo2"],
+    );
+    crate::assert_success(&filtered, "recipes list --model");
+    assert_eq!(v2_ids(&filtered), ["demo2"]);
+
     let cache = fs::read_dir(state_dir.join("cache/recipes")).unwrap();
     let names: Vec<String> = cache
         .flatten()
@@ -276,53 +276,46 @@ pub fn check_index(state_dir: &Path, mock_url: &str, tesserax: &Path) {
         names.iter().any(|n| n.ends_with("-index.v2.json")),
         "{names:?}"
     );
-
-    // Cache file should be populated under <state>/cache/recipes/
     assert!(
-        fs::read_dir(state_dir.join("cache/recipes"))
-            .unwrap()
-            .next()
-            .is_some()
+        !names.iter().any(|n| n.ends_with("-index.json")),
+        "{names:?}"
     );
 }
 
 pub fn show_recipe(state_dir: &Path, mock_url: &str) {
-    // `kindling recipes show demo-rtx-5090 --json`
+    // `kindling recipes show demo --json`
     let args = [
         "recipes",
         "show",
-        "demo-rtx-5090",
+        "demo",
         "--repo",
         mock_url,
         "--json",
         "--state-dir",
     ];
     let show_out = run_cli(state_dir, &args);
-    assert!(show_out.status.success());
+    crate::assert_success(&show_out, "recipes show");
     let shown: Value = serde_json::from_slice(&show_out.stdout).unwrap();
-    assert_eq!(shown["entry"]["id"], "demo-rtx-5090");
-    assert!(
-        shown["recipe_toml"]
-            .as_str()
-            .unwrap()
-            .contains("kindlingai/demo-model@")
-    );
+    assert_eq!(shown["schema"], "2.0.0");
+    assert_eq!(shown["model"]["id"], "demo");
 }
 
-pub fn size_recipe(state_dir: &Path, out_dir: &Path, tesserax: &Path) {
-    // `kindling recipes check <out_dir>`
+pub fn size_recipe(base: &Path, state_dir: &Path, tesserax: &Path) {
+    let recipe_file = base.join("size-check.toml");
+    fs::write(&recipe_file, sample_recipe("size-demo")).unwrap();
+    // `kindling recipes check <recipe_file>`
     let check_out = Command::new(kindling_bin())
         .args(["recipes", "check"])
-        .arg(out_dir)
+        .arg(&recipe_file)
         .output()
         .unwrap();
-    assert!(check_out.status.success());
+    crate::assert_success(&check_out, "recipes check");
     assert!(String::from_utf8_lossy(&check_out.stdout).contains("ok (1 repo)"));
 
-    // `kindling recipes size <out_dir> --json --tesserax <fake>`
+    // `kindling recipes size <recipe_file> --json --tesserax <fake>`
     let size_out = Command::new(kindling_bin())
         .args(["recipes", "size"])
-        .arg(out_dir)
+        .arg(&recipe_file)
         .args(["--json", "--state-dir"])
         .arg(state_dir)
         .arg("--tesserax")

@@ -12,17 +12,15 @@ pub fn cache_models(state_dir: &std::path::Path) -> PathBuf {
 }
 
 pub fn history_repo(repo_dir: &Path) {
-    fs::write(repo_dir.join("index.json"), mock_index()).unwrap();
+    fs::write(repo_dir.join("index.v2.json"), MOCK_INDEX_V2).unwrap();
+    let doc: Value = serde_json::from_str(MOCK_INDEX_V2).unwrap();
+    fs::create_dir_all(repo_dir.join("demo")).unwrap();
     fs::write(
-        repo_dir.join("demo/rtx-5090/1x/exlr8/recipe.toml"),
-        sample_recipe("demo-model"),
+        repo_dir.join("demo/model.json"),
+        doc["models"]["demo"].to_string(),
     )
     .unwrap();
-    fs::write(
-        repo_dir.join("demo/rtx-5090/1x/exlr8/.env.example"),
-        "FOO=bar\n",
-    )
-    .unwrap();
+    fs::write(repo_dir.join("demo/.env.example"), "FOO=bar\n").unwrap();
 }
 
 pub fn history_git(repo_dir: &Path, args: &[&str]) -> std::process::Output {

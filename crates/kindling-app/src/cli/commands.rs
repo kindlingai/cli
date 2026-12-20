@@ -100,6 +100,9 @@ pub(super) enum Commands {
         /// Optional recipe profile name.
         #[arg(long)]
         profile: Option<String>,
+        /// v2 recipe variant (default: the engine picks).
+        #[arg(long)]
+        variant: Option<String>,
         #[command(flatten)]
         runtime: RuntimeArgs,
         /// Memory budget GiB (0 = auto). Portal-linked `-d` rejects it.

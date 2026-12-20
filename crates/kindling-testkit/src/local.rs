@@ -16,6 +16,7 @@ pub fn instance(id: &str, name: &str, workload: &str) -> LocalInstance {
         gated: false,
         start_seq: 1,
         knobs: InstanceKnobs::default(),
+        numeric_override: None,
     }
 }
 

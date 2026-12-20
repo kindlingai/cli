@@ -423,6 +423,7 @@ pub fn seed_instance(paths: &Paths) -> (PathBuf, LocalConfig) {
             kv_cache_tokens: None,
             default_reasoning_effort: None,
         },
+        numeric_override: None,
     });
     save_local_config(paths, &cfg).unwrap();
 

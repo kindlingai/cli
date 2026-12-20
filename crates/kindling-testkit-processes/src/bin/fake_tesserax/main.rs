@@ -44,7 +44,14 @@ fn main() {
     if let Some(log) = std::env::var_os("FAKE_DUMP_ENV") {
         use std::io::Write;
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
-            let _ = writeln!(f, "{}", args.join(" "));
+            let line = match (
+                args.iter().any(|a| a == "recipe"),
+                std::env::var("TESSERA_MEMORY").ok(),
+            ) {
+                (true, Some(mem)) => format!("{} TESSERA_MEMORY={mem}", args.join(" ")),
+                _ => args.join(" "),
+            };
+            let _ = writeln!(f, "{line}");
         }
     }
 
@@ -74,7 +81,7 @@ fn main() {
                 .unwrap_or_else(|_| kindling_components::tesserax_version().into())
         ),
         "machine" => cmd_machine(),
-        "recipe" => cmd_recipe(variant.as_deref(), &args[i + 1..]),
+        "recipe" => cmd_recipe(recipe_dir.as_deref(), variant.as_deref(), &args[i + 1..]),
         "size" => cmd_size(recipe_dir.as_deref()),
         "fetch" => cmd_fetch(recipe_dir.as_deref()),
         "tune" => {
@@ -133,7 +140,7 @@ fn cmd_machine() {
 }
 
 /// Canned v2 `recipe --json`. `FAKE_RECIPE_FITS=0` fits nothing.
-fn cmd_recipe(variant: Option<&str>, args: &[String]) {
+fn cmd_recipe(recipe_dir: Option<&std::path::Path>, variant: Option<&str>, args: &[String]) {
     if let Ok(ms) = std::env::var("FAKE_RECIPE_DELAY_MS") {
         std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
     }
@@ -141,21 +148,61 @@ fn cmd_recipe(variant: Option<&str>, args: &[String]) {
         eprintln!("fake: cannot resolve");
         std::process::exit(1);
     }
+    let machine: Option<serde_json::Value> = std::env::var("FAKE_MACHINE")
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    let shared = machine
+        .as_ref()
+        .and_then(|m| m["shares_host_memory"].as_bool())
+        .unwrap_or(true);
+    let mut class = machine
+        .as_ref()
+        .and_then(|m| m["class"].as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("cuda-sm_12x-128g")
+        .to_string();
+    let mut ram_step = machine
+        .as_ref()
+        .and_then(|m| m["ram_step"].as_u64())
+        .unwrap_or(128);
+    let model_name = recipe_dir
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("demo");
     let fits = std::env::var("FAKE_RECIPE_FITS").as_deref() != Ok("0");
     let variant = variant.unwrap_or("bit400");
+    let vram_gib = args
+        .iter()
+        .position(|a| a == "--vram-gib")
+        .and_then(|at| args.get(at + 1)?.parse::<f64>().ok());
+    // --vram-gib alters discrete class, while TESSERA_MEMORY keeps it.
+    if let Some(gib) = vram_gib
+        && !shared
+    {
+        let old = format!("-{ram_step}g");
+        let new_step = gib.round().max(1.0) as u64;
+        if class.ends_with(&old) {
+            class = format!("{}-{new_step}g", class.trim_end_matches(&old));
+        }
+        ram_step = new_step;
+    }
+    let mem_cap = std::env::var("TESSERA_MEMORY")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
     // Like the engine, the pick fills all available room.
-    let room = args.iter().position(|a| a == "--vram-gib");
-    let room = room.and_then(|at| args.get(at + 1)?.parse::<f64>().ok());
-    let need = room.map_or(2u64 << 30, |gib| (gib * (1u64 << 30) as f64).round() as u64);
+    let need = mem_cap
+        .or_else(|| vram_gib.map(|gib| (gib * (1u64 << 30) as f64).round() as u64))
+        .unwrap_or(2u64 << 30);
     let chosen = json!({
         "variant": variant, "label": "EXLR8", "role": "default", "kv_dtype": "fp8",
         "slots": 4, "kv_cache_tokens": 65536, "max_model_len": 32768,
         "need_bytes": need,
         "recipe": {
-            "name": "demo", "about": null,
+            "name": model_name, "about": null,
             "weights": {"hf": "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567"},
             "serve": {
-                "task": "generate", "served_model_name": "demo", "manifest": variant,
+                "task": "generate", "served_model_name": model_name, "manifest": variant,
                 "kv_dtype": "fp8", "slots": 4, "kv_cache_tokens": 65536,
                 "max_model_len": 32768, "mtp": 3
             },
@@ -167,7 +214,7 @@ fn cmd_recipe(variant: Option<&str>, args: &[String]) {
         ]
     });
     let doc = json!({
-        "schema": "2.0.0", "name": "demo", "class": "cuda-sm_12x-128g", "ram_step": 128,
+        "schema": "2.0.0", "name": model_name, "class": class, "ram_step": ram_step,
         "options": if fits { json!([chosen]) } else { json!([]) },
         "chosen": if fits { chosen } else { json!(null) },
         "notes": if fits { json!([]) } else {
@@ -235,16 +282,42 @@ fn cmd_size(recipe_dir: Option<&std::path::Path>) {
         Ok(_) => std::env::var("TESSERA_MEMORY").map_or(need, |m| m.parse().unwrap_or(need)),
         Err(_) => need,
     };
+    let machine: Option<serde_json::Value> = std::env::var("FAKE_MACHINE")
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    let gib = (1u64 << 30) as f64;
+    let gb = |k: &str, default: u64| {
+        machine
+            .as_ref()
+            .and_then(|m| m[k].as_f64())
+            .map_or(default, |v| (v * gib).round() as u64)
+    };
     let backend = std::env::var("FAKE_SIZE_BACKEND")
         .ok()
         .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            machine
+                .as_ref()
+                .and_then(|m| m["backend"].as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "cuda".to_string());
-    let total: u64 = 128 * (1u64 << 30);
+    let integrated = machine
+        .as_ref()
+        .and_then(|m| m["shares_host_memory"].as_bool())
+        .unwrap_or(true);
+    let total: u64 = gb("device_memory_gb", 128 * (1u64 << 30));
     let free: u64 = std::env::var("FAKE_SIZE_DEVICE_FREE")
         .ok()
         .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(100 * (1u64 << 30));
-    let fits = need <= free;
+        .unwrap_or_else(|| gb("device_free_gb", 100 * (1u64 << 30)));
+    let host_total: u64 = gb("host_memory_gb", total);
+    let host_avail: u64 = gb("host_available_gb", free);
+    let ple: u64 = std::env::var("FAKE_SIZE_PLE")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let fits = need <= free && (integrated || ple == 0 || ple <= host_avail);
     let headroom = free as i64 - need as i64;
     let out = json!({
         "model": "fake",
@@ -253,16 +326,17 @@ fn cmd_size(recipe_dir: Option<&std::path::Path>) {
         "device": {
             "backend": backend,
             "name": "Fake GPU 128GB",
-            "integrated": true,
+            "integrated": integrated,
             "total": total,
             "free": free
         },
         "host": {
-            "total": total,
-            "available": free
+            "total": host_total,
+            "available": host_avail
         },
         "weights": need,
         "kv": 0,
+        "ple": ple,
         "scratch": 0,
         "load_copy": 0,
         "need": need,

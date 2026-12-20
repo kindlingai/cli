@@ -157,6 +157,9 @@ pub struct LocalInstance {
     pub start_seq: u64,
     #[serde(default)]
     pub knobs: InstanceKnobs,
+    /// Explicit numeric knob override provenance (`None` = legacy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_override: Option<bool>,
 }
 
 /// Generates a random 12-character lowercase alphanumeric instance ID matching

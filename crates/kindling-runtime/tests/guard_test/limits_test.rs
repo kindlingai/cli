@@ -104,10 +104,13 @@ fn metal_reserve() {
     assert_eq!(effective_headroom_bytes(4 * GIB, &mac_16gb), 0);
     let mac_16gb_size = TesseraxSizeOutput {
         need: 11_132_104_192, // 10.37 GiB
+        ple: 0,
+        host_need: 0,
         fits: true,
         headroom: 350_000_000,
         device: TesseraxSizeDevice {
             backend: "metal".to_string(),
+            integrated: true,
             total: 11_489_037_517,
             free: Some(11_489_037_517),
         },

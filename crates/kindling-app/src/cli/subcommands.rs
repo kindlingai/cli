@@ -234,17 +234,8 @@ pub(super) enum DaemonCommands {
 
 #[derive(Subcommand)]
 pub(super) enum RecipeCommands {
-    /// List available recipes from kindlingai/recipes index.json.
+    /// List available recipes from kindlingai/recipes index.v2.json.
     List {
-        /// Filter by hardware ID, name, or alias (substring match).
-        #[arg(long)]
-        hardware: Option<String>,
-        /// Filter by compute backend (cuda, metal, rocm, intel).
-        #[arg(long)]
-        backend: Option<String>,
-        /// Only recipes auto-selection may pick on this GPU arch (`sm_120`).
-        #[arg(long)]
-        arch: Option<String>,
         /// Filter by model ID or title (substring match).
         #[arg(long)]
         model: Option<String>,
@@ -264,9 +255,9 @@ pub(super) enum RecipeCommands {
         #[arg(long)]
         state_dir: Option<PathBuf>,
     },
-    /// Show metadata and recipe.toml for a recipe ID or path.
+    /// Show metadata for a recipe ID or local recipe path.
     Show {
-        /// Recipe ID, index path, or local file/directory path.
+        /// Recipe ID or local file/directory path.
         id: String,
         /// Output machine-readable JSON.
         #[arg(long)]
@@ -283,7 +274,7 @@ pub(super) enum RecipeCommands {
     },
     /// Fetch a recipe folder locally (parity with @kindlingai/recipe).
     Fetch {
-        /// Recipe ID or index path.
+        /// Recipe ID.
         id: String,
         /// Optional destination directory (defaults to ./<id>).
         dir: Option<PathBuf>,
@@ -305,11 +296,14 @@ pub(super) enum RecipeCommands {
     },
     /// Estimate memory requirements and hardware fit using `tesserax size`.
     Size {
-        /// Recipe ID, index path, or local recipe TOML/directory path.
+        /// Recipe ID or local recipe TOML/directory path.
         target: String,
         /// Optional recipe profile name.
         #[arg(long)]
         profile: Option<String>,
+        /// v2 recipe variant (default: the engine picks).
+        #[arg(long)]
+        variant: Option<String>,
         /// Output machine-readable JSON.
         #[arg(long)]
         json: bool,

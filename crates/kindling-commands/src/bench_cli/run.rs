@@ -29,18 +29,32 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 base_url,
             };
         }
-        ValidatedTarget::Recipe { target, knobs } => {
+        ValidatedTarget::Recipe { target, mut knobs } => {
             is_endpoint_mode = false;
             let tesserax_bin = ensure_tesserax_bin(&paths, args.tesserax.as_deref()).await?;
             crate::machine::use_engine(&tesserax_bin, &paths).await;
-            let resolved = resolve_recipe_target(
-                &paths,
-                &target,
-                knobs.served_model_name.as_deref(),
-                args.repo.as_deref(),
-                args.git_ref.as_deref(),
-            )
-            .await?;
+            let variant = args.variant.as_deref().filter(|v| !v.trim().is_empty());
+            let resolved = if is_v2_target(&target) {
+                if args.profile.is_some() {
+                    bail!(
+                        "`{target}` is a v2 recipe: choose weights with --variant, not --profile"
+                    );
+                }
+                resolve_v2_recipe(
+                    &paths,
+                    &tesserax_bin,
+                    &target,
+                    (variant, args.repo.as_deref(), args.git_ref.as_deref()),
+                    &mut knobs,
+                )
+                .await?
+                .0
+            } else {
+                if variant.is_some() {
+                    bail!("--variant applies to v2 recipes only, and `{target}` is not one");
+                }
+                resolve_recipe_target(&target, knobs.served_model_name.as_deref())?
+            };
             let recipe_sha = sha256_hex(resolved.recipe_toml.as_bytes());
             tesserax_ver_str = Some(resolve_installed_tesserax_version(
                 &paths,

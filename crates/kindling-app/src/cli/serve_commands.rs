@@ -20,15 +20,7 @@ pub(super) async fn cmd_run_model(
     let p2p = crate::machine::p2p_env_from_paths(&paths, no_p2p, p2p_seed);
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     crate::machine::use_engine(&tesserax_bin, &paths).await;
-    // Files, folders and pinned refs skip the probe and fetch.
-    let v2 = match is_bare_id(&model) {
-        true => {
-            let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
-            let (repo, git_ref) = (repo.as_deref(), git_ref.as_deref());
-            v2_target(&paths, &model, repo, git_ref, &version).await
-        }
-        false => None,
-    };
+    let variant = variant.filter(|v| !v.trim().is_empty());
 
     let bind_port = if port == 0 {
         pick_ephemeral_port(&host)?
@@ -36,20 +28,30 @@ pub(super) async fn cmd_run_model(
         port
     };
     let mut cmd = TokioCommand::new(&tesserax_bin);
-    let (model_name, tmp_dir) = if let Some(target) = v2 {
+    let (model_name, tmp_dir) = if is_v2_target(&model) {
         if profile.is_some() {
             bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
         }
-        let chosen = pick_v2(
-            &tesserax_bin,
+        let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
+        let target = v2_target(
             &paths,
             &model,
+            repo.as_deref(),
+            git_ref.as_deref(),
+            &version,
+        )
+        .await?;
+        let pick = resolve_v2(
+            &tesserax_bin,
+            &paths,
             &target.recipe,
             variant.as_deref(),
             knobs.slots,
             None,
         )
         .await?;
+        let chosen = pick.choice(&model)?;
+        announce_v2(&model, &pick, chosen);
         // The engine re-resolves the recipe, so pass only the pick.
         cmd.arg("--recipe")
             .arg(&target.recipe)
@@ -59,18 +61,9 @@ pub(super) async fn cmd_run_model(
         (name.unwrap_or(target.served_name), None)
     } else {
         if variant.is_some() {
-            bail!(
-                "--variant applies to v2 recipes only, and `{model}` is not one this engine can run"
-            );
+            bail!("--variant applies to v2 recipes only, and `{model}` is not one");
         }
-        let resolved = resolve_recipe_target(
-            &paths,
-            &model,
-            knobs.served_model_name.as_deref(),
-            repo.as_deref(),
-            git_ref.as_deref(),
-        )
-        .await?;
+        let resolved = resolve_recipe_target(&model, knobs.served_model_name.as_deref())?;
         check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
         require_live_engine(
             &paths,
@@ -311,76 +304,84 @@ fn temp_recipe_dir(recipe_toml: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The engine's v2 pick for `model`, announced on stderr.
-async fn pick_v2(
-    tesserax_bin: &Path,
-    paths: &Paths,
-    model: &str,
-    recipe: &str,
-    variant: Option<&str>,
-    slots: Option<u64>,
-    room_bytes: Option<u64>,
-) -> Result<V2Chosen> {
-    let pick = resolve_v2(tesserax_bin, paths, recipe, variant, slots, room_bytes).await?;
-    let chosen = pick.choice(model)?.clone();
+fn announce_v2(model: &str, pick: &V2Pick, chosen: &crate::machine::V2Chosen) {
     let kv = chosen.kv_dtype.as_deref().unwrap_or("-");
     eprintln!(
         "{model}: class {}, variant {}, KV {kv}",
         pick.class, chosen.variant
     );
-    Ok(chosen)
 }
 
-/// Resolve v2 recipe `model` once for offline daemon restarts.
+fn validate_budget_gb(probe: &MachineProbe, budget_gb: Option<u64>) -> Result<()> {
+    if let Some(g) = budget_gb {
+        let cap = g.saturating_mul(GIB);
+        let total = probe.inventory.device_memory_bytes;
+        if total > 0 && cap > total {
+            bail!(
+                "--budget-gb {g} ({}) exceeds device memory ({})",
+                format_bytes(cap),
+                format_bytes(total)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Resolve v2 recipe `model` once for daemon or foreground serve.
 async fn resolve_v2_serve(
     tesserax_bin: &Path,
     paths: &Paths,
     model: &str,
-    (target, probe): (V2Target, MachineProbe),
-    (profile, budget_gb): (Option<&str>, Option<u64>),
+    target: V2Target,
+    detach: bool,
+    (variant, budget_gb): (Option<&str>, Option<u64>),
     knobs: &mut InstanceKnobs,
-) -> Result<(ResolvedRecipe, u64)> {
-    if profile.is_some() {
-        bail!("`{model}` is a v2 recipe, which has no profiles: drop --profile");
-    }
-    let model_name = (knobs.served_model_name.clone()).unwrap_or(target.served_name);
-    // Choose within daemon admission limits alongside other instances.
-    let mut others = local_config_or_default(paths)?;
-    others
-        .instances
-        .retain(|i| !i.model_name.eq_ignore_ascii_case(&model_name));
-    let inv = &probe.inventory;
-    let desired = others.to_desired_state(inv.device_memory_bytes, inv.shares_host_memory);
-    let active = desired.instances.iter().map(|i| i.budget_bytes).sum();
-    let room = admission_room(&probe, desired.settings.headroom_bytes, active);
-    let room = budget_gb.map_or(room, |g| room.min(g.saturating_mul(GIB)));
-    // At whole-device size, engine free memory is the exact bound.
-    let room = (room < inv.device_memory_bytes).then_some(room);
-    let (recipe, slots) = (&target.recipe, knobs.slots);
-    let chosen = pick_v2(tesserax_bin, paths, model, recipe, None, slots, room).await?;
-    // Recipe, knobs and budget all come from one engine pick.
-    let recipe = chosen
-        .recipe
-        .as_ref()
-        .context("the engine chose no recipe")?;
-    let recipe_toml = v2_recipe_toml(recipe)?;
-    // `size` budgets context and KV knobs absent from the request.
-    let user_sized = knobs.max_model_len.is_some() || knobs.kv_cache_tokens.is_some();
-    let need = match user_sized {
-        true => 0,
-        false => chosen.need_bytes.unwrap_or(0),
+) -> Result<(ResolvedRecipe, Option<u64>, Option<bool>)> {
+    let model_name = knobs
+        .served_model_name
+        .clone()
+        .unwrap_or_else(|| target.served_name.clone());
+    let (room, daemon_cap) = if detach || budget_gb.is_some() {
+        let probe = probe_machine(tesserax_bin, paths).await?;
+        validate_budget_gb(&probe, budget_gb)?;
+        if detach {
+            // Choose within daemon admission limits alongside other instances.
+            let mut others = local_config_or_default(paths)?;
+            others
+                .instances
+                .retain(|i| !i.model_name.eq_ignore_ascii_case(&model_name));
+            let (limit, cap) = v2_daemon_room(&probe, &others, budget_gb);
+            (limit, Some(cap))
+        } else {
+            (v2_foreground_room(&probe, budget_gb), None)
+        }
+    } else {
+        (None, None)
     };
-    // User knobs win over the engine's pick.
-    knobs.max_model_len = knobs.max_model_len.or(chosen.max_model_len);
-    knobs.slots = knobs.slots.or(chosen.slots);
-    knobs.kv_cache_tokens = knobs.kv_cache_tokens.or(chosen.kv_cache_tokens);
-    let resolved = ResolvedRecipe {
-        model_name,
-        recipe_source: Some(model.to_string()),
-        recipe_toml,
-        entry: None,
+    let pick = resolve_v2(
+        tesserax_bin,
+        paths,
+        &target.recipe,
+        variant,
+        knobs.slots,
+        room,
+    )
+    .await?;
+    let (resolved, chosen, need, user_numeric) =
+        finalize_v2_pick(model, target.served_name, &pick, knobs)?;
+    announce_v2(model, &pick, &chosen);
+    let (stored_budget, numeric_override) = match budget_gb {
+        Some(g) => {
+            // Explicit --budget-gb stays a strict ceiling in admission.
+            let cap = g.saturating_mul(GIB);
+            (
+                Some(daemon_cap.map_or(cap, |room_cap| cap.min(room_cap))),
+                Some(false),
+            )
+        }
+        None => ((need > 0).then_some(need), Some(user_numeric)),
     };
-    Ok((resolved, need))
+    Ok((resolved, stored_budget, numeric_override))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -389,7 +390,7 @@ pub(super) async fn cmd_serve(
     detach: bool,
     host: String,
     port: u16,
-    profile: Option<String>,
+    (profile, variant): (Option<String>, Option<String>),
     mut knobs: InstanceKnobs,
     budget_gb: Option<u64>,
     repo: Option<String>,
@@ -409,6 +410,7 @@ pub(super) async fn cmd_serve(
     paths.ensure_layout()?;
 
     let profile = profile.filter(|p| !p.trim().is_empty());
+    let variant = variant.filter(|v| !v.trim().is_empty());
     if let Some(p) = &profile
         && !is_valid_model_name(p)
     {
@@ -418,6 +420,7 @@ pub(super) async fn cmd_serve(
     if detach && is_linked(&paths) {
         // Portal sizes instances and picks recipe revisions, so reject these.
         for (set, flag) in [
+            (variant.is_some(), "--variant"),
             (budget_gb.is_some(), "--budget-gb"),
             (repo.is_some(), "--repo"),
             (git_ref.is_some(), "--ref"),
@@ -471,44 +474,52 @@ pub(super) async fn cmd_serve(
         validate_standalone_bind(&host)?;
     }
 
+    // 0 means auto across daemon and foreground serve.
+    let budget_gb = budget_gb.filter(|&g| g > 0);
     let p2p = crate::machine::p2p_env_from_paths(&paths, no_p2p, p2p_seed);
 
     // Validation needs the engine first: it names the allowed keys.
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     crate::machine::use_engine(&tesserax_bin, &paths).await;
-    let v2 = match detach && is_bare_id(&model) {
-        true => {
-            let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
-            let (repo, git_ref) = (repo.as_deref(), git_ref.as_deref());
-            v2_target(&paths, &model, repo, git_ref, &version).await
+    let (resolved, resolved_budget, numeric_override) = if is_v2_target(&model) {
+        if profile.is_some() {
+            bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
         }
-        false => None,
-    };
-    // shortcut: Daemon v2 requires shared memory. See docs/internals.md#v2-daemon-requests.
-    let v2 = match v2 {
-        Some(target) => probe_machine(&tesserax_bin, &paths)
-            .await
-            .ok()
-            .filter(|p| p.inventory.shares_host_memory)
-            .map(|p| (target, p)),
-        None => None,
-    };
-    let (resolved, v2_need) = match v2 {
-        Some(pick) => {
-            let ask = (profile.as_deref(), budget_gb);
-            resolve_v2_serve(&tesserax_bin, &paths, &model, pick, ask, &mut knobs).await?
+        let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
+        let target = v2_target(
+            &paths,
+            &model,
+            repo.as_deref(),
+            git_ref.as_deref(),
+            &version,
+        )
+        .await?;
+        let ask = (variant.as_deref(), budget_gb);
+        resolve_v2_serve(
+            &tesserax_bin,
+            &paths,
+            &model,
+            target,
+            detach,
+            ask,
+            &mut knobs,
+        )
+        .await?
+    } else {
+        if variant.is_some() {
+            bail!("--variant applies to v2 recipes only, and `{model}` is not one");
         }
-        None => {
-            let resolved = resolve_recipe_target(
-                &paths,
-                &model,
-                knobs.served_model_name.as_deref(),
-                repo.as_deref(),
-                git_ref.as_deref(),
-            )
-            .await?;
-            (resolved, 0)
+        if let Some(g) = budget_gb
+            && let Ok(probe) = probe_machine(&tesserax_bin, &paths).await
+        {
+            validate_budget_gb(&probe, Some(g))?;
         }
+        let resolved = resolve_recipe_target(&model, knobs.served_model_name.as_deref())?;
+        (
+            resolved,
+            budget_gb.map(|g| g.saturating_mul(GIB)),
+            budget_gb.map(|_| false),
+        )
     };
     check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
     require_live_engine(
@@ -520,8 +531,7 @@ pub(super) async fn cmd_serve(
     .await?;
 
     if detach {
-        let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
-        let budget_bytes = budget_bytes.or((v2_need > 0).then_some(v2_need));
+        let budget_bytes = resolved_budget;
         let workload = recipe_workload(&resolved.recipe_toml, profile.as_deref())?;
         let sock = paths.control_sock_file();
         if is_socket_reachable(&sock).await {
@@ -538,6 +548,7 @@ pub(super) async fn cmd_serve(
                     disk_bytes: None,
                     gated: false,
                     knobs,
+                    numeric_override,
                     bind: Some(host.clone()),
                     port: Some(port),
                     p2p: no_p2p.then_some(false),
@@ -578,6 +589,7 @@ pub(super) async fn cmd_serve(
             gated: false,
             start_seq: 1,
             knobs,
+            numeric_override,
         });
         save_local_config(&paths, &cfg)?;
 
@@ -595,8 +607,7 @@ pub(super) async fn cmd_serve(
 
     // Foreground serve works linked or unlinked, without auth.
     let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
-    // 0 means auto, same as the detached daemon.
-    let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB)).filter(|b| *b > 0);
+    let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
 
     // `serve` fetches weights immediately, so check the fit first.
     if let Err(err) = preflight_fit(
@@ -681,8 +692,22 @@ async fn preflight_fit(
     .await
     .with_context(|| format!("cannot verify memory fit for `{target}` before serving"))?;
     let over_budget = budget_bytes.is_some_and(|b| out.need > b);
-    if out.fits && !over_budget {
+    let host_need = out.host_required_bytes();
+    let host_short = (!out.device.integrated && host_need > 0)
+        .then_some(out.host.available)
+        .flatten()
+        .filter(|&avail| host_need > avail);
+    if out.fits && !over_budget && host_short.is_none() {
         return Ok(());
+    }
+    if let Some(avail) = host_short {
+        bail!(
+            "`{target}` needs {} of host RAM (PLE) but only {} of {} is available; \
+             no weights were downloaded.",
+            format_bytes(host_need),
+            format_bytes(avail),
+            format_bytes(out.host.total),
+        );
     }
     let limit = match budget_bytes {
         Some(b) if over_budget => format!("the {} budget", format_bytes(b)),
@@ -695,8 +720,8 @@ async fn preflight_fit(
     };
     bail!(
         "`{target}` needs {} but only {limit} is available; no weights were downloaded. \
-         Run `kindling recipes size {target}` for details, or pick another --profile, smaller knobs, \
-         or a recipe for this hardware.",
+         Run `kindling recipes size {target}` for details, or pick another --variant, --profile, \
+         smaller knobs, or a recipe for this hardware.",
         format_bytes(out.need)
     );
 }

@@ -258,19 +258,25 @@ impl Drop for DaemonProc {
     }
 }
 
-pub fn serve_routes(
+fn serve_routes_with(
     listener: TcpListener,
     routes: BTreeMap<String, Vec<u8>>,
+    seen: Option<Arc<std::sync::Mutex<Vec<String>>>>,
 ) -> tokio::task::JoinHandle<()> {
     let routes = Arc::new(routes);
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let routes = Arc::clone(&routes);
+            let seen = seen.clone();
             tokio::spawn(async move {
                 let svc = service_fn(move |req: Request<Incoming>| {
                     let routes = Arc::clone(&routes);
+                    let seen = seen.clone();
                     async move {
                         let path = req.uri().path();
+                        if let Some(log) = &seen {
+                            log.lock().unwrap().push(path.to_string());
+                        }
                         let resp = match routes.get(path) {
                             Some(body) => Response::builder()
                                 .status(StatusCode::OK)
@@ -292,61 +298,36 @@ pub fn serve_routes(
     })
 }
 
-async fn serve_recipes(
-    index: String,
-    index_v2: Option<&str>,
-    recipe: &str,
-    env: &str,
-) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let base = "/main/demo/rtx-5090/1x/exlr8";
-    let mut routes = BTreeMap::from([
-        ("/main/index.json".into(), index.into_bytes()),
-        (format!("{base}/recipe.toml"), recipe.as_bytes().to_vec()),
-        (format!("{base}/.env.example"), env.as_bytes().to_vec()),
-        (format!("{base}/README.md"), b"# Demo Recipe\n".to_vec()),
-    ]);
-    if let Some(v2) = index_v2 {
-        routes.insert("/main/index.v2.json".into(), v2.as_bytes().to_vec());
-    }
-    (url, serve_routes(listener, routes))
+pub fn serve_routes(
+    listener: TcpListener,
+    routes: BTreeMap<String, Vec<u8>>,
+) -> tokio::task::JoinHandle<()> {
+    serve_routes_with(listener, routes, None)
 }
 
-fn recipe_index(arch: Option<&str>, rows: &[&str]) -> String {
-    let mut rtx = serde_json::json!({
-        "id": "demo-rtx-5090",
-        "path": "demo/rtx-5090/1x/exlr8",
-        "url": "https://github.com/kindlingai/recipes/tree/main/demo/rtx-5090/1x/exlr8",
-        "model": "demo",
-        "hardware": "rtx-5090",
-        "hardware_name": "RTX 5090",
-        "count": 1,
-        "variant": "exlr8",
-        "status": "stable",
-        "kindling": {
-            "title": "Demo Model",
-            "variant": "EXLR8",
-            "tessera": { "backend": "cuda" }
-        }
-    });
-    if let Some(arch) = arch {
-        rtx["kindling"]["tessera"]["arch"] = arch.into();
-    }
-    let mut recipes = vec![rtx];
-    for row in rows {
-        recipes.push(serde_json::from_str(row).expect("valid recipe fixture"));
-    }
-    serde_json::json!({
-        "version": 1,
-        "repo": "kindlingai/recipes",
-        "hardware": {
-            "rtx-5090": { "name": "RTX 5090", "unit": "GPU", "aliases": ["GeForce RTX 5090"] },
-            "mac-mini-m4": { "name": "Mac mini (M4)", "unit": "Mac", "aliases": ["Apple M4"] }
-        },
-        "recipes": recipes
-    })
-    .to_string()
+async fn serve_recipes(
+    index_v2: &str,
+    model_json: &str,
+    env: &str,
+) -> (
+    String,
+    Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let routes = BTreeMap::from([
+        ("/main/index.v2.json".into(), index_v2.as_bytes().to_vec()),
+        (
+            "/main/demo/model.json".into(),
+            model_json.as_bytes().to_vec(),
+        ),
+        ("/main/demo/.env.example".into(), env.as_bytes().to_vec()),
+        ("/main/demo/README.md".into(), b"# Demo Recipe\n".to_vec()),
+    ]);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let handle = serve_routes_with(listener, routes, Some(Arc::clone(&seen)));
+    (url, seen, handle)
 }
 
 fn make_recipe(repo_name: &str, model_name: &str, max_model_len: u64) -> String {

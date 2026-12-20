@@ -99,17 +99,17 @@ pub fn check_doctor(state_dir: &Path, tesserax: &Path) {
 }
 
 pub fn fetch_recipe(base: &Path, state_dir: &Path, mock_url: &str) -> PathBuf {
-    // `kindling recipes fetch demo-rtx-5090 --out <out_dir>`
+    // `kindling recipes fetch demo --out <out_dir>`
     let out_dir = base.join("fetched-recipe");
     let fetch_out = Command::new(kindling_bin())
-        .args(["recipes", "fetch", "demo-rtx-5090", "--out"])
+        .args(["recipes", "fetch", "demo", "--out"])
         .arg(&out_dir)
         .args(["--repo", mock_url, "--state-dir"])
         .arg(state_dir)
         .output()
         .unwrap();
     crate::assert_success(&fetch_out, "recipes fetch");
-    assert!(out_dir.join("recipe.toml").is_file());
+    assert!(out_dir.join("model.json").is_file());
     assert!(out_dir.join(".env").is_file());
     assert!(out_dir.join("README.md").is_file());
     out_dir
@@ -117,7 +117,7 @@ pub fn fetch_recipe(base: &Path, state_dir: &Path, mock_url: &str) -> PathBuf {
 
 pub fn fetch_history(out_dir: &Path, repo_dir: &Path, state_dir: &Path) {
     let fetch_out = Command::new(kindling_bin())
-        .args(["recipes", "fetch", "demo-rtx-5090", "--out"])
+        .args(["recipes", "fetch", "demo", "--out"])
         .arg(out_dir)
         .args(["--history", "--repo"])
         .arg(repo_dir)

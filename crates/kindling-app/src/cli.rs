@@ -25,8 +25,8 @@ use crate::control::{
 use crate::doctor::{DoctorTip, collect_doctor_report, format_doctor_report};
 use crate::donate::DonateManager;
 use crate::guard::{
-    MIN_TESSERAX_LIVE_VERSION, SysinfoMemoryReader, admission_room, append_knob_flags, probe_size,
-    run_watchdog, tesserax_supports_live,
+    MIN_TESSERAX_LIVE_VERSION, SysinfoMemoryReader, append_knob_flags, probe_size, run_watchdog,
+    tesserax_supports_live, v2_daemon_room, v2_foreground_room,
 };
 use crate::hw_runner::{HwRunnerArgs, run_campfire_hw};
 use crate::install_origin::detect_install_origin;
@@ -49,8 +49,8 @@ use crate::local_state::{
 };
 use crate::logs;
 use crate::machine::{
-    MachineProbe, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
-    fallback_native_probe, probe_machine, resolve_v2, v2_recipe_toml,
+    MachineProbe, V2Pick, apply_base_env, apply_tesserax_env, detect_backend_native,
+    fallback_native_probe, probe_machine, resolve_v2,
 };
 use crate::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,
@@ -77,9 +77,9 @@ use crate::proxy::{IdleTracker, daemon_proxy_context, run_proxy, with_donate};
 use crate::recipe::LIVE_WORKLOAD;
 use crate::recipe::{is_valid_model_name, parse_knobs};
 use crate::recipes_cli::{
-    ListFilters, ResolvedRecipe, V2Target, check_recipe_path, fetch_entry_recipe_toml, fetch_index,
-    fetch_index_v2, fetch_recipe_folder, filter_recipes, find_recipe, is_bare_id, list_v2,
-    resolve_recipe_target, run_recipe_size, v2_target,
+    ListFilters, ResolvedRecipe, V2Target, check_recipe_path, fetch_index_v2, fetch_recipe_folder,
+    finalize_v2_pick, find_v2_model, is_v2_target, list_v2, resolve_recipe_target, run_recipe_size,
+    runtime_tesserax_version, v2_status, v2_target,
 };
 use crate::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use crate::sync::run_control_with;
@@ -334,6 +334,7 @@ pub async fn main() -> Result<()> {
             host,
             port,
             profile,
+            variant,
             runtime,
             budget_gb,
             repo,
@@ -352,7 +353,7 @@ pub async fn main() -> Result<()> {
                 detach,
                 host,
                 port,
-                profile,
+                (profile, variant),
                 parsed_knobs,
                 budget_gb,
                 repo,

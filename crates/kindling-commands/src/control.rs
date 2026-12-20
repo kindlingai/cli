@@ -76,6 +76,8 @@ pub struct AddInstanceRequest {
     pub gated: bool,
     #[serde(default)]
     pub knobs: InstanceKnobs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_override: Option<bool>,
     #[serde(default)]
     pub bind: Option<String>,
     #[serde(default)]
@@ -578,6 +580,7 @@ async fn handle_control_request(
             gated: add_req.gated,
             start_seq: 1,
             knobs: add_req.knobs,
+            numeric_override: add_req.numeric_override,
         });
 
         if let Err(err) = save_local_config(&ctx.paths, &cfg) {

@@ -48,40 +48,27 @@ slots = 2
     )
 }
 
-fn mock_index() -> String {
-    crate::recipe_index(
-        None,
-        &[r#"{
-      "id": "demo-mac-m4",
-      "path": "demo/mac-mini-m4/1x/base",
-      "url": "https://github.com/kindlingai/recipes/tree/main/demo/mac-mini-m4/1x/base",
-      "model": "demo",
-      "hardware": "mac-mini-m4",
-      "hardware_name": "Mac mini (M4)",
-      "count": 1,
-      "variant": "base",
-      "status": "stable",
-      "kindling": {
-        "title": "Demo Mac",
-        "tessera": { "backend": "metal" }
-      }
-    }"#],
-    )
-}
+pub const MOCK_INDEX_V2: &str = r#"{"schema": "2.0.0", "repo": "kindlingai/recipes", "models": {
+  "demo": {
+    "schema": "2.0.0", "kind": "model", "model": {"id": "demo", "title": "Demo Model"},
+    "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo"}},
+    "variants": [{"name": "bit400", "default": true, "status": "experimental"}, {"name": "bit300", "status": "stable"}]
+  },
+  "demo2": {
+    "schema": "2.0.0", "kind": "model", "model": {"id": "demo2", "title": "Second Model"},
+    "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo2"}},
+    "variants": [{"name": "bit400", "default": true, "status": "stable"}]
+  }
+}}"#;
 
-pub const MOCK_INDEX_V2: &str = r#"{"schema": "2.0.0", "repo": "kindlingai/recipes", "models": {"demo": {
-  "schema": "2.0.0", "kind": "model", "model": {"id": "demo", "title": "Demo Model"},
-  "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo"}},
-  "variants": [{"name": "bit400", "default": true, "status": "experimental"}]}}}"#;
-
-pub async fn start_mock_recipes_http() -> (String, tokio::task::JoinHandle<()>) {
-    crate::serve_recipes(
-        mock_index(),
-        Some(MOCK_INDEX_V2),
-        &sample_recipe("demo-model"),
-        "KINDLING_PORT=8080\n",
-    )
-    .await
+pub async fn start_mock_recipes_http() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let doc: Value = serde_json::from_str(MOCK_INDEX_V2).unwrap();
+    let demo_json = doc["models"]["demo"].to_string();
+    crate::serve_recipes(MOCK_INDEX_V2, &demo_json, "KINDLING_PORT=8080\n").await
 }
 
 pub fn profiled_recipe(name: &str) -> String {
@@ -108,19 +95,19 @@ served_model_name = "{name}"
     )
 }
 
-/// Local recipes include v1 rows and a v2 model.
+/// Local v2 recipes directory with `demo` and `demo2` models.
 pub fn v2_repo(base: &Path) -> PathBuf {
     let repo = base.join("repo");
-    fs::create_dir_all(repo.join("demo/rtx-5090/1x/exlr8")).unwrap();
-    fs::write(repo.join("index.json"), mock_index()).unwrap();
-    let toml = sample_recipe("demo-model");
-    fs::write(repo.join("demo/rtx-5090/1x/exlr8/recipe.toml"), toml).unwrap();
+    fs::create_dir_all(&repo).unwrap();
     let doc: Value = serde_json::from_str(MOCK_INDEX_V2).unwrap();
-    fs::write(
-        repo.join("demo/model.json"),
-        doc["models"]["demo"].to_string(),
-    )
-    .unwrap();
+    for id in ["demo", "demo2"] {
+        fs::create_dir_all(repo.join(id)).unwrap();
+        fs::write(
+            repo.join(id).join("model.json"),
+            doc["models"][id].to_string(),
+        )
+        .unwrap();
+    }
     fs::canonicalize(repo).unwrap()
 }
 
