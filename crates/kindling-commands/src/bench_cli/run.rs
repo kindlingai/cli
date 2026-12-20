@@ -48,6 +48,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                     &target,
                     (variant, args.repo.as_deref(), args.git_ref.as_deref()),
                     &mut knobs,
+                    p2p,
                 )
                 .await?;
                 (res, Some(chosen.variant))
@@ -98,6 +99,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 &knobs,
                 None,
                 &target,
+                p2p,
             )
             .await?;
 

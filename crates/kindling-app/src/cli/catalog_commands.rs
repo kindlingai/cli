@@ -100,19 +100,6 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
         } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
             let as_path = Path::new(&id);
-            if as_path.is_dir() && as_path.join("model.json").is_file() {
-                let target = as_path.join("model.json");
-                let text = fs::read_to_string(&target)
-                    .with_context(|| format!("failed to read {}", target.display()))?;
-                if json_out {
-                    let doc: Value = serde_json::from_str(&text)
-                        .with_context(|| format!("invalid JSON in {}", target.display()))?;
-                    println!("{}", serde_json::to_string_pretty(&doc)?);
-                } else {
-                    print!("{text}");
-                }
-                return Ok(());
-            }
             if as_path.is_file() || (as_path.is_dir() && as_path.join("recipe.toml").is_file()) {
                 let target = if as_path.is_dir() {
                     as_path.join("recipe.toml")
@@ -133,6 +120,19 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
                     );
                 } else {
                     print!("{toml_text}");
+                }
+                return Ok(());
+            }
+            if as_path.is_dir() && as_path.join("model.json").is_file() {
+                let target = as_path.join("model.json");
+                let text = fs::read_to_string(&target)
+                    .with_context(|| format!("failed to read {}", target.display()))?;
+                if json_out {
+                    let doc: Value = serde_json::from_str(&text)
+                        .with_context(|| format!("invalid JSON in {}", target.display()))?;
+                    println!("{}", serde_json::to_string_pretty(&doc)?);
+                } else {
+                    print!("{text}");
                 }
                 return Ok(());
             }

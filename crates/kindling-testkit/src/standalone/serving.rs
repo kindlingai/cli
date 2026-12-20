@@ -378,7 +378,7 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
     assert!(!out.status.success() && err.contains("embed"), "{err}");
     assert!(!calls.contains(" serve"), "{calls}");
 
-    // Dual directory with model.json and recipe.toml shows model.json.
+    // Dual dir prefers recipe.toml. V2-only dir shows model.json.
     let dual = base.join("dual-show");
     fs::create_dir_all(&dual).unwrap();
     let hf = "kindlingai/demo@0123456789abcdef0123456789abcdef01234567";
@@ -388,17 +388,30 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
         "variants": [{"name": "bit300", "status": "stable"}]
     });
     fs::write(dual.join("model.json"), valid_v2.to_string()).unwrap();
-    fs::write(dual.join("recipe.toml"), "name = \"legacy\"\n").unwrap();
+    fs::write(
+        dual.join("recipe.toml"),
+        format!("name = \"legacy\"\n[weights]\nhf = \"{hf}\"\n[serve]\ntask = \"generate\"\n"),
+    )
+    .unwrap();
     let (show, _) = run_v2(base, new, &["recipes", "show", dual.to_str().unwrap()]);
     let show_out = String::from_utf8_lossy(&show.stdout);
     assert!(
-        show.status.success() && show_out.contains("\"schema\""),
+        show.status.success() && show_out.contains("name = \"legacy\""),
         "{show_out}"
+    );
+    let v2_only = base.join("v2-only-show");
+    fs::create_dir_all(&v2_only).unwrap();
+    fs::write(v2_only.join("model.json"), valid_v2.to_string()).unwrap();
+    let (show_v2, _) = run_v2(base, new, &["recipes", "show", v2_only.to_str().unwrap()]);
+    let show_v2_out = String::from_utf8_lossy(&show_v2.stdout);
+    assert!(
+        show_v2.status.success() && show_v2_out.contains("\"schema\""),
+        "{show_v2_out}"
     );
 
     // `recipes check` validates v2 model folders.
     let chk = Command::new(kindling_bin())
-        .args(["recipes", "check", dual.to_str().unwrap()])
+        .args(["recipes", "check", v2_only.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(
@@ -406,6 +419,90 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
         "{}",
         String::from_utf8_lossy(&chk.stderr)
     );
+
+    // `recipes size` validates flattened recipe before invoking `tesserax size`.
+    let evil_env = [new[0], ("FAKE_RECIPE_EVIL", "1")];
+    let (evil_sz, evil_calls) = run_v2(base, &evil_env, &["recipes", "size", "demo", "--json"]);
+    assert!(!evil_sz.status.success());
+    assert!(!evil_calls.contains(" size"), "{evil_calls}");
+
+    // `--no-p2p` rejects P2P-only v2 recipes before `tesserax size` measurement.
+    let p2p_env = [new[0], ("FAKE_RECIPE_P2P_ONLY", "1")];
+    let (p2p_out, p2p_calls) = run_v2(base, &p2p_env, &["serve", "demo", "-d", "--no-p2p"]);
+    assert!(!p2p_out.status.success());
+    assert!(!p2p_calls.contains(" size"), "{p2p_calls}");
+
+    // `--no-p2p` threads TESSERA_NO_P2P=1 to every probe (recipe, size, serve).
+    let (np_out, np_calls) = run_v2(base, new, &["run", "demo", "hi", "--no-p2p"]);
+    assert!(
+        np_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&np_out.stderr)
+    );
+    for sub in [" recipe --json", " size", " serve "] {
+        let line = np_calls
+            .lines()
+            .find(|l| l.contains(sub))
+            .unwrap_or_else(|| panic!("missing {sub} in {np_calls}"));
+        assert!(line.contains("TESSERA_NO_P2P=1"), "{line}");
+    }
+    let np_state = base.join("nop2p-daemon-state");
+    let np_log = base.join("nop2p-daemon.log");
+    let np_port = pick_free_port().to_string();
+    let np_d = Command::new(kindling_bin())
+        .args(["serve", "demo", "-d", "--no-p2p", "--port", &np_port])
+        .args(["--state-dir"])
+        .arg(&np_state)
+        .env("KINDLING_TESSERAX_BIN", fake_tesserax_bin())
+        .env("FAKE_DUMP_ENV", &np_log)
+        .env("KINDLING_RECIPES_REPO", base.join("repo"))
+        .env("FAKE_VERSION", "0.8.5")
+        .output()
+        .unwrap();
+    assert!(
+        np_d.status.success(),
+        "{}",
+        String::from_utf8_lossy(&np_d.stderr)
+    );
+    request_daemon_stop(&np_state);
+    let np_d_calls = fs::read_to_string(&np_log).unwrap_or_default();
+    for sub in [" recipe --json", " size"] {
+        let line = np_d_calls
+            .lines()
+            .find(|l| l.contains(sub))
+            .unwrap_or_else(|| panic!("missing {sub} in {np_d_calls}"));
+        assert!(line.contains("TESSERA_NO_P2P=1"), "{line}");
+    }
+
+    // Zero need with failed measurement never persists zero budget.
+    let zero_state = base.join("zero-state");
+    let zero_out = Command::new(kindling_bin())
+        .args(["serve", "demo", "-d", "--state-dir"])
+        .arg(&zero_state)
+        .env("KINDLING_TESSERAX_BIN", fake_tesserax_bin())
+        .env("KINDLING_RECIPES_REPO", base.join("repo"))
+        .env("FAKE_VERSION", "0.8.5")
+        .env("FAKE_RECIPE_ZERO_NEED", "1")
+        .env("FAKE_SIZE_FAIL", "1")
+        .output()
+        .unwrap();
+    assert!(!zero_out.status.success());
+    assert!(!zero_state.join("local.toml").exists());
+
+    // Zero available room rejects --budget-gb before persisting config.
+    let no_room_state = base.join("noroom-state");
+    let no_room_out = Command::new(kindling_bin())
+        .args(["serve", "demo", "-d", "--budget-gb", "8", "--state-dir"])
+        .arg(&no_room_state)
+        .env("KINDLING_TESSERAX_BIN", fake_tesserax_bin())
+        .env("KINDLING_RECIPES_REPO", base.join("repo"))
+        .env("FAKE_VERSION", "0.8.5")
+        .env("FAKE_DEVICE_FREE_GB", "0")
+        .env("FAKE_HOST_AVAILABLE_GB", "0")
+        .output()
+        .unwrap();
+    assert!(!no_room_out.status.success());
+    assert!(!no_room_state.join("local.toml").exists());
 
     // `models pull --variant` passes --variant to v2 recipe resolution.
     let (pull, pull_calls) = run_v2(
@@ -449,6 +546,38 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
         "{}",
         String::from_utf8_lossy(&off.stderr)
     );
+
+    // Offline `recipes fetch` materializes cached model.json and overlays.json.
+    let ov_v2 = json!({
+        "schema": "2.0.0",
+        "overlays": {
+            "demo": {
+                "schema": "2.0.0", "kind": "overlays",
+                "overlays": {"cuda": {"serve": {"reads": "direct"}}}
+            }
+        }
+    });
+    fs::write(
+        cache_dir.join(format!("{key}-overlays.v2.json")),
+        ov_v2.to_string(),
+    )
+    .unwrap();
+    let off_dir = base.join("offline-fetched");
+    let off_fetch = Command::new(kindling_bin())
+        .args(["recipes", "fetch", "demo", "--out"])
+        .arg(&off_dir)
+        .args(["--state-dir"])
+        .arg(base.join("state"))
+        .env("KINDLING_OFFLINE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        off_fetch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off_fetch.stderr)
+    );
+    assert!(off_dir.join("model.json").is_file());
+    assert!(off_dir.join("overlays.json").is_file());
 
     // `bench` enforces preflight_fit before serving v2 recipes.
     let big = [new[0], ("FAKE_NEED", "214748364800")];
@@ -597,6 +726,14 @@ pub fn doctor_class(base: &Path, new: &[(&str, &str)]) {
 pub fn doctor_tips(base: &Path, new: &[(&str, &str)]) {
     let cases: &[(&[(&str, &str)], &str)] = &[
         (&[new[0], ("FAKE_RECIPE_FAIL", "1")], "could not resolve"),
+        (
+            &[new[0], ("FAKE_RECIPE_FITS", "0")],
+            "could not select a variant",
+        ),
+        (
+            &[new[0], ("FAKE_RECIPE_NO_RECIPE", "1")],
+            "returned an empty recipe",
+        ),
         (
             &[
                 new[0],

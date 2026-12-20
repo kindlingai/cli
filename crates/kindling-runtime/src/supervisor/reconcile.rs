@@ -487,6 +487,7 @@ impl Supervisor {
                                     .and_then(|i| i.numeric_override)
                             })
                     };
+                    let p2p = self.p2p_env().await;
                     let need_bytes = match check_admission(
                         &self.tesserax_bin,
                         &self.paths,
@@ -501,6 +502,7 @@ impl Supervisor {
                         active_budget_sum,
                         headroom_bytes,
                         self.total_memory_bytes,
+                        p2p,
                     )
                     .await
                     {

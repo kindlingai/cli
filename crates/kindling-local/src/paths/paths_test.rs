@@ -40,15 +40,26 @@ fn unwritable_uses_user() {
     if read_only {
         assert_eq!(resolved.root(), user_dir);
         assert_eq!(resolved.install_mode(), User);
+        // Explicit read-only --state-dir also falls back to user cache.
+        assert_eq!(resolve(User, User).root(), user_dir);
+        // Unwritable user dir falls back to writable user temp dir.
+        fs::create_dir_all(user_dir.join("recipes")).unwrap();
+        set_mode(&user_dir, 0o555).unwrap();
+        let temp_fallback = resolve(User, User);
+        assert_ne!(temp_fallback.root(), system_dir);
+        assert_ne!(temp_fallback.root(), user_dir);
+        assert!(dir_writable(temp_fallback.root()));
+        set_mode(&user_dir, 0o755).unwrap();
     }
     assert_eq!(resolve(System, System).root(), system_dir);
-    assert_eq!(resolve(User, User).root(), system_dir);
     set_mode(&recipes, 0o755).unwrap();
     assert_eq!(resolve(System, User).root(), system_dir);
+    assert_eq!(resolve(User, User).root(), system_dir);
     // Read-only system root falls back even if recipes is writable.
     set_mode(&system_dir, 0o555).unwrap();
     if !dir_writable(&system_dir) {
         assert_eq!(resolve(System, User).root(), user_dir);
+        assert_eq!(resolve(User, User).root(), user_dir);
     }
     set_mode(&system_dir, 0o755).unwrap();
     let _ = fs::remove_dir_all(&base);

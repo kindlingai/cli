@@ -48,18 +48,7 @@ slots = 2
     )
 }
 
-pub const MOCK_INDEX_V2: &str = r#"{"schema": "2.0.0", "repo": "kindlingai/recipes", "models": {
-  "demo": {
-    "schema": "2.0.0", "kind": "model", "model": {"id": "demo", "title": "Demo Model"},
-    "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo"}},
-    "variants": [{"name": "bit400", "default": true, "status": "experimental"}, {"name": "bit300", "status": "stable"}]
-  },
-  "demo2": {
-    "schema": "2.0.0", "kind": "model", "model": {"id": "demo2", "title": "Second Model"},
-    "base": {"min_tesserax": ">=0.8.5", "serve": {"served_model_name": "demo2"}},
-    "variants": [{"name": "bit400", "default": true, "status": "stable"}]
-  }
-}}"#;
+pub use crate::commands::recipes::MOCK_INDEX_V2;
 
 pub async fn start_mock_recipes_http() -> (
     String,

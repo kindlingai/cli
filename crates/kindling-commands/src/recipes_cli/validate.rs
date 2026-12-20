@@ -1,0 +1,574 @@
+use super::*;
+use serde_json::{Map, Value};
+use std::path::Component;
+
+const DUMMY_HF: &str = "kindlingai/probe@0000000000000000000000000000000000000000";
+
+/// Private staging directory removed automatically on drop.
+#[derive(Debug)]
+pub(super) struct StagedDir {
+    root: PathBuf,
+}
+
+impl StagedDir {
+    pub(super) fn create(prefix: &str) -> Result<Self> {
+        let base = std::env::temp_dir();
+        for _ in 0..16 {
+            let candidate = base.join(format!(
+                "kindling-{prefix}-{}-{:016x}",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&candidate) {
+                Ok(()) => return Ok(Self { root: candidate }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("failed to create private dir {}", candidate.display())
+                    });
+                }
+            }
+        }
+        bail!("failed to allocate unique private directory in temp dir")
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl Drop for StagedDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Rejects Windows reserved device names (with or without extension).
+pub(super) fn is_windows_reserved(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or("");
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Safe single-segment recipe slug across Unix and Windows.
+pub(super) fn is_safe_id(id: &str) -> bool {
+    is_valid_model_name(id)
+        && !id.contains("..")
+        && !id.ends_with('.')
+        && !id.ends_with(' ')
+        && !is_windows_reserved(id)
+}
+
+/// Safe single-segment git ref before joining cache paths.
+pub(super) fn is_safe_ref(r: &str) -> bool {
+    !r.is_empty()
+        && !r.starts_with('.')
+        && !r.contains("..")
+        && !r.contains('/')
+        && !r.contains('\\')
+        && !r.contains('\0')
+}
+
+fn is_macos_link(path: &Path) -> bool {
+    cfg!(target_os = "macos") && matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+}
+
+/// Rejects symlinks on `dest` or any existing path component.
+pub(super) fn check_dest_links(dest: &Path) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dest)
+        && meta.file_type().is_symlink()
+    {
+        bail!("destination {} must not be a symlink", dest.display());
+    }
+    let mut cur = PathBuf::new();
+    let mut missing = false;
+    for comp in dest.components() {
+        if missing {
+            if matches!(comp, Component::ParentDir) {
+                bail!(
+                    "destination {} contains invalid parent traversal",
+                    dest.display()
+                );
+            }
+            continue;
+        }
+        cur.push(comp);
+        if matches!(comp, Component::Prefix(_) | Component::RootDir) {
+            continue;
+        }
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if !is_macos_link(&cur) {
+                    bail!(
+                        "destination {} traverses symlink {}",
+                        dest.display(),
+                        cur.display()
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(err) => {
+                return Err(err).with_context(|| format!("failed to inspect {}", cur.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Canonicalizes nearest existing ancestor and appends remaining path components.
+pub(super) fn resolve_target_path(dest: &Path) -> Result<PathBuf> {
+    let mut cur = dest.to_path_buf();
+    let mut tail = Vec::new();
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent.to_path_buf();
+    }
+    let mut canon = fs::canonicalize(&cur)
+        .with_context(|| format!("failed to canonicalize {}", cur.display()))?;
+    for part in tail.into_iter().rev() {
+        canon.push(part);
+    }
+    Ok(canon)
+}
+
+/// Verifies destination has safe components and is empty or absent.
+pub(super) fn ensure_safe_dest(dest: &Path) -> Result<PathBuf> {
+    check_dest_links(dest)?;
+    match fs::symlink_metadata(dest) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!("destination {} must not be a symlink", dest.display());
+            }
+            if !meta.is_dir() {
+                bail!("{} already exists and is not a directory", dest.display());
+            }
+            let mut entries = fs::read_dir(dest)
+                .with_context(|| format!("failed to inspect {}", dest.display()))?;
+            if entries.next().is_some() {
+                bail!("{} already exists and is not empty", dest.display());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", dest.display()));
+        }
+    }
+    resolve_target_path(dest)
+}
+
+/// Rejects overlapping source and destination directories before copy/write.
+pub(super) fn check_no_overlap(
+    src_canon: &Path,
+    dest_canon: &Path,
+    src_disp: &Path,
+    dest_disp: &Path,
+) -> Result<()> {
+    if dest_canon.starts_with(src_canon) {
+        bail!(
+            "destination {} cannot be inside source {}",
+            dest_disp.display(),
+            src_disp.display()
+        );
+    }
+    if src_canon.starts_with(dest_canon) {
+        bail!(
+            "destination {} cannot contain source {}",
+            dest_disp.display(),
+            src_disp.display()
+        );
+    }
+    Ok(())
+}
+
+fn drop_nulls(val: &Value) -> Option<Value> {
+    match val {
+        Value::Null => None,
+        Value::Array(items) => Some(Value::Array(items.iter().filter_map(drop_nulls).collect())),
+        Value::Object(map) => Some(Value::Object(
+            map.iter()
+                .filter_map(|(k, v)| Some((k.clone(), drop_nulls(v)?)))
+                .collect(),
+        )),
+        other => Some(other.clone()),
+    }
+}
+
+fn scaffold_live_patch(weights: &mut Map<String, Value>, serve: &mut Map<String, Value>) {
+    const ASR_KEYS: &[&str] = &["asr_batch", "asr_manifest", "asr_priority"];
+    const TTS_KEYS: &[&str] = &[
+        "tts_slots",
+        "tts_context",
+        "tts_manifest",
+        "live_tts_ahead_ms",
+        "voc_strides",
+    ];
+    let has_extra = |k: &str| {
+        weights
+            .get("extra")
+            .and_then(Value::as_object)
+            .is_some_and(|e| e.contains_key(k))
+    };
+    let needs_tts = TTS_KEYS.iter().any(|k| serve.contains_key(*k))
+        || has_extra("tts")
+        || has_extra("codec_path");
+    let is_live = serve.get("task").and_then(Value::as_str) == Some(crate::recipe::LIVE_WORKLOAD)
+        || ASR_KEYS.iter().any(|k| serve.contains_key(*k))
+        || needs_tts
+        || has_extra("asr");
+    if !is_live {
+        return;
+    }
+    serve
+        .entry("task".to_string())
+        .or_insert_with(|| Value::String(crate::recipe::LIVE_WORKLOAD.to_string()));
+    let extra = weights
+        .entry("extra".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(extra_map) = extra.as_object_mut() {
+        extra_map
+            .entry("asr".to_string())
+            .or_insert_with(|| Value::String(DUMMY_HF.to_string()));
+        if needs_tts {
+            extra_map
+                .entry("tts".to_string())
+                .or_insert_with(|| Value::String(DUMMY_HF.to_string()));
+        }
+    }
+}
+
+/// Validates a v2 patch object against standalone recipe rules.
+pub(super) fn validate_v2_patch(map: &Map<String, Value>, ctx: &str) -> Result<()> {
+    for bad in ["script", "module", "names"] {
+        if map.contains_key(bad) {
+            bail!("{ctx}: disallowed key `{bad}`");
+        }
+    }
+    let mut flat = Map::new();
+    flat.insert("name".into(), Value::String("probe".into()));
+
+    let mut weights = match map.get("weights") {
+        Some(v) if !v.is_null() => {
+            let obj = v
+                .as_object()
+                .with_context(|| format!("{ctx}: `weights` must be a JSON object"))?;
+            if obj.get("path").is_some_and(|p| !p.is_null()) {
+                bail!("{ctx}: disallowed key `weights.path`");
+            }
+            match drop_nulls(v) {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            }
+        }
+        _ => Map::new(),
+    };
+    if !weights.contains_key("hf") && !weights.contains_key("magnet") {
+        weights.insert("hf".into(), Value::String(DUMMY_HF.into()));
+    }
+
+    let mut serve = match map.get("serve") {
+        Some(v) if !v.is_null() => {
+            v.as_object()
+                .with_context(|| format!("{ctx}: `serve` must be a JSON object"))?;
+            match drop_nulls(v) {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            }
+        }
+        _ => Map::new(),
+    };
+
+    scaffold_live_patch(&mut weights, &mut serve);
+    flat.insert("weights".into(), Value::Object(weights));
+    if !serve.is_empty() {
+        flat.insert("serve".into(), Value::Object(serve));
+    }
+
+    for section in ["lower", "config", "draft"] {
+        if let Some(v) = map.get(section)
+            && !v.is_null()
+        {
+            v.as_object()
+                .with_context(|| format!("{ctx}: `{section}` must be a JSON object"))?;
+            if let Some(clean) = drop_nulls(v) {
+                flat.insert(section.into(), clean);
+            }
+        }
+    }
+
+    let toml_text = v2_recipe_toml(&Value::Object(flat))
+        .with_context(|| format!("{ctx}: patch is not valid TOML"))?;
+    validate_recipe(&toml_text).map_err(|e| anyhow::anyhow!("{ctx}: {e}"))?;
+
+    if let Some(comps) = map.get("components")
+        && !comps.is_null()
+    {
+        let comp_map = comps
+            .as_object()
+            .with_context(|| format!("{ctx}: `components` must be a JSON object"))?;
+        for (cname, rungs) in comp_map {
+            if rungs.is_null() {
+                continue;
+            }
+            let rung_map = rungs
+                .as_object()
+                .with_context(|| format!("{ctx}: `components.{cname}` must be a JSON object"))?;
+            for (rname, rung) in rung_map {
+                if rung.is_null() {
+                    continue;
+                }
+                let r_obj = rung.as_object().with_context(|| {
+                    format!("{ctx}: `components.{cname}.{rname}` must be a JSON object")
+                })?;
+                validate_v2_patch(r_obj, &format!("{ctx}: components.{cname}.{rname}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates a v2 model document (base, variants, components).
+pub(super) fn validate_v2_model(doc: &Value, ctx: &str) -> Result<()> {
+    let root = doc
+        .as_object()
+        .with_context(|| format!("{ctx}: model document must be a JSON object"))?;
+    for bad in ["script", "module", "names"] {
+        if root.contains_key(bad) {
+            bail!("{ctx}: disallowed key `{bad}`");
+        }
+    }
+    let schema = doc["schema"].as_str().unwrap_or_default();
+    if !schema.starts_with("2.") {
+        bail!("{ctx}: unsupported v2 schema `{schema}`");
+    }
+    if doc["kind"].as_str() != Some("model") {
+        bail!("{ctx}: expected kind `model`");
+    }
+    let id = doc["model"]["id"]
+        .as_str()
+        .filter(|s| is_safe_id(s))
+        .with_context(|| format!("{ctx}: missing or invalid model.id"))?;
+    if let Some(base) = doc.get("base")
+        && !base.is_null()
+    {
+        let b_obj = base
+            .as_object()
+            .with_context(|| format!("{ctx}: `base` must be a JSON object"))?;
+        validate_v2_patch(b_obj, &format!("{ctx} ({id}) base"))?;
+    }
+    if let Some(variants) = doc.get("variants")
+        && !variants.is_null()
+    {
+        let arr = variants
+            .as_array()
+            .with_context(|| format!("{ctx}: `variants` must be an array"))?;
+        for (idx, variant) in arr.iter().enumerate() {
+            let v_obj = variant
+                .as_object()
+                .with_context(|| format!("{ctx}: variant[{idx}] must be a JSON object"))?;
+            let vname = variant["name"].as_str().unwrap_or("?");
+            validate_v2_patch(v_obj, &format!("{ctx} ({id}) variant `{vname}`"))?;
+        }
+    }
+    if let Some(comps) = doc.get("components")
+        && !comps.is_null()
+    {
+        let arr = comps
+            .as_array()
+            .with_context(|| format!("{ctx}: `components` must be an array"))?;
+        for (ci, comp) in arr.iter().enumerate() {
+            let c_obj = comp
+                .as_object()
+                .with_context(|| format!("{ctx}: components[{ci}] must be a JSON object"))?;
+            let cname = c_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("component");
+            if let Some(ladder) = c_obj.get("ladder")
+                && !ladder.is_null()
+            {
+                let rungs = ladder
+                    .as_array()
+                    .with_context(|| format!("{ctx}: component `{cname}` ladder must be array"))?;
+                for (ri, rung) in rungs.iter().enumerate() {
+                    let r_obj = rung.as_object().with_context(|| {
+                        format!("{ctx}: component `{cname}` ladder[{ri}] must be object")
+                    })?;
+                    validate_v2_patch(r_obj, &format!("{ctx} ({id}) component `{cname}`[{ri}]"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_overlay_node(node: &Value, ctx: &str) -> Result<()> {
+    let map = node
+        .as_object()
+        .with_context(|| format!("{ctx}: overlay node must be a JSON object"))?;
+    validate_v2_patch(map, ctx)?;
+    if let Some(scoped) = map.get("scoped")
+        && !scoped.is_null()
+    {
+        let arr = scoped
+            .as_array()
+            .with_context(|| format!("{ctx}: `scoped` must be an array"))?;
+        for (idx, item) in arr.iter().enumerate() {
+            let item_obj = item
+                .as_object()
+                .with_context(|| format!("{ctx}: scoped[{idx}] must be a JSON object"))?;
+            validate_v2_patch(item_obj, &format!("{ctx}.scoped[{idx}]"))?;
+        }
+    }
+    if let Some(children) = map.get("overlays")
+        && !children.is_null()
+    {
+        let child_map = children
+            .as_object()
+            .with_context(|| format!("{ctx}: nested `overlays` must be an object"))?;
+        for (k, child) in child_map {
+            validate_overlay_node(child, &format!("{ctx}.{k}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Validates an overlays.json document recursively against standalone rules.
+pub(super) fn validate_v2_overlay(doc: &Value, ctx: &str) -> Result<()> {
+    let root = doc
+        .as_object()
+        .with_context(|| format!("{ctx}: overlays document must be a JSON object"))?;
+    if let Some(kind) = root.get("kind")
+        && kind.as_str() != Some("overlays")
+    {
+        bail!("{ctx}: expected kind `overlays`");
+    }
+    validate_v2_patch(root, ctx)?;
+    if let Some(overlays) = root.get("overlays")
+        && !overlays.is_null()
+    {
+        let map = overlays
+            .as_object()
+            .with_context(|| format!("{ctx}: `overlays` must be a JSON object"))?;
+        for (backend, node) in map {
+            validate_overlay_node(node, &format!("{ctx}.overlays.{backend}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_min_gate(label: &str, gate: &str, version: &str) -> Result<()> {
+    if let Some(floor) = gate.strip_prefix(">=")
+        && !engine_at_least(version, floor)
+    {
+        bail!(
+            "`{label}` requires tesserax {gate} (installed: {version}); \
+             run `kindling system components update tesserax`"
+        );
+    }
+    Ok(())
+}
+
+/// Checks v2 minimum engine version gates, skipping retired variants.
+pub(super) fn check_v2_version(
+    id: &str,
+    doc: &Value,
+    version: &str,
+    variant: Option<&str>,
+) -> Result<()> {
+    if !engine_at_least(version, MIN_TESSERAX_V2) {
+        bail!(
+            "`{id}` requires tesserax >={MIN_TESSERAX_V2} (installed: {version}); \
+             run `kindling system components update tesserax`"
+        );
+    }
+    for gate in [
+        doc["min_tesserax"].as_str(),
+        doc["base"]["min_tesserax"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        check_min_gate(id, gate, version)?;
+    }
+    let variants = doc["variants"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if let Some(want) = variant.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(v) = variants.iter().find(|v| v["name"].as_str() == Some(want))
+            && let Some(gate) = v["min_tesserax"].as_str()
+        {
+            check_min_gate(&format!("{id} (variant {want})"), gate, version)?;
+        }
+    } else if !variants.is_empty() {
+        let active: Vec<&Value> = variants
+            .iter()
+            .filter(|v| v["status"].as_str() != Some("retired"))
+            .collect();
+        if !active.is_empty() {
+            let any_ok = active.iter().any(|v| {
+                v["min_tesserax"]
+                    .as_str()
+                    .and_then(|g| g.strip_prefix(">="))
+                    .is_none_or(|floor| engine_at_least(version, floor))
+            });
+            if !any_ok {
+                let lowest = active
+                    .iter()
+                    .filter_map(|v| v["min_tesserax"].as_str())
+                    .filter_map(|g| {
+                        let f = g.strip_prefix(">=")?.trim();
+                        let parsed =
+                            semver::Version::parse(f.strip_prefix('v').unwrap_or(f)).ok()?;
+                        Some((parsed, g))
+                    })
+                    .min_by(|a, b| a.0.cmp(&b.0))
+                    .map(|(_, g)| g);
+                if let Some(gate) = lowest {
+                    check_min_gate(id, gate, version)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod validate_test;

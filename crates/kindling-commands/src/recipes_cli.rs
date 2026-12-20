@@ -3,7 +3,7 @@ use crate::doctor::format_bytes;
 use crate::guard::{TesseraxSizeOutput, parse_size_json, probe_size};
 use crate::local_state::{sanitize_model_name, synthesize_hf_recipe};
 use crate::machine::{
-    V2Chosen, V2Pick, apply_base_env, apply_tesserax_env, p2p_env_from_paths, resolve_v2,
+    P2pEnv, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env, p2p_env_from_paths, resolve_v2,
     v2_recipe_toml,
 };
 use crate::paths::{Paths, write_atomic};
@@ -185,6 +185,12 @@ pub async fn fetch_index_v2(
 
     if let RepoOrigin::LocalDir(ref dir) = origin {
         let raw = if let Some(explicit_ref) = git_ref {
+            if !is_git_dir(dir) {
+                bail!(
+                    "`--ref` requires a git repository (local directory {} is not a git repo)",
+                    dir.display()
+                );
+            }
             run_git(
                 &["show", &format!("{explicit_ref}:{INDEX_V2_FILE}")],
                 Some(dir),
@@ -194,8 +200,10 @@ pub async fn fetch_index_v2(
             if direct.is_file() {
                 fs::read_to_string(&direct)
                     .with_context(|| format!("failed to read {}", direct.display()))?
-            } else {
+            } else if is_git_dir(dir) {
                 run_git(&["show", &format!("HEAD:{INDEX_V2_FILE}")], Some(dir))?
+            } else {
+                bail!("{} not found", direct.display());
             }
         };
         return parse_index_v2(&raw);
@@ -249,6 +257,7 @@ pub async fn fetch_index_v2(
         Ok(raw) => {
             let index = parse_index_v2(&raw)?;
             let _ = write_atomic(&cache_file, raw.as_bytes(), false);
+            cache_overlays_v2(&client, &origin, &resolved_ref, &cache_dir).await;
             Ok(index)
         }
         Err(err) => {
@@ -349,7 +358,7 @@ pub async fn runtime_tesserax_version(paths: &Paths, bin: &Path) -> String {
 
 /// Safe single-segment recipe slug, rejecting traversal and separators.
 fn is_valid_id(id: &str) -> bool {
-    is_valid_model_name(id) && !id.contains("..")
+    is_safe_id(id)
 }
 
 fn has_recipe_ext(target: &str) -> bool {
@@ -363,10 +372,11 @@ fn is_local_recipe(path: &Path) -> bool {
             && (path.join("model.json").is_file() || path.join("recipe.toml").is_file()))
 }
 
-/// Local v2 recipe directory (`<dir>/model.json`), if present.
+/// Local v2 recipe directory (`<dir>/model.json` without `recipe.toml`).
 fn local_v2_dir(target: &str) -> Option<PathBuf> {
     let p = Path::new(target.trim());
-    (p.is_dir() && p.join("model.json").is_file()).then(|| p.to_path_buf())
+    (p.is_dir() && !p.join("recipe.toml").is_file() && p.join("model.json").is_file())
+        .then(|| p.to_path_buf())
 }
 
 /// True for bare model IDs or local `<dir>/model.json` folders.
@@ -387,7 +397,7 @@ async fn v2_recipe_arg(
     doc: &serde_json::Value,
     repo: Option<&str>,
     git_ref: Option<&str>,
-) -> Result<String> {
+) -> Result<(String, Option<std::sync::Arc<StagedDir>>)> {
     if !is_valid_id(id) {
         bail!("invalid recipe ID `{id}`");
     }
@@ -408,14 +418,15 @@ async fn v2_recipe_arg(
                     folder.join("model.json").display()
                 );
             }
-            Ok(folder.display().to_string())
+            Ok((folder.display().to_string(), None))
         }
         _ if origin.is_default_github() && !is_offline_mode() => {
-            Ok(format!("kindling:{id}@{resolved_ref}"))
+            validate_v2_model(doc, id)?;
+            Ok((format!("kindling:{id}@{resolved_ref}"), None))
         }
         _ => {
-            let staged = stage_v2_folder(paths, &origin, &resolved_ref, id, doc).await?;
-            Ok(staged.display().to_string())
+            let (staged, guard) = stage_v2_folder(paths, &origin, &resolved_ref, id, doc).await?;
+            Ok((staged.display().to_string(), Some(guard)))
         }
     }
 }
@@ -425,75 +436,7 @@ async fn v2_recipe_arg(
 pub struct V2Target {
     pub recipe: String,
     pub served_name: String,
-}
-
-fn check_min_gate(label: &str, gate: &str, version: &str) -> Result<()> {
-    if let Some(floor) = gate.strip_prefix(">=")
-        && !engine_at_least(version, floor)
-    {
-        bail!(
-            "`{label}` requires tesserax {gate} (installed: {version}); \
-             run `kindling system components update tesserax`"
-        );
-    }
-    Ok(())
-}
-
-fn check_v2_version(
-    id: &str,
-    doc: &serde_json::Value,
-    version: &str,
-    variant: Option<&str>,
-) -> Result<()> {
-    if !engine_at_least(version, MIN_TESSERAX_V2) {
-        bail!(
-            "`{id}` requires tesserax >={MIN_TESSERAX_V2} (installed: {version}); \
-             run `kindling system components update tesserax`"
-        );
-    }
-    for gate in [
-        doc["min_tesserax"].as_str(),
-        doc["base"]["min_tesserax"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        check_min_gate(id, gate, version)?;
-    }
-    let variants = doc["variants"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    if let Some(want) = variant.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(v) = variants.iter().find(|v| v["name"].as_str() == Some(want))
-            && let Some(gate) = v["min_tesserax"].as_str()
-        {
-            check_min_gate(&format!("{id} (variant {want})"), gate, version)?;
-        }
-    } else if !variants.is_empty() {
-        let any_ok = variants.iter().any(|v| {
-            v["min_tesserax"]
-                .as_str()
-                .and_then(|g| g.strip_prefix(">="))
-                .is_none_or(|floor| engine_at_least(version, floor))
-        });
-        if !any_ok {
-            let lowest = variants
-                .iter()
-                .filter_map(|v| v["min_tesserax"].as_str())
-                .filter_map(|g| {
-                    let f = g.strip_prefix(">=")?.trim();
-                    let parsed = semver::Version::parse(f.strip_prefix('v').unwrap_or(f)).ok()?;
-                    Some((parsed, g))
-                })
-                .min_by(|a, b| a.0.cmp(&b.0))
-                .map(|(_, g)| g);
-            if let Some(gate) = lowest {
-                check_min_gate(id, gate, version)?;
-            }
-        }
-    }
-    Ok(())
+    _staged: Option<std::sync::Arc<StagedDir>>,
 }
 
 /// Resolves bare model ID or local `<dir>/model.json` folder.
@@ -527,6 +470,7 @@ pub async fn v2_target(
         return Ok(V2Target {
             recipe: abs.display().to_string(),
             served_name,
+            _staged: None,
         });
     }
     if !is_bare_id(target) {
@@ -535,7 +479,7 @@ pub async fn v2_target(
     let index = fetch_index_v2(paths, repo, git_ref).await?;
     let (id, doc) = find_v2_model(&index, target)?;
     check_v2_version(id, doc, version, variant)?;
-    let recipe = v2_recipe_arg(paths, id, doc, repo, git_ref).await?;
+    let (recipe, staged) = v2_recipe_arg(paths, id, doc, repo, git_ref).await?;
     let served_name = [
         &doc["base"]["serve"]["served_model_name"],
         &doc["model"]["default_model_name"],
@@ -547,6 +491,7 @@ pub async fn v2_target(
     Ok(V2Target {
         recipe,
         served_name,
+        _staged: staged,
     })
 }
 
@@ -649,7 +594,9 @@ fn v2_variants(doc: &serde_json::Value) -> Vec<String> {
 }
 
 mod folder;
+mod validate;
 pub use folder::*;
+use validate::*;
 
 #[derive(Debug, Clone)]
 pub struct ResolvedRecipe {
@@ -776,15 +723,26 @@ pub(crate) async fn resolve_v2_recipe(
     target: &str,
     (variant, repo, git_ref): (Option<&str>, Option<&str>, Option<&str>),
     knobs: &mut InstanceKnobs,
+    p2p: P2pEnv,
 ) -> Result<(ResolvedRecipe, V2Chosen)> {
     let version = runtime_tesserax_version(paths, tesserax_bin).await;
     let v2 = v2_target(paths, target, (variant, repo, git_ref), &version).await?;
-    let pick = resolve_v2(tesserax_bin, paths, &v2.recipe, variant, knobs.slots, None).await?;
+    let pick = resolve_v2(
+        tesserax_bin,
+        paths,
+        &v2.recipe,
+        variant,
+        knobs.slots,
+        None,
+        p2p,
+    )
+    .await?;
     let (resolved, chosen, _, _) = finalize_v2_pick(target, v2.served_name, &pick, knobs)?;
     Ok((resolved, chosen))
 }
 
 /// Refuses to fetch weights until recipe and overrides fit.
+#[allow(clippy::too_many_arguments)]
 pub async fn preflight_fit(
     tesserax_bin: &Path,
     paths: &Paths,
@@ -793,6 +751,7 @@ pub async fn preflight_fit(
     knobs: &InstanceKnobs,
     budget_bytes: Option<u64>,
     target: &str,
+    p2p: P2pEnv,
 ) -> Result<()> {
     let out = probe_size(
         tesserax_bin,
@@ -804,6 +763,7 @@ pub async fn preflight_fit(
         None,
         "",
         budget_bytes,
+        p2p,
     )
     .await
     .with_context(|| format!("cannot verify memory fit for `{target}` before serving"))?;
@@ -865,54 +825,51 @@ pub async fn run_recipe_size(
     repo: Option<&str>,
     git_ref: Option<&str>,
 ) -> Result<RecipeSizeSummary> {
+    let p2p = p2p_env_from_paths(paths, false, false);
     let mut cmd = TokioCommand::new(tesserax_bin);
-    let tmp_dir = if is_v2_target(target) {
+    let staged = StagedDir::create("size")?;
+    let resolved = if is_v2_target(target) {
         if profile.is_some() {
             bail!("`{target}` is a v2 recipe: choose weights with --variant, not --profile");
         }
-        let version = runtime_tesserax_version(paths, tesserax_bin).await;
-        let v2 = v2_target(paths, target, (variant, repo, git_ref), &version).await?;
-        cmd.arg("--recipe").arg(&v2.recipe);
-        if let Some(v) = variant.filter(|s| !s.trim().is_empty()) {
-            cmd.arg("--variant").arg(v);
-        }
-        None
+        let mut knobs = InstanceKnobs::default();
+        resolve_v2_recipe(
+            paths,
+            tesserax_bin,
+            target,
+            (variant, repo, git_ref),
+            &mut knobs,
+            p2p,
+        )
+        .await?
+        .0
     } else {
         if variant.is_some() {
             bail!("--variant applies to v2 recipes only, and `{target}` is not one");
         }
-        let resolved = resolve_recipe_target(target, None)?;
-        let dir = std::env::temp_dir().join(format!(
-            "kindling-size-{}-{:016x}",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        fs::create_dir_all(&dir)?;
-        fs::write(dir.join("recipe.toml"), resolved.recipe_toml.as_bytes())?;
-        cmd.arg("--recipe").arg(&dir);
-        if let Some(p) = profile.filter(|s| !s.trim().is_empty()) {
-            cmd.arg("--profile").arg(p);
-        }
-        Some(dir)
+        resolve_recipe_target(target, None)?
     };
-
-    cmd.arg("size");
-    apply_tesserax_env(
-        &mut cmd,
-        paths,
-        None,
-        None,
-        p2p_env_from_paths(paths, false, false),
-    );
-    cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
-
-    let output = cmd.output().await;
-    if let Some(dir) = tmp_dir {
-        let _ = fs::remove_dir_all(dir);
+    crate::models_cli::check_p2p_required(&resolved.recipe_toml, p2p.p2p, target)?;
+    fs::write(
+        staged.path().join("recipe.toml"),
+        resolved.recipe_toml.as_bytes(),
+    )?;
+    cmd.arg("--recipe").arg(staged.path());
+    if !is_v2_target(target)
+        && let Some(p) = profile.filter(|s| !s.trim().is_empty())
+    {
+        cmd.arg("--profile").arg(p);
     }
 
-    let output =
-        output.with_context(|| format!("failed to run {} size", tesserax_bin.display()))?;
+    cmd.arg("size");
+    apply_tesserax_env(&mut cmd, paths, None, None, p2p);
+    cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
+
+    let output = cmd
+        .output()
+        .await
+        .with_context(|| format!("failed to run {} size", tesserax_bin.display()))?;
+    drop(staged);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!(
@@ -954,7 +911,11 @@ pub fn check_recipe_path(path: &Path) -> Result<crate::recipe::ValidatedRecipe> 
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n == "model.json");
-    if is_v2_file || (path.is_dir() && path.join("model.json").is_file()) {
+    if is_v2_file
+        || (path.is_dir()
+            && !path.join("recipe.toml").is_file()
+            && path.join("model.json").is_file())
+    {
         return check_v2_recipe(path);
     }
     let target = if path.is_dir() {

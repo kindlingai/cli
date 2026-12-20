@@ -753,21 +753,26 @@ fn doctor_model_timeout() -> Duration {
 pub async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> anyhow::Result<V2Pick> {
     use anyhow::Context as _;
     let bin = bin.context("tesserax is not installed")?;
-    crate::machine::use_engine(bin, paths).await;
-    let version = crate::recipes_cli::runtime_tesserax_version(paths, bin).await;
-    let target = crate::recipes_cli::v2_target(paths, id, (None, None, None), &version).await?;
-    let resolve = crate::machine::resolve_v2(bin, paths, &target.recipe, None, None, None);
-    let pick = tokio::time::timeout(doctor_model_timeout(), resolve)
-        .await
-        .with_context(|| format!("tesserax timed out resolving `{id}`"))??;
-    if let Some(chosen) = pick.chosen.as_ref()
-        && let Some(recipe) = chosen.recipe.as_ref()
-    {
+    let p2p = crate::machine::p2p_env_from_paths(paths, false, false);
+    let probe = async {
+        crate::machine::use_engine(bin, paths).await;
+        let version = crate::recipes_cli::runtime_tesserax_version(paths, bin).await;
+        let target = crate::recipes_cli::v2_target(paths, id, (None, None, None), &version).await?;
+        let pick =
+            crate::machine::resolve_v2(bin, paths, &target.recipe, None, None, None, p2p).await?;
+        let chosen = pick.choice(id)?;
+        let recipe = chosen
+            .recipe
+            .as_ref()
+            .with_context(|| format!("engine returned an empty recipe for `{id}`"))?;
         let recipe_toml = crate::machine::v2_recipe_toml(recipe)?;
         crate::recipe::validate_recipe(&recipe_toml)
             .map_err(|e| anyhow::anyhow!("invalid resolved v2 recipe `{id}`: {e}"))?;
-    }
-    Ok(pick)
+        Ok::<_, anyhow::Error>(pick)
+    };
+    tokio::time::timeout(doctor_model_timeout(), probe)
+        .await
+        .with_context(|| format!("tesserax timed out resolving `{id}`"))?
 }
 
 #[cfg(test)]

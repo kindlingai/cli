@@ -75,6 +75,11 @@ pub fn apply_tesserax_env(
         "FAKE_RECIPE_FITS",
         "FAKE_RECIPE_FAIL",
         "FAKE_RECIPE_DELAY_MS",
+        "FAKE_RECIPE_P2P_ONLY",
+        "FAKE_RECIPE_ZERO_NEED",
+        "FAKE_RECIPE_NO_RECIPE",
+        "FAKE_RECIPE_EVIL",
+        "FAKE_SIZE_FAIL",
     ] {
         if let Ok(val) = std::env::var(var) {
             cmd.env(var, val);
@@ -119,7 +124,13 @@ pub async fn use_engine(bin: &Path, paths: &Paths) {
 pub async fn probe_machine(tesserax_bin: &Path, paths: &Paths) -> Result<MachineProbe> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("machine").kill_on_drop(true);
-    apply_tesserax_env(&mut cmd, paths, None, None, P2pEnv::default());
+    apply_tesserax_env(
+        &mut cmd,
+        paths,
+        None,
+        None,
+        p2p_env_from_paths(paths, false, false),
+    );
 
     let output = tokio::time::timeout(MACHINE_PROBE_TIMEOUT, cmd.output())
         .await
@@ -142,6 +153,7 @@ pub async fn resolve_v2(
     variant: Option<&str>,
     slots: Option<u64>,
     room_cap_bytes: Option<u64>,
+    p2p: P2pEnv,
 ) -> Result<V2Pick> {
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(recipe);
@@ -153,7 +165,7 @@ pub async fn resolve_v2(
     }
     cmd.arg("recipe").arg("--json");
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
-    apply_tesserax_env(&mut cmd, paths, room_cap_bytes, None, P2pEnv::default());
+    apply_tesserax_env(&mut cmd, paths, room_cap_bytes, None, p2p);
     if room_cap_bytes.is_none() {
         cmd.env_remove("TESSERA_MEMORY");
     }

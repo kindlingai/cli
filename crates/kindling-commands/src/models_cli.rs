@@ -478,6 +478,7 @@ pub async fn pull_model(
             trimmed,
             (variant, repo, git_ref),
             &mut knobs,
+            p2p,
         )
         .await?
         .0

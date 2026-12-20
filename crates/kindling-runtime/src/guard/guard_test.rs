@@ -270,12 +270,15 @@ fn admission_room_follows_checks() {
     assert_eq!(v2_foreground_room(&mac, Some(12)), Some(12 * GIB));
     assert_eq!(v2_foreground_room(&mac, Some(24)), None);
 
-    // Auto-derived v2 budgets add slack and stay within room cap.
-    assert_eq!(budget_with_slack(0, Some(24 * GIB)), None);
+    // Auto-derived budgets add slack and reject zero need or room.
+    assert!(budget_with_slack(0, Some(24 * GIB)).is_err());
     let padded = budget_with_slack(10 * GIB, Some(24 * GIB)).unwrap();
     assert!(padded > 10 * GIB && padded <= 11 * GIB);
-    assert_eq!(budget_with_slack(24 * GIB, Some(24 * GIB)), Some(24 * GIB));
-    assert!(budget_with_slack(2 * GIB, Some(0)).unwrap() > 2 * GIB);
+    assert_eq!(
+        budget_with_slack(24 * GIB, Some(24 * GIB)).unwrap(),
+        24 * GIB
+    );
+    assert!(budget_with_slack(2 * GIB, Some(0)).is_err());
 
     // Explicitly reported host.available == 0 still blocks discrete-GPU PLE admission.
     let mut zero_host = size_output(14, 22);

@@ -60,9 +60,9 @@ impl Paths {
         ))
     }
 
-    /// Keeps system dir only while its recipe cache is writable.
+    /// Keeps state dir while writable, else uses user cache.
     pub fn for_local_run(self) -> Result<Self> {
-        let user_dir = default_state_dir(InstallMode::User)?;
+        let user_dir = default_state_dir(InstallMode::User).unwrap_or_else(|_| fallback_run_dir());
         Ok(local_run_paths(self, detect_install_mode(), user_dir))
     }
 
@@ -575,15 +575,42 @@ fn resolve_client_paths(
     Paths::with_root(user_dir, InstallMode::User)
 }
 
-fn local_run_paths(paths: Paths, detected_mode: InstallMode, user_dir: PathBuf) -> Paths {
-    let writable = dir_writable(paths.root())
+fn fallback_run_dir() -> PathBuf {
+    #[cfg(unix)]
+    let name = format!("kindling-local-{}", nix::unistd::geteuid().as_raw());
+    #[cfg(not(unix))]
+    let name = "kindling-local".to_string();
+    let dir = std::env::temp_dir().join(name);
+    if !dir.exists() {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        let _ = builder.create(&dir);
+    }
+    dir
+}
+
+fn path_run_writable(paths: &Paths) -> bool {
+    dir_writable(paths.root())
         && dir_writable(&paths.recipes_dir())
-        && (!paths.hf_dir().exists() || dir_writable(&paths.hf_dir()));
-    if paths.install_mode != InstallMode::System || detected_mode == InstallMode::System || writable
+        && (!paths.hf_dir().exists() || dir_writable(&paths.hf_dir()))
+}
+
+fn local_run_paths(paths: Paths, detected_mode: InstallMode, user_dir: PathBuf) -> Paths {
+    if path_run_writable(&paths)
+        || (paths.install_mode == InstallMode::System && detected_mode == InstallMode::System)
     {
         return paths;
     }
-    Paths::with_root(user_dir, InstallMode::User)
+    let user_paths = Paths::with_root(user_dir, InstallMode::User);
+    if user_paths.root() != paths.root() && path_run_writable(&user_paths) {
+        return user_paths;
+    }
+    Paths::with_root(fallback_run_dir(), InstallMode::User)
 }
 
 fn dir_writable(dir: &Path) -> bool {

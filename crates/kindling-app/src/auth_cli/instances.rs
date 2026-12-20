@@ -113,16 +113,23 @@ pub(crate) async fn portal_serve_instance(
         .json()
         .await
         .context("failed to decode Portal machine catalog JSON")?;
-    let catalog_id = response_catalog_id(&catalog_json, model_query, variant)?;
 
     let mut body = serde_json::Map::new();
-    body.insert("catalog_id".to_string(), Value::String(catalog_id.clone()));
-    if let Some(p) = profile {
-        body.insert("profile".to_string(), Value::String(p.to_string()));
-    }
-    if let Some(v) = variant {
-        body.insert("variant".to_string(), Value::String(v.to_string()));
-    }
+    let fallback_id = if let Some(v) = variant.map(str::trim).filter(|s| !s.is_empty()) {
+        let model_id = response_model_id(&catalog_json, model_query)?;
+        body.insert(
+            "v2".to_string(),
+            json!({ "model_id": model_id, "variant": v }),
+        );
+        model_id
+    } else {
+        let catalog_id = response_catalog_id(&catalog_json, model_query)?;
+        body.insert("catalog_id".to_string(), Value::String(catalog_id.clone()));
+        if let Some(p) = profile {
+            body.insert("profile".to_string(), Value::String(p.to_string()));
+        }
+        catalog_id
+    };
     let mut knobs_map = serde_json::Map::new();
     if let Some(v) = knobs.max_model_len {
         knobs_map.insert("max_model_len".to_string(), Value::from(v));
@@ -179,7 +186,7 @@ pub(crate) async fn portal_serve_instance(
     let returned_catalog = inst
         .get("catalog_id")
         .and_then(|v| v.as_str())
-        .unwrap_or(&catalog_id)
+        .unwrap_or(&fallback_id)
         .to_string();
     let model_name = inst
         .get("knobs")
@@ -195,32 +202,77 @@ pub(crate) async fn portal_serve_instance(
     })
 }
 
-fn variant_matches(var: &Value, var_id: &str, want: &str) -> bool {
-    let low = want.to_ascii_lowercase();
-    let eq = |s: &str| s.eq_ignore_ascii_case(want);
-    if eq(var_id) {
-        return true;
-    }
-    if var.get("variant").and_then(Value::as_str).is_some_and(eq)
-        || var.get("name").and_then(Value::as_str).is_some_and(eq)
-    {
-        return true;
-    }
-    let id_low = var_id.to_ascii_lowercase();
-    id_low.ends_with(&format!("-{low}")) || id_low.ends_with(&format!(":{low}"))
-}
-
-/// Resolves a model or catalog ID against a Portal catalog.
-pub(super) fn response_catalog_id(
-    catalog: &Value,
-    query: &str,
-    variant: Option<&str>,
-) -> Result<String> {
+/// Resolves a model query to a Portal v2 `model_id`.
+pub(super) fn response_model_id(catalog: &Value, query: &str) -> Result<String> {
     let needle = query.trim();
     if needle.is_empty() {
         bail!("model or catalog ID must not be empty");
     }
-    let variant = variant.map(str::trim).filter(|s| !s.is_empty());
+    let eq = |s: &str| s.eq_ignore_ascii_case(needle);
+
+    if let Some(models) = catalog.get("models").and_then(|m| m.as_array()) {
+        for m in models {
+            if let Some(mid) = m.get("id").and_then(Value::as_str)
+                && mid == needle
+            {
+                return Ok(mid.to_string());
+            }
+        }
+        for m in models {
+            if let Some(mid) = m.get("id").and_then(Value::as_str)
+                && eq(mid)
+            {
+                return Ok(mid.to_string());
+            }
+        }
+        for m in models {
+            let Some(mid) = m.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if m.get("title").and_then(Value::as_str).is_some_and(eq) {
+                return Ok(mid.to_string());
+            }
+            if let Some(vars) = m.get("variants").and_then(Value::as_array)
+                && vars.iter().any(|var| {
+                    var.get("id").and_then(Value::as_str).is_some_and(eq)
+                        || var
+                            .get("default_model_name")
+                            .and_then(Value::as_str)
+                            .is_some_and(eq)
+                })
+            {
+                return Ok(mid.to_string());
+            }
+        }
+    }
+
+    if let Some(items) = catalog.get("items").and_then(Value::as_array) {
+        for item in items {
+            let Some(mid) = item.get("model_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let matches = eq(mid)
+                || item.get("id").and_then(Value::as_str).is_some_and(eq)
+                || item.get("title").and_then(Value::as_str).is_some_and(eq)
+                || item
+                    .get("default_model_name")
+                    .and_then(Value::as_str)
+                    .is_some_and(eq);
+            if matches {
+                return Ok(mid.to_string());
+            }
+        }
+    }
+
+    bail!("model `{needle}` was not found in the Portal catalog for this machine")
+}
+
+/// Resolves a model or catalog ID against a Portal catalog.
+pub(super) fn response_catalog_id(catalog: &Value, query: &str) -> Result<String> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        bail!("model or catalog ID must not be empty");
+    }
     let needle_lower = needle.to_ascii_lowercase();
 
     #[derive(Clone)]
@@ -246,27 +298,18 @@ pub(super) fn response_catalog_id(
 
             let mut first_fitting: Option<String> = None;
             let mut first_any: Option<String> = None;
-            let mut matched_variant: Option<String> = None;
-            let mut var_ids: Vec<String> = Vec::new();
 
             if let Some(variants) = m.get("variants").and_then(|v| v.as_array()) {
                 for var in variants {
                     let Some(var_id) = var.get("id").and_then(|v| v.as_str()) else {
                         continue;
                     };
-                    var_ids.push(var_id.to_string());
                     let fits = var.get("fits").and_then(|v| v.as_bool()).unwrap_or(true);
                     if first_any.is_none() {
                         first_any = Some(var_id.to_string());
                     }
                     if fits && first_fitting.is_none() {
                         first_fitting = Some(var_id.to_string());
-                    }
-                    if let Some(want) = variant
-                        && matched_variant.is_none()
-                        && variant_matches(var, var_id, want)
-                    {
-                        matched_variant = Some(var_id.to_string());
                     }
                     candidates.push(Candidate {
                         catalog_id: var_id.to_string(),
@@ -281,26 +324,8 @@ pub(super) fn response_catalog_id(
                 }
             }
 
-            if let Some(want) = variant
-                && (model_id
-                    .as_deref()
-                    .is_some_and(|mid| mid.eq_ignore_ascii_case(needle))
-                    || title
-                        .as_deref()
-                        .is_some_and(|t| t.eq_ignore_ascii_case(needle)))
-                && !var_ids.is_empty()
-            {
-                if let Some(id) = matched_variant {
-                    return Ok(id);
-                }
-                bail!(
-                    "variant `{want}` was not found for `{needle}` in the Portal catalog (available: {})",
-                    var_ids.join(", ")
-                );
-            }
-
             if let Some(mid) = model_id
-                && let Some(chosen) = matched_variant.or(rec_id).or(first_fitting).or(first_any)
+                && let Some(chosen) = rec_id.or(first_fitting).or(first_any)
             {
                 model_recommended.push((mid, title, chosen));
             }

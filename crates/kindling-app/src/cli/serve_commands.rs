@@ -47,6 +47,7 @@ pub(super) async fn cmd_run_model(
             variant.as_deref(),
             knobs.slots,
             None,
+            p2p,
         )
         .await?;
         let (resolved, chosen, _, _) =
@@ -94,6 +95,7 @@ pub(super) async fn cmd_run_model(
         &knobs,
         None,
         &model,
+        p2p,
     )
     .await
     {
@@ -456,6 +458,7 @@ pub(super) async fn cmd_serve(
             detach,
             ask,
             &mut knobs,
+            p2p,
         )
         .await?
     } else {
@@ -578,6 +581,7 @@ pub(super) async fn cmd_serve(
         &knobs,
         budget_bytes,
         &model,
+        p2p,
     )
     .await
     {
