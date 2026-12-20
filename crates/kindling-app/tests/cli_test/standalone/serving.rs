@@ -5,116 +5,6 @@ async fn wait_running(state_dir: &Path) -> Value {
     wait_running_count(state_dir, 1).await
 }
 
-pub fn check_lists(base: &Path, repo: &Path, new: &[(&str, &str)]) {
-    git_init_repo(repo);
-    // No index.v2.json yet: fails without v1 fallback.
-    let (out, _) = run_v2(base, new, &["recipes", "list", "--json"]);
-    assert!(!out.status.success());
-
-    fs::write(repo.join("index.v2.json"), MOCK_INDEX_V2).unwrap();
-    let (out, _) = run_v2(base, new, &["recipes", "list", "--json"]);
-    crate::assert_success(&out, "recipes list");
-    let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v2_ids(&out), ["demo", "demo2"]);
-    assert_eq!(
-        (&rows[0]["id"], &rows[0]["schema"]),
-        (&json!("demo"), &json!(2))
-    );
-    let (out, _) = run_v2(
-        base,
-        new,
-        &["recipes", "list", "--json", "--model", "demo2"],
-    );
-    assert_eq!(v2_ids(&out), ["demo2"]);
-}
-
-pub fn run_variant(base: &Path, repo: &Path, new: &[(&str, &str)]) {
-    let dir = repo.join("demo").display().to_string();
-    let (out, calls) = run_v2(
-        base,
-        new,
-        &["run", "demo", "hi", "--variant", "bit300", "--slots", "2"],
-    );
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{err}");
-    assert!(
-        err.contains("demo: class cuda-sm_12x-128g, variant bit300, KV fp8"),
-        "{err}"
-    );
-    assert!(
-        calls.contains(&format!(
-            "--recipe {dir} --variant bit300 --slots 2 recipe --json"
-        )),
-        "{calls}"
-    );
-    let serve = calls.lines().find(|l| l.contains(" serve ")).unwrap();
-    assert!(
-        serve.starts_with(&format!("--recipe {dir} --variant bit300 serve"))
-            && serve.contains("--slots 2"),
-        "{serve}"
-    );
-}
-
-pub fn run_refusals(base: &Path, new: &[(&str, &str)]) {
-    let no_fit = [("FAKE_VERSION", "0.8.5"), ("FAKE_RECIPE_FITS", "0")];
-    let (out, calls) = run_v2(base, &no_fit, &["run", "demo", "hi"]);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("could not select a variant on cuda-sm_12x-128g"),
-        "{err}"
-    );
-    assert!(err.contains("upgrade tesserax (have 0.8.5, min_tesserax >=9.0.0)"));
-    assert!(!out.status.success() && !calls.contains(" serve"));
-    let (out, _) = run_v2(base, new, &["run", "demo", "hi", "--profile", "x"]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("with --variant, not --profile"));
-}
-
-pub fn check_lookup(base: &Path, new: &[(&str, &str)]) {
-    let (out, calls) = run_v2(base, &[("FAKE_VERSION", "0.8.4")], &["run", "demo", "hi"]);
-    assert!(
-        !out.status.success()
-            && String::from_utf8_lossy(&out.stderr).contains("requires tesserax >=0.8.5")
-    );
-    assert!(!calls.contains("recipe --json"));
-    let pinned = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
-    let (out, calls) = run_v2(base, new, &["run", pinned, "hi"]);
-    crate::assert_success(&out, "run pinned model");
-    assert!(!calls.contains("--version"), "{calls}");
-}
-
-pub fn doctor_class(base: &Path, new: &[(&str, &str)]) {
-    let (out, _) = run_v2(base, new, &["doctor", "--model", "demo"]);
-    let text = String::from_utf8_lossy(&out.stdout);
-    for needle in [
-        "Class: cuda-sm_12x-128g (RAM step 128 GiB)",
-        "Model demo: variant bit400 (default), KV fp8",
-        "  layer official:cuda/sm_12* (measured)",
-    ] {
-        assert!(text.contains(needle), "{text}");
-    }
-    let (out, _) = run_v2(base, new, &["doctor", "--json"]);
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        (report["class"].as_str(), report["ram_step"].as_u64()),
-        (Some("cuda-sm_12x-128g"), Some(128))
-    );
-    assert!(report.get("model").is_none());
-}
-
-pub fn doctor_tips(base: &Path, new: &[(&str, &str)]) {
-    for (env, tip) in [
-        (("FAKE_RECIPE_FAIL", "1"), "could not resolve"),
-        (
-            ("FAKE_RECIPE_DELAY_MS", "8000"),
-            "timed out resolving `demo`",
-        ),
-    ] {
-        let (out, _) = run_v2(base, &[new[0], env], &["doctor", "--model", "demo"]);
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success() && text.contains(tip), "{text}");
-    }
-}
-
 pub fn serve_refusals(base: &Path, new: &[(&str, &str)]) {
     let (out, calls) = run_v2(base, &[("FAKE_VERSION", "0.8.4")], &["serve", "demo", "-d"]);
     assert!(
@@ -250,8 +140,15 @@ pub async fn replace_kv(
     crate::assert_success(&out, "replace kv");
     let inst = sole_local_instance(state_dir);
     assert_eq!(inst.id, id);
-    assert_eq!(inst.budget_bytes, 0);
+    assert!(inst.budget_bytes > 0, "must not store zero budget");
     assert_eq!(inst.knobs.kv_cache_tokens, Some(1000));
+    wait_running(state_dir).await;
+    // Co-located second model gets positive room rather than being starved.
+    let (out2, calls2) = run_v2(base, new, &["serve", "demo2", "-d", "--port", port]);
+    crate::assert_success(&out2, "co-located demo2");
+    assert!(!calls2.contains("TESSERA_MEMORY=0\n"), "{calls2}");
+    wait_running_count(state_dir, 2).await;
+    crate::assert_success(&stop_cli(state_dir, &["stop", "demo2"]), "stop demo2");
     wait_running(state_dir).await;
 }
 

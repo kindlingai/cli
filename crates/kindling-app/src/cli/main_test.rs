@@ -297,9 +297,10 @@ fn parses_subcommands() {
     ));
 
     assert!(matches!(
-        parse("models pull demo --no-p2p --p2p-seed"),
+        parse("models pull demo --variant bit300 --no-p2p --p2p-seed"),
         Commands::Models {
             action: ModelCommands::Pull {
+                variant: Some(_),
                 no_p2p: true,
                 p2p_seed: true,
                 ..

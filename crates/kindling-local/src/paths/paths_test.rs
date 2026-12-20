@@ -45,6 +45,12 @@ fn unwritable_uses_user() {
     assert_eq!(resolve(User, User).root(), system_dir);
     set_mode(&recipes, 0o755).unwrap();
     assert_eq!(resolve(System, User).root(), system_dir);
+    // Read-only system root falls back even if recipes is writable.
+    set_mode(&system_dir, 0o555).unwrap();
+    if !dir_writable(&system_dir) {
+        assert_eq!(resolve(System, User).root(), user_dir);
+    }
+    set_mode(&system_dir, 0o755).unwrap();
     let _ = fs::remove_dir_all(&base);
 }
 

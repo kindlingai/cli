@@ -18,10 +18,17 @@ pub async fn fetch_recipe_folder(
     repo: Option<&str>,
     git_ref: Option<&str>,
 ) -> Result<FetchResult> {
+    let clean_target = target.trim().trim_end_matches('/');
+    if !is_valid_id(clean_target) {
+        bail!("invalid recipe ID `{target}`");
+    }
     let origin = RepoOrigin::parse(repo);
     let resolved_ref = resolve_ref(git_ref);
     let index = fetch_index_v2(paths, repo, git_ref).await?;
-    let (id, doc) = find_v2_model(&index, target)?;
+    let (id, doc) = find_v2_model(&index, clean_target)?;
+    if !is_valid_id(id) {
+        bail!("invalid recipe ID `{id}` in index.v2.json");
+    }
     let id = id.to_string();
     let title = doc["model"]["title"].as_str().map(str::to_string);
     let status = v2_status(doc).to_string();
@@ -42,7 +49,23 @@ pub async fn fetch_recipe_folder(
         eprintln!("kindling: {id} is retired: it is kept for reference and no longer maintained");
     }
 
-    if let Some(git_url) = origin.git_url() {
+    if let RepoOrigin::LocalDir(ref dir) = origin
+        && !is_git_dir(dir)
+    {
+        if history {
+            bail!(
+                "`--history` requires a git repository (local directory {} is not a git repo)",
+                dir.display()
+            );
+        }
+        if git_ref.is_some() {
+            bail!(
+                "`--ref` requires a git repository (local directory {} is not a git repo)",
+                dir.display()
+            );
+        }
+        copy_local_dir(&dir.join(&id), &dest_abs)?;
+    } else if let Some(git_url) = origin.git_url() {
         if history {
             fetch_folder_with_history(&git_url, git_ref, &id, &dest_abs)?;
         } else {
@@ -67,6 +90,299 @@ pub async fn fetch_recipe_folder(
         dest_dir: dest_abs,
         copied_env,
     })
+}
+
+pub(super) fn is_git_dir(dir: &Path) -> bool {
+    dir.join(".git").exists() || (dir.join("HEAD").is_file() && dir.join("objects").is_dir())
+}
+
+fn copy_local_dir(src: &Path, dest: &Path) -> Result<()> {
+    if !src.is_dir() {
+        bail!("recipe folder {} not found", src.display());
+    }
+    let src_abs = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    if let Some(parent) = dest.parent()
+        && let Ok(parent_abs) = fs::canonicalize(parent)
+        && parent_abs.starts_with(&src_abs)
+    {
+        bail!(
+            "destination {} cannot be inside source {}",
+            dest.display(),
+            src.display()
+        );
+    }
+    copy_dir_tree(&src_abs, dest)
+}
+
+fn copy_dir_tree(src: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest)
+        .with_context(|| format!("failed to create directory {}", dest.display()))?;
+    for entry in
+        fs::read_dir(src).with_context(|| format!("failed to read directory {}", src.display()))?
+    {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dest.join(name);
+        let ftype = entry.file_type()?;
+        if ftype.is_dir() {
+            copy_dir_tree(&from, &to)?;
+        } else if ftype.is_file() {
+            fs::copy(&from, &to).with_context(|| {
+                format!("failed to copy {} to {}", from.display(), to.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn writable_cache_dir(paths: &Paths) -> PathBuf {
+    let primary = paths.recipes_cache_dir();
+    if is_dir_writable(&primary) {
+        return primary;
+    }
+    let fallback = paths.client_recipes_dir().join("cache");
+    if is_dir_writable(&fallback) {
+        return fallback;
+    }
+    std::env::temp_dir().join("kindling-recipes-cache")
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(
+        ".kindling-cache-probe-{}-{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let ok = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
+}
+
+fn tessera_cache_roots(paths: &Paths) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(env_dir) = std::env::var_os("TESSERA_RECIPES").filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(env_dir));
+    }
+    roots.push(paths.recipes_dir());
+    let client = paths.client_recipes_dir();
+    if !roots.contains(&client) {
+        roots.push(client);
+    }
+    roots
+}
+
+pub(super) fn read_offline_file(
+    paths: &Paths,
+    origin: &RepoOrigin,
+    resolved_ref: &str,
+    file_name: &str,
+    cache_name: &str,
+) -> Option<String> {
+    let mut candidates = vec![
+        paths.recipes_cache_dir().join(cache_name),
+        paths.client_recipes_dir().join("cache").join(cache_name),
+    ];
+    if origin.is_default_github() {
+        for root in tessera_cache_roots(paths) {
+            candidates.push(root.join("kindling").join(resolved_ref).join(file_name));
+        }
+    }
+    candidates
+        .into_iter()
+        .find_map(|p| fs::read_to_string(p).ok())
+}
+
+pub(super) async fn stage_v2_folder(
+    paths: &Paths,
+    origin: &RepoOrigin,
+    resolved_ref: &str,
+    id: &str,
+    doc: &serde_json::Value,
+) -> Result<PathBuf> {
+    if !is_valid_id(id) {
+        bail!("invalid recipe ID `{id}`");
+    }
+    let cache_root = writable_cache_dir(paths);
+    let dest = cache_root
+        .join("v2")
+        .join(origin.cache_key(resolved_ref))
+        .join(id);
+    fs::create_dir_all(&dest)
+        .with_context(|| format!("failed to create directory {}", dest.display()))?;
+    let model_json = serde_json::to_string_pretty(doc)?;
+    write_atomic(&dest.join("model.json"), model_json.as_bytes(), false)?;
+
+    let overlay = load_v2_overlay(paths, origin, resolved_ref, id, &cache_root).await;
+    let overlay_path = dest.join("overlays.json");
+    if let Some(ov_text) = overlay {
+        let _ = write_atomic(&overlay_path, ov_text.as_bytes(), false);
+    } else {
+        let _ = fs::remove_file(&overlay_path);
+    }
+    Ok(dest)
+}
+
+async fn load_v2_overlay(
+    paths: &Paths,
+    origin: &RepoOrigin,
+    resolved_ref: &str,
+    id: &str,
+    cache_root: &Path,
+) -> Option<String> {
+    let cache_name = format!("{}-{OVERLAYS_V2_FILE}", origin.cache_key(resolved_ref));
+    let raw = if is_offline_mode() {
+        read_offline_file(paths, origin, resolved_ref, OVERLAYS_V2_FILE, &cache_name)
+    } else {
+        let client = build_recipes_http_client(origin).ok()?;
+        let url = origin.raw_file_url(resolved_ref, OVERLAYS_V2_FILE)?;
+        let fetched = match fetch_text_url(&client, &url).await {
+            Ok(text) => Ok(text),
+            Err(err) => {
+                if let RepoOrigin::HttpBase(base) = origin {
+                    fetch_text_url(&client, &format!("{base}/{OVERLAYS_V2_FILE}")).await
+                } else {
+                    Err(err)
+                }
+            }
+        };
+        match fetched {
+            Ok(text) => {
+                let _ = write_atomic(&cache_root.join(&cache_name), text.as_bytes(), false);
+                Some(text)
+            }
+            Err(_) => {
+                if let Some(direct) =
+                    fetch_optional_file(&client, origin, resolved_ref, id, "overlays.json").await
+                {
+                    return Some(direct);
+                }
+                read_offline_file(paths, origin, resolved_ref, OVERLAYS_V2_FILE, &cache_name)
+            }
+        }
+    };
+    let text = raw?;
+    let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let entry = doc.get("overlays")?.get(id)?.as_object()?;
+    serde_json::to_string_pretty(&serde_json::Value::Object(entry.clone())).ok()
+}
+
+fn merge_json_obj(base: &serde_json::Value, patch: &serde_json::Value) -> serde_json::Value {
+    match (base, patch) {
+        (serde_json::Value::Object(b), serde_json::Value::Object(p)) => {
+            let mut merged = b.clone();
+            for (k, v) in p {
+                if v.is_null() {
+                    merged.remove(k);
+                } else if let Some(prev) = merged.get(k) {
+                    merged.insert(k.clone(), merge_json_obj(prev, v));
+                } else {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            serde_json::Value::Object(merged)
+        }
+        (_, other) => other.clone(),
+    }
+}
+
+pub(super) fn check_v2_recipe(path: &Path) -> Result<crate::recipe::ValidatedRecipe> {
+    let (dir, model_path) = if path.is_dir() {
+        (path, path.join("model.json"))
+    } else {
+        (
+            path.parent().unwrap_or_else(|| Path::new(".")),
+            path.to_path_buf(),
+        )
+    };
+    let raw = fs::read_to_string(&model_path)
+        .with_context(|| format!("failed to read {}", model_path.display()))?;
+    let doc: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid JSON in {}", model_path.display()))?;
+    let schema = doc["schema"].as_str().unwrap_or_default();
+    if !schema.starts_with("2.") {
+        bail!(
+            "unsupported v2 schema `{schema}` in {}",
+            model_path.display()
+        );
+    }
+    if doc["kind"].as_str() != Some("model") {
+        bail!("expected kind `model` in {}", model_path.display());
+    }
+    let id = doc["model"]["id"]
+        .as_str()
+        .filter(|s| is_valid_id(s))
+        .with_context(|| format!("missing or invalid model.id in {}", model_path.display()))?;
+    let variants = doc["variants"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .with_context(|| format!("missing or empty variants in {}", model_path.display()))?;
+    let overlays_path = dir.join("overlays.json");
+    if overlays_path.is_file() {
+        let ov_raw = fs::read_to_string(&overlays_path)
+            .with_context(|| format!("failed to read {}", overlays_path.display()))?;
+        let ov: serde_json::Value = serde_json::from_str(&ov_raw)
+            .with_context(|| format!("invalid JSON in {}", overlays_path.display()))?;
+        if !ov.is_object() {
+            bail!("{} must be a JSON object", overlays_path.display());
+        }
+    }
+    let base = &doc["base"];
+    let mut combined: Option<crate::recipe::ValidatedRecipe> = None;
+    for variant in variants {
+        let vname = variant["name"]
+            .as_str()
+            .filter(|s| is_valid_model_name(s))
+            .with_context(|| format!("invalid variant name in {}", model_path.display()))?;
+        let mut flat = serde_json::Map::new();
+        flat.insert("name".into(), serde_json::Value::String(id.to_string()));
+        for section in ["weights", "serve", "lower", "config", "draft"] {
+            let merged = match (base.get(section), variant.get(section)) {
+                (Some(b), Some(v)) => Some(merge_json_obj(b, v)),
+                (Some(b), None) => Some(b.clone()),
+                (None, Some(v)) => Some(v.clone()),
+                (None, None) => None,
+            };
+            if let Some(val) = merged
+                && !val.is_null()
+            {
+                flat.insert(section.into(), val);
+            }
+        }
+        let toml_text = v2_recipe_toml(&serde_json::Value::Object(flat))?;
+        let validated =
+            validate_recipe(&toml_text).map_err(|e| anyhow::anyhow!("variant `{vname}`: {e}"))?;
+        if let Some(acc) = combined.as_mut() {
+            for r in validated.repos {
+                if !acc.repos.contains(&r) {
+                    acc.repos.push(r);
+                }
+            }
+            for p in validated.pinned_repos {
+                if !acc.pinned_repos.contains(&p) {
+                    acc.pinned_repos.push(p);
+                }
+            }
+            for m in validated.pinned_magnets {
+                if !acc.pinned_magnets.contains(&m) {
+                    acc.pinned_magnets.push(m);
+                }
+            }
+        } else {
+            combined = Some(validated);
+        }
+    }
+    combined.context("no variants validated")
 }
 
 fn ensure_empty_target(dest: &Path) -> Result<()> {
@@ -363,4 +679,159 @@ fn run_git_with_env(args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)]) -> 
         bail!("git {} failed: {msg}", args.join(" "));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Measures a flattened v2 recipe's need via `tesserax size`.
+async fn measure_v2_need(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    recipe_toml: &str,
+    knobs: &InstanceKnobs,
+) -> Option<u64> {
+    let dir = std::env::temp_dir().join(format!(
+        "kindling-measure-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    fs::create_dir_all(&dir).ok()?;
+    let write_ok = fs::write(dir.join("recipe.toml"), recipe_toml.as_bytes()).is_ok();
+    let res = if write_ok {
+        probe_size(tesserax_bin, paths, &dir, None, knobs, None, None, "", None)
+            .await
+            .ok()
+            .map(|s| s.need)
+            .filter(|&n| n > 0)
+    } else {
+        None
+    };
+    let _ = fs::remove_dir_all(&dir);
+    res
+}
+
+/// True when `workload` serves `/v1/chat/completions` in engine surface.
+pub fn supports_chat(workload: &str) -> bool {
+    let routes = &kindling_core::surface::EngineSurface::current().routes;
+    match routes.matches("/v1/chat/completions") {
+        Some((chat_workload, _)) => chat_workload == workload,
+        None => workload == "llm",
+    }
+}
+
+/// Engine routes registered for `workload`.
+pub fn workload_routes(workload: &str) -> Vec<String> {
+    kindling_core::surface::EngineSurface::current()
+        .routes
+        .routes()
+        .iter()
+        .filter(|r| r.workload == workload)
+        .map(|r| r.route.clone())
+        .collect()
+}
+
+/// Writes `recipe_toml` into a temporary directory for `tesserax`.
+pub fn temp_recipe_dir(recipe_toml: &str) -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!(
+        "kindling-run-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("recipe.toml"), recipe_toml.as_bytes())?;
+    Ok(dir)
+}
+
+/// Logs the chosen v2 variant and KV dtype to stderr.
+pub fn announce_v2(model: &str, pick: &V2Pick, chosen: &V2Chosen) {
+    let kv = chosen.kv_dtype.as_deref().unwrap_or("-");
+    eprintln!(
+        "{model}: class {}, variant {}, KV {kv}",
+        pick.class, chosen.variant
+    );
+}
+
+/// Rejects an explicit `--budget-gb` larger than device memory.
+pub fn validate_budget_gb(
+    probe: &crate::machine::MachineProbe,
+    budget_gb: Option<u64>,
+) -> Result<()> {
+    if let Some(g) = budget_gb {
+        let cap = g.saturating_mul(crate::proto::GIB);
+        let total = probe.inventory.device_memory_bytes;
+        if total > 0 && cap > total {
+            bail!(
+                "--budget-gb {g} ({}) exceeds device memory ({})",
+                format_bytes(cap),
+                format_bytes(total)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Resolves v2 `model` for daemon or foreground serve.
+pub async fn resolve_v2_serve(
+    tesserax_bin: &Path,
+    paths: &Paths,
+    model: &str,
+    target: V2Target,
+    detach: bool,
+    (variant, budget_gb): (Option<&str>, Option<u64>),
+    knobs: &mut InstanceKnobs,
+) -> Result<(ResolvedRecipe, Option<u64>, Option<bool>)> {
+    let model_name = knobs
+        .served_model_name
+        .clone()
+        .unwrap_or_else(|| target.served_name.clone());
+    let (room, daemon_cap) = if detach || budget_gb.is_some() {
+        let probe = crate::machine::probe_machine(tesserax_bin, paths).await?;
+        validate_budget_gb(&probe, budget_gb)?;
+        if detach {
+            let mut others = crate::local_state::local_config_or_default(paths)?;
+            others
+                .instances
+                .retain(|i| !i.model_name.eq_ignore_ascii_case(&model_name));
+            let (limit, cap) = crate::guard::v2_daemon_room(&probe, &others, budget_gb);
+            (limit, Some(cap))
+        } else {
+            (crate::guard::v2_foreground_room(&probe, budget_gb), None)
+        }
+    } else {
+        (None, None)
+    };
+    let user_sized = knobs.max_model_len.is_some() || knobs.kv_cache_tokens.is_some();
+    let pick = resolve_v2(
+        tesserax_bin,
+        paths,
+        &target.recipe,
+        variant,
+        knobs.slots,
+        room,
+    )
+    .await?;
+    let (resolved, chosen, chosen_need, user_numeric) =
+        finalize_v2_pick(model, target.served_name, &pick, knobs)?;
+    announce_v2(model, &pick, &chosen);
+    let (stored_budget, numeric_override) = match budget_gb {
+        Some(g) => {
+            let cap = g.saturating_mul(crate::proto::GIB);
+            (
+                Some(daemon_cap.map_or(cap, |room_cap| cap.min(room_cap))),
+                Some(false),
+            )
+        }
+        None if detach => {
+            let measured = measure_v2_need(tesserax_bin, paths, &resolved.recipe_toml, knobs).await;
+            let base_need = if user_sized {
+                measured.unwrap_or(chosen_need)
+            } else {
+                measured.unwrap_or(0).max(chosen_need)
+            };
+            (
+                crate::guard::budget_with_slack(base_need, daemon_cap),
+                Some(user_numeric),
+            )
+        }
+        None => ((chosen_need > 0).then_some(chosen_need), Some(user_numeric)),
+    };
+    Ok((resolved, stored_budget, numeric_override))
 }

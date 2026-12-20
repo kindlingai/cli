@@ -6,8 +6,9 @@ use crate::standalone::catalog::{
 };
 use crate::standalone::serving::{
     check_discrete_daemon, check_foreground_v2, check_lists, check_lookup, check_spawn,
-    check_stored, doctor_class, doctor_tips, replace_kv, restart_offline, run_refusals,
-    run_variant, serve_refusals, serve_resolved, start_daemon, stop_demo, wait_socket,
+    check_stored, doctor_class, doctor_tips, replace_kv, restart_offline, run_parity_checks,
+    run_refusals, run_variant, serve_refusals, serve_resolved, start_daemon, stop_demo,
+    wait_socket,
 };
 use crate::standalone::{
     ChildGuard, MOCK_INDEX_V2, check_alpha, check_live, check_pinned, check_preflight,

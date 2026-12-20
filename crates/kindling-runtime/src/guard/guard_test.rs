@@ -262,12 +262,20 @@ fn admission_room_follows_checks() {
     assert_eq!(d(&mac, 0, None, None), None);
     assert_eq!(d(&mac, 10, None, None), Some(14));
 
-    // Foreground caps budget at min(live_free, budget) without exceeding capacity.
+    // Foreground caps budget at min(live_free, budget), keeping Metal explicit budget.
     let low_free = rtx_3090_probe(8);
     assert_eq!(v2_foreground_room(&low_free, Some(16)), Some(8 * GIB));
     assert_eq!(v2_foreground_room(&gpu, Some(12)), Some(12 * GIB));
     assert_eq!(v2_foreground_room(&gpu, None), None);
-    assert_eq!(v2_foreground_room(&mac, Some(12)), Some(4 * GIB));
+    assert_eq!(v2_foreground_room(&mac, Some(12)), Some(12 * GIB));
+    assert_eq!(v2_foreground_room(&mac, Some(24)), None);
+
+    // Auto-derived v2 budgets add slack and stay within room cap.
+    assert_eq!(budget_with_slack(0, Some(24 * GIB)), None);
+    let padded = budget_with_slack(10 * GIB, Some(24 * GIB)).unwrap();
+    assert!(padded > 10 * GIB && padded <= 11 * GIB);
+    assert_eq!(budget_with_slack(24 * GIB, Some(24 * GIB)), Some(24 * GIB));
+    assert!(budget_with_slack(2 * GIB, Some(0)).unwrap() > 2 * GIB);
 
     // Explicitly reported host.available == 0 still blocks discrete-GPU PLE admission.
     let mut zero_host = size_output(14, 22);

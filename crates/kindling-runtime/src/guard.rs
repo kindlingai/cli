@@ -219,6 +219,7 @@ pub async fn probe_size(
         None,
         p2p_env_from_paths(paths, false, false),
     );
+    cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
 
     // A hung engine must not hold the reconcile lock.
     cmd.kill_on_drop(true);
@@ -288,16 +289,37 @@ pub fn v2_daemon_room(
     (limit, base_room)
 }
 
+const BUDGET_SLACK_MIN_BYTES: u64 = 256 * (1u64 << 20);
+const BUDGET_SLACK_DIVISOR: u64 = 20;
+
+/// Adds tolerance to an auto-derived v2 budget, capped by room.
+pub fn budget_with_slack(need: u64, cap: Option<u64>) -> Option<u64> {
+    if need == 0 {
+        return None;
+    }
+    let slack = (need / BUDGET_SLACK_DIVISOR).max(BUDGET_SLACK_MIN_BYTES);
+    let padded = need.saturating_add(slack);
+    Some(cap.filter(|&c| c > 0).map_or(padded, |c| padded.min(c)))
+}
+
 /// Foreground v2 room: min(live free, budget), keeping capacity.
 pub fn v2_foreground_room(probe: &MachineProbe, budget_gb: Option<u64>) -> Option<u64> {
     let cap = budget_gb?.saturating_mul(GIB);
     let installed = probe.inventory.device_memory_bytes;
-    let live = if installed > 0 {
-        effective_free_bytes(probe).min(installed)
+    let room = if probe.inventory.backend == "metal" {
+        if installed > 0 {
+            cap.min(installed)
+        } else {
+            cap
+        }
     } else {
-        effective_free_bytes(probe)
+        let live = if installed > 0 {
+            effective_free_bytes(probe).min(installed)
+        } else {
+            effective_free_bytes(probe)
+        };
+        cap.min(live)
     };
-    let room = cap.min(live);
     (installed == 0 || room < installed).then_some(room)
 }
 

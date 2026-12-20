@@ -291,7 +291,7 @@ pub fn sole_local_instance(state_dir: &Path) -> kindling_local::local_state::Loc
     cfg.instances.remove(0)
 }
 
-pub fn git_init_repo(repo: &Path) {
+fn git_init_repo(repo: &Path) {
     for args in [
         &["init", "-q"][..],
         &["add", "-A"][..],
@@ -363,4 +363,252 @@ fn foreground_v2_cases(dir: &str, discrete32: &str, discrete24_low: &str) -> Vec
             want_serve: "--max-model-len 32768 --slots 4 --kv-cache-tokens 65536",
         },
     ]
+}
+
+pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
+    // Non-chat embed recipe rejects chat prompts before spawning serve.
+    let embed = base.join("embed.toml");
+    fs::write(
+        &embed,
+        "name = \"emb\"\n[weights]\nhf = \"kindlingai/emb@0123456789abcdef0123456789abcdef01234567\"\n[serve]\ntask = \"embed\"\n",
+    )
+    .unwrap();
+    let (out, calls) = run_v2(base, new, &["run", embed.to_str().unwrap(), "hello"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("embed"), "{err}");
+    assert!(!calls.contains(" serve"), "{calls}");
+
+    // Dual directory with model.json and recipe.toml shows model.json.
+    let dual = base.join("dual-show");
+    fs::create_dir_all(&dual).unwrap();
+    let hf = "kindlingai/demo@0123456789abcdef0123456789abcdef01234567";
+    let valid_v2 = json!({
+        "schema": "2.0.0", "kind": "model", "model": {"id": "dual"},
+        "base": {"weights": {"hf": hf}, "serve": {"task": "generate"}},
+        "variants": [{"name": "bit300", "status": "stable"}]
+    });
+    fs::write(dual.join("model.json"), valid_v2.to_string()).unwrap();
+    fs::write(dual.join("recipe.toml"), "name = \"legacy\"\n").unwrap();
+    let (show, _) = run_v2(base, new, &["recipes", "show", dual.to_str().unwrap()]);
+    let show_out = String::from_utf8_lossy(&show.stdout);
+    assert!(
+        show.status.success() && show_out.contains("\"schema\""),
+        "{show_out}"
+    );
+
+    // `recipes check` validates v2 model folders.
+    let chk = Command::new(kindling_bin())
+        .args(["recipes", "check", dual.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        chk.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // `models pull --variant` passes --variant to v2 recipe resolution.
+    let (pull, pull_calls) = run_v2(
+        base,
+        new,
+        &["models", "pull", "demo", "--variant", "bit300"],
+    );
+    assert!(
+        pull.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pull.stderr)
+    );
+    assert!(pull_calls.contains("--variant bit300"), "{pull_calls}");
+
+    // Offline v2 resolution succeeds from cached index.v2.json.
+    let cache_dir = base.join("state/cache/recipes");
+    fs::create_dir_all(&cache_dir).unwrap();
+    let key = {
+        use sha2::{Digest, Sha256};
+        let d = Sha256::digest(b"gh:kindlingai/recipes@main");
+        d.iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    fs::write(
+        cache_dir.join(format!("{key}-index.v2.json")),
+        MOCK_INDEX_V2,
+    )
+    .unwrap();
+    let off = Command::new(kindling_bin())
+        .args(["recipes", "size", "demo", "--json", "--state-dir"])
+        .arg(base.join("state"))
+        .env("KINDLING_TESSERAX_BIN", fake_tesserax_bin())
+        .env("KINDLING_OFFLINE", "1")
+        .env("FAKE_VERSION", "0.8.5")
+        .output()
+        .unwrap();
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
+
+    // `bench` enforces preflight_fit before serving v2 recipes.
+    let big = [new[0], ("FAKE_NEED", "214748364800")];
+    let (bout, bcalls) = run_v2(
+        base,
+        &big,
+        &["bench", "demo", "--variant", "bit300", "--probe-only"],
+    );
+    assert!(!bout.status.success());
+    assert!(!bcalls.contains(" serve"), "{bcalls}");
+
+    // `bench` preserves chosen variant in report JSON.
+    let mock_rm = crate::bench::write_mock_realmark(base);
+    let (bok, _) = run_v2(
+        base,
+        new,
+        &[
+            "bench",
+            "demo",
+            "--variant",
+            "bit300",
+            "--probe-only",
+            "--json",
+            "--realmark",
+            mock_rm.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        bok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bok.stderr)
+    );
+    let report: Value = serde_json::from_slice(&bok.stdout).unwrap();
+    assert_eq!(report["target"]["variant"], "bit300");
+}
+
+pub fn v2_ids(out: &std::process::Output) -> Vec<String> {
+    let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    rows.iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+pub fn check_lists(base: &Path, repo: &Path, new: &[(&str, &str)]) {
+    git_init_repo(repo);
+    let (out, _) = run_v2(base, new, &["recipes", "list", "--json"]);
+    assert!(!out.status.success());
+    fs::write(repo.join("index.v2.json"), MOCK_INDEX_V2).unwrap();
+    let (out, _) = run_v2(base, new, &["recipes", "list", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v2_ids(&out), ["demo", "demo2"]);
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["schema"]),
+        (&json!("demo"), &json!(2))
+    );
+    let (out, _) = run_v2(
+        base,
+        new,
+        &["recipes", "list", "--json", "--model", "demo2"],
+    );
+    assert_eq!(v2_ids(&out), ["demo2"]);
+}
+
+pub fn run_variant(base: &Path, repo: &Path, new: &[(&str, &str)]) {
+    let dir = repo.join("demo").display().to_string();
+    let (out, calls) = run_v2(
+        base,
+        new,
+        &["run", "demo", "hi", "--variant", "bit300", "--slots", "2"],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("demo: class cuda-sm_12x-128g, variant bit300, KV fp8"),
+        "{err}"
+    );
+    assert!(
+        calls.contains(&format!(
+            "--recipe {dir} --variant bit300 --slots 2 recipe --json"
+        )),
+        "{calls}"
+    );
+    assert!(calls.lines().any(|l| l.contains(" size ")), "{calls}");
+    let serve = calls.lines().find(|l| l.contains(" serve ")).unwrap();
+    assert!(
+        serve.contains(" serve ") && serve.contains("--slots 2"),
+        "{serve}"
+    );
+}
+
+pub fn run_refusals(base: &Path, new: &[(&str, &str)]) {
+    let no_fit = [("FAKE_VERSION", "0.8.5"), ("FAKE_RECIPE_FITS", "0")];
+    let (out, calls) = run_v2(base, &no_fit, &["run", "demo", "hi"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("could not select a variant on cuda-sm_12x-128g"),
+        "{err}"
+    );
+    assert!(err.contains("upgrade tesserax (have 0.8.5, min_tesserax >=9.0.0)"));
+    assert!(!out.status.success() && !calls.contains(" serve"));
+    let (out, _) = run_v2(base, new, &["run", "demo", "hi", "--profile", "x"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("with --variant, not --profile"));
+}
+
+pub fn check_lookup(base: &Path, new: &[(&str, &str)]) {
+    let (out, calls) = run_v2(base, &[("FAKE_VERSION", "0.8.4")], &["run", "demo", "hi"]);
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("requires tesserax >=0.8.5")
+    );
+    assert!(!calls.contains("recipe --json"));
+    let pinned = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
+    let (out, calls) = run_v2(base, new, &["run", pinned, "hi"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!calls.contains("--version"), "{calls}");
+}
+
+pub fn doctor_class(base: &Path, new: &[(&str, &str)]) {
+    let (out, _) = run_v2(base, new, &["doctor", "--model", "demo"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "Class: cuda-sm_12x-128g (RAM step 128 GiB)",
+        "Model demo: variant bit400 (default), KV fp8",
+        "  layer official:cuda/sm_12* (measured)",
+    ] {
+        assert!(text.contains(needle), "{text}");
+    }
+    let (out, _) = run_v2(base, new, &["doctor", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (report["class"].as_str(), report["ram_step"].as_u64()),
+        (Some("cuda-sm_12x-128g"), Some(128))
+    );
+    assert!(report.get("model").is_none());
+}
+
+pub fn doctor_tips(base: &Path, new: &[(&str, &str)]) {
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (&[new[0], ("FAKE_RECIPE_FAIL", "1")], "could not resolve"),
+        (
+            &[
+                new[0],
+                ("KINDLING_DOCTOR_MODEL_TIMEOUT_MS", "200"),
+                ("FAKE_RECIPE_DELAY_MS", "1500"),
+            ],
+            "timed out resolving `demo`",
+        ),
+    ];
+    for (env, tip) in cases {
+        let (out, _) = run_v2(base, env, &["doctor", "--model", "demo"]);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success() && text.contains(tip), "{text}");
+    }
 }

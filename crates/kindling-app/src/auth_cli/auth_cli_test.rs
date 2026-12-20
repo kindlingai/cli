@@ -93,16 +93,21 @@ fn matches_catalog_names() {
     });
 
     assert_eq!(
-        response_catalog_id(&catalog, "qwen3-8b-rtx5090-base").unwrap(),
+        response_catalog_id(&catalog, "qwen3-8b-rtx5090-base", None).unwrap(),
         "qwen3-8b-rtx5090-base"
     );
     assert_eq!(
-        response_catalog_id(&catalog, "qwen3-8b").unwrap(),
+        response_catalog_id(&catalog, "qwen3-8b", None).unwrap(),
         "qwen3-8b-rtx5090-exlr8"
     );
     assert_eq!(
-        response_catalog_id(&catalog, "my-custom").unwrap(),
+        response_catalog_id(&catalog, "qwen3-8b", Some("base")).unwrap(),
+        "qwen3-8b-rtx5090-base"
+    );
+    assert!(response_catalog_id(&catalog, "qwen3-8b", Some("nope")).is_err());
+    assert_eq!(
+        response_catalog_id(&catalog, "my-custom", None).unwrap(),
         "standalone-custom-1"
     );
-    assert!(response_catalog_id(&catalog, "does-not-exist").is_err());
+    assert!(response_catalog_id(&catalog, "does-not-exist", None).is_err());
 }

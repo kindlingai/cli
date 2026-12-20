@@ -576,9 +576,10 @@ fn resolve_client_paths(
 }
 
 fn local_run_paths(paths: Paths, detected_mode: InstallMode, user_dir: PathBuf) -> Paths {
-    if paths.install_mode != InstallMode::System
-        || detected_mode == InstallMode::System
-        || dir_writable(&paths.recipes_dir())
+    let writable = dir_writable(paths.root())
+        && dir_writable(&paths.recipes_dir())
+        && (!paths.hf_dir().exists() || dir_writable(&paths.hf_dir()));
+    if paths.install_mode != InstallMode::System || detected_mode == InstallMode::System || writable
     {
         return paths;
     }

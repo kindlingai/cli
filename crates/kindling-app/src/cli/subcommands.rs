@@ -344,6 +344,9 @@ pub(super) enum ModelCommands {
     Pull {
         /// Hugging Face repo (`owner/name[@rev]`), recipe ID, or local recipe path.
         target: String,
+        /// v2 recipe variant (default: the engine picks).
+        #[arg(long)]
+        variant: Option<String>,
         /// Override recipes repository (when pulling by recipe ID).
         #[arg(long)]
         repo: Option<String>,

@@ -196,6 +196,7 @@
         {
           "args": [
             "<target> (required)",
+            "--variant",
             "--repo",
             "--ref",
             "--no-p2p",

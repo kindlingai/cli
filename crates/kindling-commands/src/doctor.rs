@@ -738,5 +738,37 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn doctor_model_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(ms) = std::env::var("KINDLING_DOCTOR_MODEL_TIMEOUT_MS")
+        && let Ok(ms) = ms.trim().parse::<u64>()
+        && ms > 0
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(30)
+}
+
+/// Resolves `id` via the engine with allowlist validation.
+pub async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> anyhow::Result<V2Pick> {
+    use anyhow::Context as _;
+    let bin = bin.context("tesserax is not installed")?;
+    crate::machine::use_engine(bin, paths).await;
+    let version = crate::recipes_cli::runtime_tesserax_version(paths, bin).await;
+    let target = crate::recipes_cli::v2_target(paths, id, (None, None, None), &version).await?;
+    let resolve = crate::machine::resolve_v2(bin, paths, &target.recipe, None, None, None);
+    let pick = tokio::time::timeout(doctor_model_timeout(), resolve)
+        .await
+        .with_context(|| format!("tesserax timed out resolving `{id}`"))??;
+    if let Some(chosen) = pick.chosen.as_ref()
+        && let Some(recipe) = chosen.recipe.as_ref()
+    {
+        let recipe_toml = crate::machine::v2_recipe_toml(recipe)?;
+        crate::recipe::validate_recipe(&recipe_toml)
+            .map_err(|e| anyhow::anyhow!("invalid resolved v2 recipe `{id}`: {e}"))?;
+    }
+    Ok(pick)
+}
+
 #[cfg(test)]
 mod doctor_test;

@@ -141,7 +141,6 @@ fn linked_rejects_flags() {
     let recipe_file = base.join("prof.toml");
     fs::write(&recipe_file, profiled_recipe("prof-beta")).unwrap();
     for flags in [
-        ["--variant", "bit300"],
         ["--budget-gb", "4"],
         ["--repo", "owner/recipes"],
         ["--ref", "main"],
@@ -168,6 +167,7 @@ fn v2_run_resolves() {
     check_lookup(&base, &new);
     doctor_class(&base, &new);
     doctor_tips(&base, &new);
+    run_parity_checks(&base, &new);
     let _ = fs::remove_dir_all(&base);
 }
 
