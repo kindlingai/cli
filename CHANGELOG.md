@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.0](https://github.com/kindlingai/cli/compare/v0.7.8...v0.8.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **recipes:** complete Recipes v2 support and drop v1 index fallback ([#183](https://github.com/kindlingai/cli/issues/183))
+
+### Features
+
+* **recipes:** complete Recipes v2 support and drop v1 index fallback ([#183](https://github.com/kindlingai/cli/issues/183)) ([ec0451a](https://github.com/kindlingai/cli/commit/ec0451a126353366de00e83962f7850765ee974a))
+
+
+### Bug Fixes
+
+* **recipes:** harden v2 security, admission budgets, and command parity ([#185](https://github.com/kindlingai/cli/issues/185)) ([062eb61](https://github.com/kindlingai/cli/commit/062eb616a8afc0528f210796a4c3f3ae3b9dfe5b))
+
 ## [0.7.8](https://github.com/kindlingai/cli/compare/v0.7.7...v0.7.8) (2026-12-19)
 
 
