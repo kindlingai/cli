@@ -594,6 +594,7 @@ fn dir_owned_private(path: &Path) -> bool {
 }
 
 fn create_private_dir(dir: &Path) -> bool {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
