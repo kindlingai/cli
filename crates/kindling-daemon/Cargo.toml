@@ -1,6 +1,6 @@
 [package]
 name = "kindling-daemon"
-version = "0.7.8"
+version = "0.8.0"
 edition = "2024"
 description = "Portal linking, state synchronization and request routing for Kindling"
 license = "MIT OR Apache-2.0"
