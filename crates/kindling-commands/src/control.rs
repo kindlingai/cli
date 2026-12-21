@@ -143,6 +143,8 @@ pub struct ControlContext {
     pub local_reload: Arc<Notify>,
     pub shutdown_tx: watch::Sender<bool>,
     pub state_lock: Arc<Mutex<()>>,
+    pub portal_url: String,
+    pub keyring: kindling_release::ReleaseKeyring,
 }
 
 impl ControlContext {
@@ -164,7 +166,19 @@ impl ControlContext {
             local_reload,
             shutdown_tx,
             state_lock: Arc::new(Mutex::new(())),
+            portal_url: crate::portal_url(),
+            keyring: crate::update::release_keyring().clone(),
         }
+    }
+
+    pub fn with_portal(
+        mut self,
+        portal_url: String,
+        keyring: kindling_release::ReleaseKeyring,
+    ) -> Self {
+        self.portal_url = portal_url;
+        self.keyring = keyring;
+        self
     }
 }
 
@@ -776,6 +790,18 @@ async fn handle_control_request(
         );
     }
 
+    if method == Method::POST && path == "/components/install" {
+        return components::handle_install(&ctx, req).await;
+    }
+
+    if method == Method::POST && path == "/components/prune" {
+        return components::handle_prune(&ctx, req).await;
+    }
+
+    if method == Method::POST && path == "/components/import" {
+        return components::handle_import(&ctx, req).await;
+    }
+
     if method == Method::POST && path == "/reload" {
         ctx.local_reload.notify_one();
         return json_response(StatusCode::OK, &json!({"ok": true}));
@@ -850,7 +876,9 @@ fn percent_encode_segment(input: &str) -> String {
 }
 
 mod client;
+mod components;
 pub use client::*;
+pub use components::*;
 
 #[cfg(test)]
 async fn client_get_instances(sock_path: &Path) -> Result<Vec<ControlInstanceView>> {

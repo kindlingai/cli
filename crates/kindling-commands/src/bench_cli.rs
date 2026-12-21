@@ -1,7 +1,8 @@
 use crate::components::{
     self, COMPONENT_REALMARK, COMPONENT_TESSERAX, build_http_client, component_channel_fallback,
-    ensure_with_config, latest_installed_component_bin, read_component_current_version,
+    latest_installed_component_bin, read_component_current_version,
 };
+use crate::control::ensure_component_cli;
 use crate::guard::{MIN_TESSERAX_LIVE_VERSION, append_knob_flags, tesserax_supports_live};
 use crate::local_state::recipe_workload;
 use crate::machine::{
@@ -397,7 +398,7 @@ pub async fn ensure_tesserax_bin(paths: &Paths, explicit: Option<&Path>) -> Resu
     )
     .await;
     eprintln!("kindling: installing tesserax {version} ({platform})...");
-    ensure_with_config(
+    ensure_component_cli(
         &client,
         &portal_base,
         paths,
@@ -479,13 +480,24 @@ async fn resolve_realmark_script(
 
     let portal_base = portal_url();
     let backend = resolve_bench_backend();
-    let path = components::ensure(&portal_base, paths, COMPONENT_REALMARK, requested, &backend)
-        .await
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "failed to ensure signed realmark component ({requested}): {e}\nRun `kindling system components install realmark` or pass `--realmark <path>`."
-            )
-        })?;
+    let client = build_http_client(&portal_base).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let platform = current_platform()?;
+    let path = ensure_component_cli(
+        &client,
+        &portal_base,
+        paths,
+        COMPONENT_REALMARK,
+        requested,
+        &backend,
+        platform,
+        release_keyring(),
+    )
+    .await
+    .map_err(|e| {
+        anyhow::anyhow!(
+            "failed to ensure signed realmark component ({requested}): {e}\nRun `kindling system components install realmark` or pass `--realmark <path>`."
+        )
+    })?;
     let ver = infer_component_version(paths, &path).or_else(|| {
         if matches!(requested, "latest" | "stable" | "canary") {
             None

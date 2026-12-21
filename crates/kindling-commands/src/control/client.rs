@@ -122,15 +122,25 @@ pub async fn client_reload(sock_path: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn send_hf_token_request(
+pub(super) enum ControlTransportError {
+    Unreachable {
+        permission_denied: bool,
+        message: String,
+    },
+    Failed(anyhow::Error),
+}
+
+pub(super) async fn send_control_raw(
     sock_path: &Path,
     method: Method,
+    uri: &str,
+    content_type: Option<&str>,
     body: Option<Bytes>,
-) -> std::result::Result<(StatusCode, Bytes), ControlHfTokenError> {
+) -> std::result::Result<(StatusCode, Bytes), ControlTransportError> {
     let stream = match ipc::connect(sock_path).await {
         Ok(s) => s,
         Err(err) => {
-            return Err(ControlHfTokenError::Unreachable {
+            return Err(ControlTransportError::Unreachable {
                 permission_denied: err.kind() == std::io::ErrorKind::PermissionDenied,
                 message: format!(
                     "cannot connect to kindling control socket {}: {err}",
@@ -143,36 +153,60 @@ async fn send_hf_token_request(
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
         .context("control socket HTTP handshake failed")
-        .map_err(ControlHfTokenError::Failed)?;
+        .map_err(ControlTransportError::Failed)?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
 
     let mut builder = Request::builder()
         .method(method)
-        .uri("/hf-token")
+        .uri(uri)
         .header(http::header::HOST, "localhost");
-    if body.is_some() {
-        builder = builder.header(CONTENT_TYPE, "application/json");
+    if let Some(ct) = content_type {
+        builder = builder.header(CONTENT_TYPE, ct);
     }
     let req = builder
         .body(Full::new(body.unwrap_or_default()))
         .context("failed to build control socket HTTP request")
-        .map_err(ControlHfTokenError::Failed)?;
+        .map_err(ControlTransportError::Failed)?;
 
     let resp = sender
         .send_request(req)
         .await
         .context("control socket HTTP request failed")
-        .map_err(ControlHfTokenError::Failed)?;
+        .map_err(ControlTransportError::Failed)?;
     let status = resp.status();
     let resp_bytes = resp
         .into_body()
         .collect()
         .await
         .context("failed to read control socket response body")
-        .map_err(ControlHfTokenError::Failed)?
+        .map_err(ControlTransportError::Failed)?
         .to_bytes();
+    Ok((status, resp_bytes))
+}
+
+async fn send_hf_token_request(
+    sock_path: &Path,
+    method: Method,
+    body: Option<Bytes>,
+) -> std::result::Result<(StatusCode, Bytes), ControlHfTokenError> {
+    let ct = body.as_ref().map(|_| "application/json");
+    let (status, resp_bytes) = match send_control_raw(sock_path, method, "/hf-token", ct, body)
+        .await
+    {
+        Ok(pair) => pair,
+        Err(ControlTransportError::Unreachable {
+            permission_denied,
+            message,
+        }) => {
+            return Err(ControlHfTokenError::Unreachable {
+                permission_denied,
+                message,
+            });
+        }
+        Err(ControlTransportError::Failed(err)) => return Err(ControlHfTokenError::Failed(err)),
+    };
 
     if status == StatusCode::FORBIDDEN {
         return Err(ControlHfTokenError::Forbidden(

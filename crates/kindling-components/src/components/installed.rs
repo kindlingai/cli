@@ -8,7 +8,7 @@ pub fn repoint_component_current(paths: &Paths, name: &str, version: &str) -> an
     }
 
     let comp_dir = paths.component_dir(name);
-    fs::create_dir_all(&comp_dir)?;
+    ensure_service_dir(&comp_dir)?;
     let current_link = paths.component_current_link(name);
     swap_dir_link(&current_link, Path::new(version))
         .with_context(|| format!("failed to repoint {} -> {version}", current_link.display()))
@@ -577,7 +577,7 @@ pub fn import_components(
     import_components_from_bytes(&bundle_bytes, paths, keyring)
 }
 
-fn import_components_from_bytes(
+pub fn import_components_from_bytes(
     bundle_bytes: &[u8],
     paths: &Paths,
     keyring: &ReleaseKeyring,
@@ -745,7 +745,7 @@ fn import_components_from_bytes(
 
 pub(super) fn write_executable_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
     let parent = path.parent().context("missing parent directory")?;
-    fs::create_dir_all(parent).with_context(|| format!("failed to create {}", parent.display()))?;
+    ensure_service_dir(parent).with_context(|| format!("failed to create {}", parent.display()))?;
 
     let file_name = path
         .file_name()
@@ -764,6 +764,7 @@ pub(super) fn write_executable_atomic(path: &Path, data: &[u8]) -> anyhow::Resul
             .with_context(|| format!("failed to write {}", part_path.display()))?;
         file.sync_all()
             .with_context(|| format!("failed to sync {}", part_path.display()))?;
+        hand_to_service(&file, path)?;
         drop(file);
         fs::rename(&part_path, path).with_context(|| {
             format!(

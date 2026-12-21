@@ -218,6 +218,19 @@ impl Paths {
         self.root.join("components")
     }
 
+    /// True if the caller can write into `components_dir()`.
+    pub fn components_writable(&self) -> bool {
+        let target = self.components_dir();
+        let mut cur = target.as_path();
+        while !cur.exists() {
+            match cur.parent() {
+                Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
+                _ => return false,
+            }
+        }
+        probe_writable(cur)
+    }
+
     pub fn component_dir(&self, name: &str) -> PathBuf {
         self.components_dir().join(name)
     }
@@ -467,6 +480,10 @@ pub fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
     {
         let _ = fs::remove_file(&tmp);
         std::os::unix::fs::symlink(target, &tmp)?;
+        if let Err(err) = hand_symlink_service(&tmp, parent) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
         if let Err(err) = fs::rename(&tmp, link) {
             let _ = fs::remove_file(&tmp);
             return Err(err);
@@ -495,7 +512,7 @@ pub fn swap_dir_link(link: &Path, target: &Path) -> std::io::Result<()> {
 /// Atomically writes `path` via a sibling `.part` and rename.
 pub fn write_atomic(path: &Path, data: &[u8], secret: bool) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
+        ensure_service_dir(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
 
@@ -660,11 +677,12 @@ fn local_run_paths(
     Ok(Paths::with_root(fallback_run_dir()?, InstallMode::User))
 }
 
-fn dir_writable(dir: &Path) -> bool {
-    if fs::create_dir_all(dir).is_err() {
-        return false;
-    }
-    let probe = dir.join(format!(".kindling-write-probe-{}", std::process::id()));
+fn probe_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(
+        ".kindling-write-probe-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
     let ok = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -672,6 +690,10 @@ fn dir_writable(dir: &Path) -> bool {
         .is_ok();
     let _ = fs::remove_file(&probe);
     ok
+}
+
+fn dir_writable(dir: &Path) -> bool {
+    fs::create_dir_all(dir).is_ok() && probe_writable(dir)
 }
 
 /// True when root writes into another user's (service) dir.
@@ -686,27 +708,116 @@ fn handoff_owner(euid: u32, dir_uid: u32, svc: Option<(u32, u32)>) -> Option<(u3
     svc.filter(|(uid, _)| root_in_foreign_dir(euid, dir_uid) && *uid == dir_uid)
 }
 
-/// Chowns `part` so the service daemon can read.
+/// Target `(uid, gid)` when root writes inside a service dir.
 #[cfg(unix)]
-fn hand_to_service(part: &fs::File, dest: &Path) -> Result<()> {
-    use nix::unistd::{Gid, Uid, User, fchown, geteuid};
-    use std::os::fd::AsRawFd;
+fn service_owner_for(dir: &Path) -> Result<Option<(u32, u32)>> {
+    use nix::unistd::{User, geteuid};
     use std::os::unix::fs::MetadataExt;
 
     let euid = geteuid();
     if !euid.is_root() {
+        return Ok(None);
+    }
+    let meta = fs::metadata(dir)?;
+    if meta.uid() == 0 {
+        return Ok(None);
+    }
+    let svc = User::from_name(system_user_name())?.map(|u| (u.uid.as_raw(), u.gid.as_raw()));
+    Ok(handoff_owner(euid.as_raw(), meta.uid(), svc))
+}
+
+#[cfg(unix)]
+fn hand_symlink_service(link: &Path, parent: &Path) -> std::io::Result<()> {
+    use nix::fcntl::AtFlags;
+    use nix::unistd::{Gid, Uid, fchownat};
+
+    let Ok(Some((uid, gid))) = service_owner_for(parent) else {
+        return Ok(());
+    };
+    fchownat(
+        None,
+        link,
+        Some(Uid::from_raw(uid)),
+        Some(Gid::from_raw(gid)),
+        AtFlags::AT_SYMLINK_NOFOLLOW,
+    )
+    .map_err(|e| std::io::Error::from_raw_os_error(e as i32))
+}
+
+#[cfg(unix)]
+fn missing_dir_chain(dir: &Path) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    while !cur.as_os_str().is_empty() && !cur.exists() {
+        missing.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent,
+            _ => {
+                missing.reverse();
+                return (None, missing);
+            }
+        }
+    }
+    missing.reverse();
+    let anchor = if cur.as_os_str().is_empty() {
+        Some(PathBuf::from("."))
+    } else {
+        Some(cur.to_path_buf())
+    };
+    (anchor, missing)
+}
+
+/// Creates `dir` and hands new dirs to the service user.
+pub fn ensure_service_dir(dir: &Path) -> Result<()> {
+    if dir.as_os_str().is_empty() {
         return Ok(());
     }
+    #[cfg(unix)]
+    {
+        use nix::unistd::{Gid, Uid, chown, geteuid};
+        let handoff = if geteuid().is_root() {
+            let (anchor, missing) = missing_dir_chain(dir);
+            let owner = anchor
+                .as_deref()
+                .and_then(|a| service_owner_for(a).ok().flatten());
+            owner.map(|o| (o, missing))
+        } else {
+            None
+        };
+        fs::create_dir_all(dir)?;
+        if let Some(((uid, gid), missing)) = handoff {
+            for created in missing {
+                chown(&created, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid))).with_context(
+                    || {
+                        format!(
+                            "failed to hand {} to {}",
+                            created.display(),
+                            system_user_name()
+                        )
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)?;
+        Ok(())
+    }
+}
+
+/// Chowns `part` so the service daemon can read.
+#[cfg(unix)]
+pub fn hand_to_service(part: &fs::File, dest: &Path) -> Result<()> {
+    use nix::unistd::{Gid, Uid, fchown};
+    use std::os::fd::AsRawFd;
+
     let parent = match dest.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let meta = fs::metadata(parent)?;
-    if meta.uid() == 0 {
-        return Ok(());
-    }
-    let svc = User::from_name(system_user_name())?.map(|u| (u.uid.as_raw(), u.gid.as_raw()));
-    if let Some((uid, gid)) = handoff_owner(euid.as_raw(), meta.uid(), svc) {
+    if let Some((uid, gid)) = service_owner_for(parent)? {
         fchown(
             part.as_raw_fd(),
             Some(Uid::from_raw(uid)),
@@ -721,6 +832,21 @@ fn hand_to_service(part: &fs::File, dest: &Path) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// No-op on non-Unix platforms.
+#[cfg(not(unix))]
+pub fn hand_to_service(_part: &fs::File, _dest: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// True when any error in `err`'s chain is `PermissionDenied`.
+pub fn is_permission_denied(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::PermissionDenied)
+    })
 }
 
 /// Why the daemon can't use an existing machine token.
