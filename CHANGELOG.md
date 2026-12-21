@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/kindlingai/cli/compare/v0.8.1...v0.8.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **components:** route system component operations through control.sock ([#189](https://github.com/kindlingai/cli/issues/189)) ([6486d30](https://github.com/kindlingai/cli/commit/6486d30a2b8324baa1434e65bba88adcf4760ec2))
+
 ## [0.8.1](https://github.com/kindlingai/cli/compare/v0.8.0...v0.8.1) (2026-12-21)
 
 
