@@ -141,3 +141,114 @@ fn system_authorization_rules() {
         assert_eq!(authorized, allowed, "{name} gid={gid} groups={groups:?}");
     }
 }
+
+#[tokio::test]
+async fn components_via_control() {
+    use crate::components::{
+        COMPONENT_REALMARK, ComponentError, build_http_client, export_components_from_cache,
+    };
+    use kindling_testkit::{assets::serve_realmark, commands::start_control_with};
+
+    let (ring, base_url, rel_srv) = serve_realmark().await;
+    let dir = kindling_testkit::temp_state_dir("ctrl-comp");
+    let paths = Paths::with_root(dir.clone(), InstallMode::System);
+    paths.ensure_layout().unwrap();
+    let (sock, shutdown_tx, server) =
+        start_control_with(&dir, &paths, base_url.clone(), ring.clone()).await;
+
+    let installed = client_install_component(&sock, COMPONENT_REALMARK, "latest", "cpu")
+        .await
+        .unwrap();
+    assert_eq!(installed.version, "v19");
+    assert!(installed.bin_path.is_file());
+
+    let bad = client_install_component(&sock, "not-a-component", "1.0.0", "cpu")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        bad,
+        ControlComponentError::Component(ComponentError::Invalid(_))
+    ));
+
+    let client = build_http_client(&base_url).unwrap();
+    let plat = kindling_release::current_platform().unwrap();
+    let via_cli = ensure_component_cli(
+        &client,
+        &base_url,
+        &paths,
+        COMPONENT_REALMARK,
+        "v19",
+        "cpu",
+        plat,
+        &ring,
+    )
+    .await
+    .unwrap();
+    assert_eq!(via_cli, installed.bin_path);
+
+    let old_ver = paths.component_version_dir(COMPONENT_REALMARK, "v18");
+    fs::create_dir_all(&old_ver).unwrap();
+    fs::write(old_ver.join("ripal.py"), b"old").unwrap();
+    let pruned = prune_components_cli(&paths, 1).await.unwrap();
+    assert_eq!(pruned.removed.len(), 1);
+    assert_eq!(pruned.removed[0].version, "v18");
+
+    let bundle = dir.join("realmark.tar.gz");
+    export_components_from_cache(&paths, &[COMPONENT_REALMARK.to_string()], &bundle, &ring)
+        .unwrap();
+    let dst_dir = kindling_testkit::temp_state_dir("ctrl-import");
+    let dst_paths = Paths::with_root(dst_dir.clone(), InstallMode::System);
+    dst_paths.ensure_layout().unwrap();
+    let (_, dst_tx, dst_srv) =
+        start_control_with(&dst_dir, &dst_paths, base_url.clone(), ring.clone()).await;
+    let imported = import_components_cli(&bundle, &dst_paths, &ring)
+        .await
+        .unwrap();
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].name, COMPONENT_REALMARK);
+    assert!(imported[0].bin_path.is_file());
+
+    let _ = dst_tx.send(true);
+    let _ = dst_srv.await;
+    let _ = shutdown_tx.send(true);
+    let _ = server.await;
+
+    #[cfg(unix)]
+    {
+        use crate::paths::set_mode;
+        let comp_root = paths.components_dir();
+        let rm_dir = paths.component_dir(COMPONENT_REALMARK);
+        set_mode(&rm_dir, 0o555).unwrap();
+        set_mode(&comp_root, 0o555).unwrap();
+        if fs::create_dir(comp_root.join("probe")).is_err() {
+            let cached = ensure_component_cli(
+                &client,
+                &base_url,
+                &paths,
+                COMPONENT_REALMARK,
+                "v19",
+                "cpu",
+                plat,
+                &ring,
+            )
+            .await
+            .unwrap();
+            assert_eq!(cached, installed.bin_path);
+
+            let denied = ensure_component_cli(
+                &client, &base_url, &paths, "tesserax", "0.8.16", "cpu", plat, &ring,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(denied.contains("permission denied"), "{denied}");
+            assert!(denied.contains("sudo -u"), "{denied}");
+        }
+        set_mode(&comp_root, 0o755).unwrap();
+        set_mode(&rm_dir, 0o755).unwrap();
+    }
+
+    rel_srv.abort();
+    let _ = fs::remove_dir_all(&dst_dir);
+    let _ = fs::remove_dir_all(&dir);
+}

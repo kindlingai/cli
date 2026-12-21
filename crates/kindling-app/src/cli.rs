@@ -12,15 +12,15 @@ use crate::campfire_cli::{
 use crate::components::{
     self, ALLOWED_COMPONENTS, COMPONENT_MENTAT, COMPONENT_MODEL_LOADER, COMPONENT_TESSERAX,
     build_http_client, channel_version_fallback, component_channel_fallback, components_status,
-    ensure_with_config, export_components_from_cache, export_components_from_portal,
-    import_components, prune_components, read_component_current_version, resolve_channel_version,
-    verify_components,
+    export_components_from_cache, export_components_from_portal, read_component_current_version,
+    resolve_channel_version, verify_components,
 };
 use crate::control::{
     AddInstanceRequest, ControlContext, ControlHfTokenError, ControlStatusResponse,
     PORTAL_MANAGED_MESSAGE, client_add_instance, client_clear_hf_token, client_delete_instance,
     client_get_status, client_reload, client_set_hf_token, client_shutdown, client_stop_all,
-    get_token_status, is_socket_reachable, run_control_server,
+    ensure_component_cli, get_token_status, import_components_cli, is_socket_reachable,
+    prune_components_cli, run_control_server,
 };
 use crate::doctor::{DoctorTip, collect_doctor_report, doctor_model, format_doctor_report};
 use crate::donate::DonateManager;

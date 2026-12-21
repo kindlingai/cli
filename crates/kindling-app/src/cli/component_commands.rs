@@ -181,7 +181,7 @@ pub(super) async fn cmd_components(action: ComponentCommands) -> Result<()> {
                     Err(err) => return Err(err),
                 };
 
-                match ensure_with_config(
+                match ensure_component_cli(
                     &client,
                     &portal_base,
                     &paths,
@@ -283,7 +283,7 @@ pub(super) async fn cmd_components(action: ComponentCommands) -> Result<()> {
                     continue;
                 }
 
-                let bin_path = ensure_with_config(
+                let bin_path = ensure_component_cli(
                     &client,
                     &portal_base,
                     &paths,
@@ -311,7 +311,7 @@ pub(super) async fn cmd_components(action: ComponentCommands) -> Result<()> {
         }
         ComponentCommands::Prune { keep, state_dir } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
-            let report = prune_components(&paths, keep).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let report = prune_components_cli(&paths, keep).await?;
             if report.removed.is_empty() {
                 println!("Nothing to prune.");
             } else {
@@ -412,8 +412,7 @@ pub(super) async fn cmd_components(action: ComponentCommands) -> Result<()> {
         }
         ComponentCommands::Import { archive, state_dir } => {
             let paths = Paths::resolve_cli_state_dir(state_dir)?;
-            let imported = import_components(&archive, &paths, release_keyring())
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let imported = import_components_cli(&archive, &paths, release_keyring()).await?;
             for item in &imported {
                 println!(
                     "Imported {} {} ({}) -> {}",
@@ -519,7 +518,7 @@ pub(super) async fn cmd_update(
                 println!("Update available: tesserax {current_tesserax} -> {target_tesserax}.");
             } else {
                 let resolved_backend = resolve_cli_backend(None);
-                match ensure_with_config(
+                match ensure_component_cli(
                     &client,
                     &portal_base,
                     &paths,

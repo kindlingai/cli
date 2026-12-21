@@ -1,7 +1,9 @@
 use self::ensure as ensure_component;
 use crate::loader::IfaceProvider;
-use crate::paths::{Paths, write_atomic};
-use crate::paths::{bin_name, create_mode, is_executable, swap_dir_link};
+use crate::paths::{
+    Paths, bin_name, create_mode, ensure_service_dir, hand_to_service, is_executable,
+    is_permission_denied, swap_dir_link, write_atomic,
+};
 use anyhow::{Context, anyhow};
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -123,7 +125,7 @@ fn sha256_hex(data: &[u8]) -> String {
 fn acquire_component_lock_sync(paths: &Paths, name: &str) -> Result<File, ComponentError> {
     let lock_path = paths.component_lock_file(name);
     if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent)
+        ensure_service_dir(parent)
             .with_context(|| format!("failed to create {}", parent.display()))
             .map_err(ComponentError::Other)?;
     }
@@ -134,6 +136,7 @@ fn acquire_component_lock_sync(paths: &Paths, name: &str) -> Result<File, Compon
         .open(&lock_path)
         .with_context(|| format!("failed to open component lock {}", lock_path.display()))
         .map_err(ComponentError::Other)?;
+    hand_to_service(&file, &lock_path).map_err(ComponentError::Other)?;
     // The lock is released when the returned file is dropped.
     file.lock().map_err(|err| {
         ComponentError::Other(anyhow!(
@@ -235,9 +238,21 @@ pub async fn ensure_with_config(
         version
     };
 
-    let _lock = acquire_component_lock(paths, name).await?;
-
     let version_dir = paths.component_version_dir(name, version);
+    let _lock = match acquire_component_lock(paths, name).await {
+        Ok(lock) => lock,
+        Err(ComponentError::Other(err))
+            if is_permission_denied(&err)
+                && read_component_current_version(paths, name).as_deref() == Some(version) =>
+        {
+            if let Some(cached) = find_cached_component_bin(&version_dir, name) {
+                return Ok(cached);
+            }
+            return Err(ComponentError::Other(err));
+        }
+        Err(err) => return Err(err),
+    };
+
     if let Some(cached) = find_cached_component_bin(&version_dir, name) {
         let _ = repoint_component_current(paths, name, version);
         return Ok(cached);

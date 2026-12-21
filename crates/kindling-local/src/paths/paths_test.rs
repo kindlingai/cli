@@ -196,3 +196,26 @@ fn fallback_rejects_unsafe() {
     assert!(fallback_run_in(&unwritable).is_err());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn tracks_missing_dirs() {
+    let root = temp_dir("dir-chain");
+    let nested = root.join("components").join("realmark").join("1.0.3");
+    let (anchor, missing) = missing_dir_chain(&nested);
+    assert_eq!(anchor.as_deref(), Some(root.as_path()));
+    assert_eq!(
+        missing,
+        vec![
+            root.join("components"),
+            root.join("components").join("realmark"),
+            nested.clone(),
+        ]
+    );
+    ensure_service_dir(&nested).unwrap();
+    assert!(nested.is_dir());
+    let (anchor2, missing2) = missing_dir_chain(&nested);
+    assert_eq!(anchor2.as_deref(), Some(nested.as_path()));
+    assert!(missing2.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}

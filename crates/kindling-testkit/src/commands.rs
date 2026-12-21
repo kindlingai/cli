@@ -64,6 +64,23 @@ pub async fn start_control(
     dir: &Path,
     paths: &Paths,
 ) -> (PathBuf, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    start_control_ctx(dir, paths, None).await
+}
+
+pub async fn start_control_with(
+    dir: &Path,
+    paths: &Paths,
+    portal_url: String,
+    keyring: kindling_release::ReleaseKeyring,
+) -> (PathBuf, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    start_control_ctx(dir, paths, Some((portal_url, keyring))).await
+}
+
+async fn start_control_ctx(
+    dir: &Path,
+    paths: &Paths,
+    portal: Option<(String, kindling_release::ReleaseKeyring)>,
+) -> (PathBuf, watch::Sender<bool>, tokio::task::JoinHandle<()>) {
     let probe = dummy_probe();
     let supervisor = Supervisor::new(
         paths.clone(),
@@ -75,7 +92,7 @@ pub async fn start_control(
         MetricsStore::new(),
     );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let ctx = ControlContext::new(
+    let mut ctx = ControlContext::new(
         paths.clone(),
         probe,
         "0.6.11".to_string(),
@@ -84,6 +101,9 @@ pub async fn start_control(
         Arc::new(Notify::new()),
         shutdown_tx.clone(),
     );
+    if let Some((url, ring)) = portal {
+        ctx = ctx.with_portal(url, ring);
+    }
     let server = tokio::spawn(run_control_server(ctx, shutdown_rx));
     let sock = paths.control_sock_file();
     for _ in 0..50 {
