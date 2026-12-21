@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/kindlingai/cli/compare/v0.8.0...v0.8.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **v2:** bump engine floor to 0.8.14, persist min_tesserax, and use RAII temp dirs ([#186](https://github.com/kindlingai/cli/issues/186)) ([16f81dc](https://github.com/kindlingai/cli/commit/16f81dc6aaca7698a869be79c3c7d642c7d2d74d))
+
 ## [0.8.0](https://github.com/kindlingai/cli/compare/v0.7.8...v0.8.0) (2026-12-20)
 
 
