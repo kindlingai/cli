@@ -626,16 +626,54 @@ pub(super) fn validate_v2_overlay(doc: &Value, ctx: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn parse_min_gate(gate: &str) -> Result<semver::Version> {
+    let trimmed = gate.trim();
+    let raw = trimmed.strip_prefix(">=").unwrap_or(trimmed).trim();
+    let raw = raw.strip_prefix('v').unwrap_or(raw);
+    semver::Version::parse(raw).with_context(|| format!("invalid min_tesserax gate `{gate}`"))
+}
+
 fn check_min_gate(label: &str, gate: &str, version: &str) -> Result<()> {
-    if let Some(floor) = gate.strip_prefix(">=")
-        && !engine_at_least(version, floor)
-    {
+    let floor = parse_min_gate(gate)?;
+    let have_raw = version.trim();
+    let have = semver::Version::parse(have_raw.strip_prefix('v').unwrap_or(have_raw)).ok();
+    if !have.is_some_and(|v| v >= floor) {
         bail!(
             "`{label}` requires tesserax {gate} (installed: {version}); \
              run `kindling system components update tesserax`"
         );
     }
     Ok(())
+}
+
+/// Computes `(base_floor, variant_floors)` for a v2 model doc.
+pub(super) fn v2_min_tesserax_floors(doc: &Value) -> (String, BTreeMap<String, String>) {
+    let mut base = semver::Version::parse(MIN_TESSERAX_V2).expect("valid v2 floor");
+    for gate in [
+        doc["min_tesserax"].as_str(),
+        doc["base"]["min_tesserax"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(v) = parse_min_gate(gate)
+            && v > base
+        {
+            base = v;
+        }
+    }
+    let mut variants = BTreeMap::new();
+    if let Some(arr) = doc["variants"].as_array() {
+        for v in arr {
+            if let (Some(name), Some(gate)) = (v["name"].as_str(), v["min_tesserax"].as_str())
+                && let Ok(ver) = parse_min_gate(gate)
+                && ver > base
+            {
+                variants.insert(name.to_string(), ver.to_string());
+            }
+        }
+    }
+    (base.to_string(), variants)
 }
 
 /// Checks v2 minimum engine version gates, skipping retired variants.
@@ -676,27 +714,25 @@ pub(super) fn check_v2_version(
             .filter(|v| v["status"].as_str() != Some("retired"))
             .collect();
         if !active.is_empty() {
-            let any_ok = active.iter().any(|v| {
-                v["min_tesserax"]
-                    .as_str()
-                    .and_then(|g| g.strip_prefix(">="))
-                    .is_none_or(|floor| engine_at_least(version, floor))
-            });
-            if !any_ok {
-                let lowest = active
-                    .iter()
-                    .filter_map(|v| v["min_tesserax"].as_str())
-                    .filter_map(|g| {
-                        let f = g.strip_prefix(">=")?.trim();
-                        let parsed =
-                            semver::Version::parse(f.strip_prefix('v').unwrap_or(f)).ok()?;
-                        Some((parsed, g))
-                    })
-                    .min_by(|a, b| a.0.cmp(&b.0))
-                    .map(|(_, g)| g);
-                if let Some(gate) = lowest {
-                    check_min_gate(id, gate, version)?;
+            let have_raw = version.trim();
+            let have = semver::Version::parse(have_raw.strip_prefix('v').unwrap_or(have_raw)).ok();
+            let mut any_ok = false;
+            let mut lowest: Option<(semver::Version, &str)> = None;
+            for v in &active {
+                match v["min_tesserax"].as_str() {
+                    None => any_ok = true,
+                    Some(g) => {
+                        let floor = parse_min_gate(g)?;
+                        if have.as_ref().is_some_and(|h| *h >= floor) {
+                            any_ok = true;
+                        } else if lowest.as_ref().is_none_or(|(cur, _)| floor < *cur) {
+                            lowest = Some((floor, g));
+                        }
+                    }
                 }
+            }
+            if !any_ok && let Some((_, gate)) = lowest {
+                check_min_gate(id, gate, version)?;
             }
         }
     }

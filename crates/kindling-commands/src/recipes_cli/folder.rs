@@ -840,13 +840,27 @@ pub fn workload_routes(workload: &str) -> Vec<String> {
         .collect()
 }
 
-/// Writes `recipe_toml` into a temporary directory for `tesserax`.
-pub fn temp_recipe_dir(recipe_toml: &str) -> Result<PathBuf> {
+/// Temporary directory holding a flattened `recipe.toml`, removed on drop.
+#[derive(Debug)]
+pub struct TempRecipeDir(StagedDir);
+
+impl TempRecipeDir {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl AsRef<Path> for TempRecipeDir {
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
+
+/// Writes `recipe_toml` into a private temporary directory removed on drop.
+pub fn temp_recipe_dir(recipe_toml: &str) -> Result<TempRecipeDir> {
     let staged = StagedDir::create("run")?;
-    let path = staged.path().to_path_buf();
-    fs::write(path.join("recipe.toml"), recipe_toml.as_bytes())?;
-    std::mem::forget(staged);
-    Ok(path)
+    fs::write(staged.path().join("recipe.toml"), recipe_toml.as_bytes())?;
+    Ok(TempRecipeDir(staged))
 }
 
 /// Logs the chosen v2 variant and KV dtype to stderr.
@@ -927,7 +941,7 @@ pub async fn resolve_v2_serve(
     )
     .await?;
     let (resolved, chosen, chosen_need, user_numeric) =
-        finalize_v2_pick(model, target.served_name, &pick, knobs)?;
+        finalize_v2_pick(model, &target, &pick, knobs)?;
     crate::models_cli::check_p2p_required(&resolved.recipe_toml, p2p.p2p, model)?;
     announce_v2(model, &pick, &chosen);
     let (stored_budget, numeric_override) = match budget_gb {

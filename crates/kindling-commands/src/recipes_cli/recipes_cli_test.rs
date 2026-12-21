@@ -277,7 +277,22 @@ fn v2_checks_and_ids() {
         }
     }))
     .unwrap();
+    let bad_target = V2Target {
+        recipe: "bad".into(),
+        served_name: "bad".into(),
+        min_tesserax: "0.8.4".into(),
+        variant_min_tesserax: BTreeMap::new(),
+        _staged: None,
+    };
     let mut knobs = InstanceKnobs::default();
-    assert!(finalize_v2_pick("bad", "bad".into(), &pick, &mut knobs).is_err());
+    assert!(finalize_v2_pick("bad", &bad_target, &pick, &mut knobs).is_err());
+
+    // temp_recipe_dir cleans up automatically when dropped (RAII, no leak).
+    let tmp = temp_recipe_dir("name = \"raii\"\n").unwrap();
+    let tmp_path = tmp.path().to_path_buf();
+    assert!(tmp_path.join("recipe.toml").is_file());
+    drop(tmp);
+    assert!(!tmp_path.exists());
+
     let _ = fs::remove_dir_all(&base);
 }

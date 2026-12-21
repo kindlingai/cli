@@ -315,8 +315,12 @@ pub async fn terminate_child(child: &mut Child) {
 }
 
 pub(super) fn version_satisfies(bundled: &str, min_required: &str) -> bool {
-    let min_clean = min_required.trim().trim_start_matches(">=").trim();
-    let Ok(cur) = semver::Version::parse(bundled.trim()) else {
+    let cur_raw = bundled.trim();
+    let cur_clean = cur_raw.strip_prefix('v').unwrap_or(cur_raw);
+    let min_raw = min_required.trim();
+    let min_raw = min_raw.strip_prefix(">=").unwrap_or(min_raw).trim();
+    let min_clean = min_raw.strip_prefix('v').unwrap_or(min_raw);
+    let Ok(cur) = semver::Version::parse(cur_clean) else {
         return false;
     };
     let Ok(req) = semver::Version::parse(min_clean) else {

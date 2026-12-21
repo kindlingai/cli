@@ -9,7 +9,8 @@ fn toml_round_trips() {
     assert!(load_local_config(&paths).unwrap().is_none());
     assert!(!is_linked(&paths));
 
-    let (mut cfg, alpha, beta) = config_pair();
+    let (mut cfg, mut alpha, beta) = config_pair();
+    alpha.min_tesserax = Some("0.8.13".to_string());
     let inst1 = cfg.upsert_instance(alpha);
     assert_eq!(inst1.id, "aaaa1111bbbb");
     let inst2 = cfg.upsert_instance(beta);
@@ -18,6 +19,10 @@ fn toml_round_trips() {
     save_local_config(&paths, &cfg).unwrap();
     let reloaded = load_local_config(&paths).unwrap().unwrap();
     assert_eq!(reloaded, cfg);
+    assert_eq!(
+        reloaded.instances[0].min_tesserax.as_deref(),
+        Some("0.8.13")
+    );
 
     let desired = reloaded.to_desired_state(64 * GIB, true);
     assert_eq!(desired.settings.bind, "0.0.0.0");
@@ -26,9 +31,10 @@ fn toml_round_trips() {
     assert!(!desired.settings.auto_update);
     assert_eq!(desired.instances.len(), 2);
 
-    // inst1 auto budget is 40 GiB (64-4-20).
+    // inst1 auto budget is 40 GiB (64-4-20) and preserves min_tesserax.
     assert_eq!(desired.instances[0].instance_id, "aaaa1111bbbb");
     assert_eq!(desired.instances[0].budget_bytes, 40 * GIB);
+    assert_eq!(desired.instances[0].min_tesserax.as_deref(), Some("0.8.13"));
     assert_eq!(
         desired.instances[0].knobs.served_model_name.as_deref(),
         Some("alpha")

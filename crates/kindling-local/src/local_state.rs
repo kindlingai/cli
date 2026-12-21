@@ -153,6 +153,8 @@ pub struct LocalInstance {
     pub disk_bytes: u64,
     #[serde(default)]
     pub gated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_tesserax: Option<String>,
     #[serde(default = "default_start_seq")]
     pub start_seq: u64,
     #[serde(default)]
@@ -289,7 +291,7 @@ impl LocalConfig {
                     recipe_toml: inst.recipe_toml.clone(),
                     budget_bytes,
                     disk_bytes: inst.disk_bytes,
-                    min_tesserax: None,
+                    min_tesserax: inst.min_tesserax.clone(),
                     knobs,
                     cluster: None,
                 }

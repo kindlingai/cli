@@ -447,7 +447,18 @@ async fn v2_recipe_arg(
 pub struct V2Target {
     pub recipe: String,
     pub served_name: String,
+    pub min_tesserax: String,
+    pub variant_min_tesserax: BTreeMap<String, String>,
     _staged: Option<std::sync::Arc<StagedDir>>,
+}
+
+impl V2Target {
+    pub fn min_tesserax_for(&self, variant: &str) -> String {
+        self.variant_min_tesserax
+            .get(variant)
+            .cloned()
+            .unwrap_or_else(|| self.min_tesserax.clone())
+    }
 }
 
 /// Resolves bare model ID or local `<dir>/model.json` folder.
@@ -469,6 +480,7 @@ pub async fn v2_target(
             .or_else(|| dir.file_name().and_then(|s| s.to_str()))
             .unwrap_or(target);
         check_v2_version(id, &doc, version, variant)?;
+        let (min_tesserax, variant_min_tesserax) = v2_min_tesserax_floors(&doc);
         let abs = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         let served_name = [
             &doc["base"]["serve"]["served_model_name"],
@@ -481,6 +493,8 @@ pub async fn v2_target(
         return Ok(V2Target {
             recipe: abs.display().to_string(),
             served_name,
+            min_tesserax,
+            variant_min_tesserax,
             _staged: None,
         });
     }
@@ -490,6 +504,7 @@ pub async fn v2_target(
     let index = fetch_index_v2(paths, repo, git_ref).await?;
     let (id, doc) = find_v2_model(&index, target)?;
     check_v2_version(id, doc, version, variant)?;
+    let (min_tesserax, variant_min_tesserax) = v2_min_tesserax_floors(doc);
     let (recipe, staged) = v2_recipe_arg(paths, id, doc, repo, git_ref).await?;
     let served_name = [
         &doc["base"]["serve"]["served_model_name"],
@@ -502,6 +517,8 @@ pub async fn v2_target(
     Ok(V2Target {
         recipe,
         served_name,
+        min_tesserax,
+        variant_min_tesserax,
         _staged: staged,
     })
 }
@@ -614,6 +631,7 @@ pub struct ResolvedRecipe {
     pub model_name: String,
     pub recipe_source: Option<String>,
     pub recipe_toml: String,
+    pub min_tesserax: Option<String>,
 }
 
 /// Target: local TOML file, directory, or `owner/repo@<40-hex>`.
@@ -648,6 +666,7 @@ pub fn resolve_recipe_target(
             model_name,
             recipe_source: Some(trimmed.to_string()),
             recipe_toml,
+            min_tesserax: None,
         });
     }
 
@@ -679,6 +698,7 @@ pub fn resolve_recipe_target(
             model_name,
             recipe_source: Some(trimmed.to_string()),
             recipe_toml,
+            min_tesserax: None,
         });
     }
 
@@ -688,6 +708,7 @@ pub fn resolve_recipe_target(
             model_name,
             recipe_source: Some(trimmed.to_string()),
             recipe_toml,
+            min_tesserax: None,
         });
     }
 
@@ -699,7 +720,7 @@ pub fn resolve_recipe_target(
 /// Flattens an engine v2 pick, preserving user knob provenance.
 pub fn finalize_v2_pick(
     target: &str,
-    served_name: String,
+    v2: &V2Target,
     pick: &V2Pick,
     knobs: &mut InstanceKnobs,
 ) -> Result<(ResolvedRecipe, V2Chosen, u64, bool)> {
@@ -718,11 +739,15 @@ pub fn finalize_v2_pick(
     knobs.max_model_len = knobs.max_model_len.or(chosen.max_model_len);
     knobs.slots = knobs.slots.or(chosen.slots);
     knobs.kv_cache_tokens = knobs.kv_cache_tokens.or(chosen.kv_cache_tokens);
-    let model_name = knobs.served_model_name.clone().unwrap_or(served_name);
+    let model_name = knobs
+        .served_model_name
+        .clone()
+        .unwrap_or_else(|| v2.served_name.clone());
     let resolved = ResolvedRecipe {
         model_name,
         recipe_source: Some(target.to_string()),
         recipe_toml,
+        min_tesserax: Some(v2.min_tesserax_for(&chosen.variant)),
     };
     Ok((resolved, chosen, need, user_numeric))
 }
@@ -748,7 +773,7 @@ pub(crate) async fn resolve_v2_recipe(
         p2p,
     )
     .await?;
-    let (resolved, chosen, _, _) = finalize_v2_pick(target, v2.served_name, &pick, knobs)?;
+    let (resolved, chosen, _, _) = finalize_v2_pick(target, &v2, &pick, knobs)?;
     Ok((resolved, chosen))
 }
 

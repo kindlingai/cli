@@ -74,6 +74,8 @@ pub struct AddInstanceRequest {
     pub disk_bytes: Option<u64>,
     #[serde(default)]
     pub gated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_tesserax: Option<String>,
     #[serde(default)]
     pub knobs: InstanceKnobs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -558,7 +560,7 @@ async fn handle_control_request(
             recipe_toml: add_req.recipe_toml.clone(),
             budget_bytes: add_req.budget_bytes.unwrap_or(0),
             disk_bytes: add_req.disk_bytes.unwrap_or(0),
-            min_tesserax: None,
+            min_tesserax: add_req.min_tesserax.clone(),
             knobs: add_req.knobs.clone(),
             cluster: None,
         };
@@ -578,6 +580,7 @@ async fn handle_control_request(
             budget_bytes: add_req.budget_bytes.unwrap_or(0),
             disk_bytes: add_req.disk_bytes.unwrap_or(0),
             gated: add_req.gated,
+            min_tesserax: add_req.min_tesserax,
             start_seq: 1,
             knobs: add_req.knobs,
             numeric_override: add_req.numeric_override,
