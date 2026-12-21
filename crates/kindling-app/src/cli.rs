@@ -49,8 +49,8 @@ use crate::local_state::{
 };
 use crate::logs;
 use crate::machine::{
-    apply_base_env, apply_tesserax_env, detect_backend_native, fallback_native_probe,
-    probe_machine, resolve_v2,
+    apply_base_env, apply_tesserax_env, detect_backend_native, enforces_engine_memory,
+    fallback_native_probe, probe_machine, resolve_v2,
 };
 use crate::mentat::{
     DEFAULT_MENTAT_PORT, DEFAULT_MENTAT_ROUTER_PORT, DEFAULT_MENTAT_UNIVERSE,

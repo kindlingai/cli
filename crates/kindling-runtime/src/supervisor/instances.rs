@@ -166,6 +166,7 @@ impl Supervisor {
         let port_path = self.paths.instance_port_file(&id);
         let effective_budget =
             need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
+        let engine_budget = enforces_engine_memory(&inst.workload).then_some(effective_budget);
 
         // Step 1: Fetch weights via `tesserax --recipe <dir> fetch`.
         let mut crash_times: VecDeque<Instant> = VecDeque::new();
@@ -193,7 +194,7 @@ impl Supervisor {
                     &log_path,
                     &validated,
                     inst.disk_bytes,
-                    effective_budget,
+                    engine_budget,
                     loader_store.as_deref(),
                     &mut stop_rx,
                 )
@@ -273,7 +274,7 @@ impl Supervisor {
                 instance_command(
                     &self.tesserax_bin,
                     &self.paths,
-                    effective_budget,
+                    engine_budget,
                     loader_store.as_deref(),
                     p2p_env,
                 ),
@@ -461,12 +462,13 @@ impl Supervisor {
         let p2p_env = self.p2p_env().await;
         let effective_budget =
             need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
+        let engine_budget = enforces_engine_memory(&inst.workload).then_some(effective_budget);
         let Some(mut cmd) = prepare_until_stop(
             &mut stop_rx,
             instance_command(
                 &self.tesserax_bin,
                 &self.paths,
-                effective_budget,
+                engine_budget,
                 loader_store.as_deref(),
                 p2p_env,
             ),

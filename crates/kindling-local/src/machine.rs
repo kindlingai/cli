@@ -27,6 +27,11 @@ pub fn p2p_env_from_paths(paths: &Paths, no_p2p_flag: bool, p2p_seed_flag: bool)
     P2pEnv::resolve(no_p2p_flag, p2p_seed_flag, settings.p2p, settings.p2p_seed)
 }
 
+/// True for elastic-KV workloads that accept `TESSERA_MEMORY`.
+pub fn enforces_engine_memory(workload: &str) -> bool {
+    matches!(workload, "" | "llm" | "live")
+}
+
 pub fn apply_tesserax_env(
     cmd: &mut Command,
     paths: &Paths,
@@ -39,6 +44,8 @@ pub fn apply_tesserax_env(
     cmd.env("TESSERA_RECIPES", paths.recipes_dir());
     if let Some(bytes) = budget_bytes {
         cmd.env("TESSERA_MEMORY", bytes.to_string());
+    } else {
+        cmd.env_remove("TESSERA_MEMORY");
     }
     if let Some(store) = loader_store {
         cmd.env("MODEL_LOADER_STORE", store);
@@ -166,9 +173,6 @@ pub async fn resolve_v2(
     cmd.arg("recipe").arg("--json");
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     apply_tesserax_env(&mut cmd, paths, room_cap_bytes, None, p2p);
-    if room_cap_bytes.is_none() {
-        cmd.env_remove("TESSERA_MEMORY");
-    }
     // Clients use their cache if daemon recipe cache is unwritable.
     cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
     let output = cmd

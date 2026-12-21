@@ -10,7 +10,7 @@ impl Supervisor {
         log_path: &Path,
         validated: &ValidatedRecipe,
         disk_bytes: u64,
-        budget_bytes: u64,
+        budget_bytes: Option<u64>,
         loader_store: Option<&Path>,
         stop_rx: &mut watch::Receiver<Option<Duration>>,
     ) -> FetchOutcome {

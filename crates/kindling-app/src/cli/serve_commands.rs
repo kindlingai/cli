@@ -476,9 +476,9 @@ pub(super) async fn cmd_serve(
     )
     .await?;
 
+    let workload = recipe_workload(&resolved.recipe_toml, profile.as_deref())?;
     if detach {
         let budget_bytes = resolved_budget;
-        let workload = recipe_workload(&resolved.recipe_toml, profile.as_deref())?;
         if daemon_up || is_socket_reachable(&sock).await {
             let created = client_add_instance(
                 &sock,
@@ -588,7 +588,8 @@ pub(super) async fn cmd_serve(
         .arg("--port")
         .arg(port.to_string());
     append_knob_flags(&mut cmd, &knobs);
-    apply_tesserax_env(&mut cmd, &paths, budget_bytes, None, p2p);
+    let engine_budget = budget_bytes.filter(|_| enforces_engine_memory(&workload));
+    apply_tesserax_env(&mut cmd, &paths, engine_budget, None, p2p);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::inherit());
     cmd.stderr(Stdio::inherit());

@@ -492,6 +492,7 @@ impl Supervisor {
                         &self.tesserax_bin,
                         &self.paths,
                         &instance_dir,
+                        &inst.workload,
                         inst.profile.as_deref(),
                         &inst.knobs,
                         numeric_override,
