@@ -420,6 +420,26 @@ pub async fn empty_manifest(
     .await
 }
 
+pub async fn serve_realmark() -> (ReleaseKeyring, String, tokio::task::JoinHandle<()>) {
+    let (key, ring) = signing_keys(77);
+    let (listener, base_url, _) = portal().await;
+    let payload = b"#!/usr/bin/env python3\nprint('signed-realmark')\n";
+    let mut routes = binary_routes(
+        &base_url,
+        &key,
+        (COMPONENT_REALMARK, "v19"),
+        (
+            "any",
+            "/dl/components/realmark/v19/any/ripal.py",
+            "ripal.py",
+        ),
+        payload,
+    );
+    sign_channel(&mut routes, &key, (COMPONENT_REALMARK, "v19"));
+    let server = serve_routes(listener, routes);
+    (ring, base_url, server)
+}
+
 #[cfg(unix)]
 pub async fn stable_server() -> (Client, String, ReleaseKeyring, tokio::task::JoinHandle<()>) {
     let (key, ring) = signing_keys(93);

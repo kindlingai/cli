@@ -147,9 +147,9 @@ async fn components_via_control() {
     use crate::components::{
         COMPONENT_REALMARK, ComponentError, build_http_client, export_components_from_cache,
     };
-    use kindling_testkit::{bench::serve_release, commands::start_control_with};
+    use kindling_testkit::{assets::serve_realmark, commands::start_control_with};
 
-    let (ring, base_url, rel_srv) = serve_release().await;
+    let (ring, base_url, rel_srv) = serve_realmark().await;
     let dir = kindling_testkit::temp_state_dir("ctrl-comp");
     let paths = Paths::with_root(dir.clone(), InstallMode::System);
     paths.ensure_layout().unwrap();
