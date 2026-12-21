@@ -77,6 +77,8 @@ pub fn make_probe(backend: &str, total_gb: u64) -> MachineProbe {
             shares_host_memory: false,
             device_memory_bytes: total_gb * GIB,
             host_memory_bytes: total_gb * GIB,
+            class: None,
+            ram_step: None,
         },
         device_free_bytes: Some(total_gb * GIB),
         host_available_bytes: total_gb * GIB,
