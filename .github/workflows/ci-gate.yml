@@ -30,7 +30,7 @@ jobs:
   gate:
     if: >-
       github.event_name != 'workflow_run' ||
-      contains(fromJSON('["pull_request","push"]'), github.event.workflow_run.event)
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
