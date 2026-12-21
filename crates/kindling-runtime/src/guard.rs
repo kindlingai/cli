@@ -1,6 +1,8 @@
 use crate::donate::DonateManager;
 use crate::loader::loader_model_name;
-use crate::machine::{MachineProbe, P2pEnv, apply_tesserax_env, probe_machine};
+use crate::machine::{
+    MachineProbe, P2pEnv, apply_tesserax_env, enforces_engine_memory, probe_machine,
+};
 use crate::paths::{InstallMode, Paths};
 use crate::proto::{
     ClusterSpec, DesiredInstance, InstanceKnobs, InstanceReason, MentatClusterSpec,
@@ -526,6 +528,7 @@ pub(crate) async fn check_admission(
     tesserax_bin: &Path,
     paths: &Paths,
     instance_dir: &Path,
+    workload: &str,
     profile: Option<&str>,
     knobs: &InstanceKnobs,
     numeric_override: Option<bool>,
@@ -577,7 +580,7 @@ pub(crate) async fn check_admission(
         cluster,
         mentat_control_addr,
         tesserax_version,
-        Some(budget_bytes),
+        enforces_engine_memory(workload).then_some(budget_bytes),
         p2p,
     )
     .await

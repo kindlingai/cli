@@ -86,3 +86,60 @@ async fn stop_cancels_preparation() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn instance_command_memory_cap() {
+    for wl in ["", "llm", "live"] {
+        assert!(enforces_engine_memory(wl), "{wl:?}");
+    }
+    for wl in [
+        "embed",
+        "detect",
+        "transcribe",
+        "speech",
+        "image",
+        "decide",
+        "diarize",
+        "video",
+    ] {
+        assert!(!enforces_engine_memory(wl), "{wl:?}");
+    }
+    let paths = Paths::with_root(
+        std::env::temp_dir().join("kindling-instance-cmd-mem"),
+        crate::paths::InstallMode::User,
+    );
+    let capped = instance_command(
+        Path::new("tesserax"),
+        &paths,
+        enforces_engine_memory("llm").then_some(8_000_000_000),
+        None,
+        P2pEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        capped
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "TESSERA_MEMORY"),
+        Some((
+            std::ffi::OsStr::new("TESSERA_MEMORY"),
+            Some(std::ffi::OsStr::new("8000000000"))
+        ))
+    );
+
+    let uncapped = instance_command(
+        Path::new("tesserax"),
+        &paths,
+        enforces_engine_memory("embed").then_some(8_000_000_000),
+        None,
+        P2pEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        uncapped
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "TESSERA_MEMORY"),
+        None
+    );
+}

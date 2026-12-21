@@ -10,7 +10,7 @@ use crate::guard::{
 use crate::loader::LoaderManager;
 #[cfg(windows)]
 use crate::machine::require_loader_owner;
-use crate::machine::{P2pEnv, apply_tesserax_env};
+use crate::machine::{P2pEnv, apply_tesserax_env, enforces_engine_memory};
 use crate::mentat::MentatManager;
 use crate::metrics::{MetricsStore, now_epoch_ms};
 use crate::net::{Interface, LinkProbeManager, filter_router_spec, interfaces, ipv4_in_cidr};
@@ -650,7 +650,7 @@ impl Supervisor {
 pub(crate) async fn instance_command(
     bin: &Path,
     paths: &Paths,
-    budget_bytes: u64,
+    budget_bytes: Option<u64>,
     loader_store: Option<&Path>,
     p2p: P2pEnv,
 ) -> Command {
@@ -661,7 +661,7 @@ pub(crate) async fn instance_command(
         match require_loader_owner(bin, paths.root()).await {
             Ok(verified_bin) => {
                 let mut cmd = Command::new(verified_bin);
-                apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), Some(store), p2p);
+                apply_tesserax_env(&mut cmd, paths, budget_bytes, Some(store), p2p);
                 cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
                 cmd.env("MODEL_LOADER_LOCAL_OWNER", session.owner_id());
                 cmd.env("MODEL_LOADER_LOCAL_TOKEN", session.token);
@@ -676,7 +676,7 @@ pub(crate) async fn instance_command(
     #[cfg(windows)]
     let loader_store = None;
     let mut cmd = Command::new(bin);
-    apply_tesserax_env(&mut cmd, paths, Some(budget_bytes), loader_store, p2p);
+    apply_tesserax_env(&mut cmd, paths, budget_bytes, loader_store, p2p);
     cmd
 }
 
