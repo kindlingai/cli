@@ -119,6 +119,7 @@ pub fn peer_routes() -> RouterSpec {
         model: model.into(),
         workload: "llm".into(),
         realtime: false,
+        speech: false,
         addr: addr.into(),
         machine_id: machine.into(),
     };

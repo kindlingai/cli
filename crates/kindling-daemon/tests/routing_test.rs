@@ -166,6 +166,13 @@ async fn live_serves_capability() {
         "chat",
     )
     .await;
+    let mp = "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nvoice\r\n--b--\r\n";
+    let mut asr = request(Method::POST, "/v1/audio/transcriptions", mp);
+    asr.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("multipart/form-data; boundary=b"),
+    );
+    prefix(&ctx, asr, "live").await;
     status(&ctx, request(Method::POST, VOICES, "{}"), 404).await;
     prefix(&ctx, request(Method::POST, &voices("voice"), "{}"), "live").await;
     let live = fleet(&["speech"], LOCAL).await;

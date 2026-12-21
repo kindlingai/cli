@@ -14,6 +14,8 @@ fn rtx_3090_probe(free_gib: u64) -> MachineProbe {
             shares_host_memory: false,
             device_memory_bytes: 24 * GIB,
             host_memory_bytes: 64 * GIB,
+            class: None,
+            ram_step: None,
         },
         device_free_bytes: Some(free_gib * GIB),
         host_available_bytes: 48 * GIB,

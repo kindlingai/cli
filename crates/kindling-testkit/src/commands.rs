@@ -43,6 +43,8 @@ fn dummy_probe() -> MachineProbe {
             shares_host_memory: false,
             device_memory_bytes: 32 * GIB,
             host_memory_bytes: 64 * GIB,
+            class: None,
+            ram_step: None,
         },
         device_free_bytes: Some(30 * GIB),
         host_available_bytes: 60 * GIB,
