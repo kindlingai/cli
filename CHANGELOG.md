@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/kindlingai/cli/compare/v0.8.2...v0.8.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* **runtime:** skip TESSERA_MEMORY cap on fixed-shape non-LLM workloads ([#193](https://github.com/kindlingai/cli/issues/193)) ([26ec398](https://github.com/kindlingai/cli/commit/26ec3980f9a93b5328e2104057327a6ac8884045))
+
 ## [0.8.2](https://github.com/kindlingai/cli/compare/v0.8.1...v0.8.2) (2026-12-21)
 
 
