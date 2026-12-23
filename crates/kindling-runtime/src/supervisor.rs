@@ -8,6 +8,7 @@ use crate::guard::{
     process_remove_weights, scan_weights_dir, tesserax_supports_live, use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
+use crate::local_state::instance_recipe;
 #[cfg(windows)]
 use crate::machine::require_loader_owner;
 use crate::machine::{P2pEnv, apply_tesserax_env, enforces_engine_memory};
@@ -24,7 +25,8 @@ use crate::proto::{
     LoadPhase, LoaderState, LoaderStatus, MentatClusterSpec, MentatStatus, RouterSpec, TuneReport,
 };
 use crate::recipe::{
-    ValidatedRecipe, effective_model_name, is_valid_instance_id, validate_knobs,
+    MIN_TESSERAX_JSON_RECIPE, ValidatedRecipe, effective_model_name, engine_at_least,
+    is_json_recipe, is_valid_instance_id, parse_recipe, recipe_file_name, validate_knobs,
     validate_profile_choice, validate_recipe,
 };
 use crate::tune::TuneManager;
@@ -526,7 +528,7 @@ impl Supervisor {
             return None;
         }
         // Managed cache pins serve directly, loader store would refetch.
-        if let Ok(validated) = validate_recipe(&inst.recipe_toml)
+        if let Ok(validated) = validate_recipe(instance_recipe(inst, &self.tesserax_version).0)
             && !validated.pinned_repos.is_empty()
             && !validated.has_p2p_only_weights()
             && revisions_cached(&self.paths, &validated.pinned_repos)
@@ -581,6 +583,10 @@ impl Supervisor {
 
     pub fn tesserax_bin(&self) -> &Path {
         &self.tesserax_bin
+    }
+
+    pub fn tesserax_version(&self) -> &str {
+        &self.tesserax_version
     }
 
     pub async fn set_proxy_error(&self, err: Option<String>) {

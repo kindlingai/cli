@@ -417,6 +417,7 @@ pub fn loader_instance(
         profile: None,
         gated,
         recipe_toml,
+        recipe_json: None,
         budget_bytes,
         disk_bytes: 0,
         min_tesserax: None,

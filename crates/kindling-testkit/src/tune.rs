@@ -21,7 +21,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
-const TEST_TOKEN: &str = "kdm_tune_test_token";
+pub const TEST_TOKEN: &str = "kdm_tune_test_token";
 
 pub fn sample_recipe(name: &str) -> String {
     format!(
@@ -50,6 +50,7 @@ pub fn sample_instance(id: &str, name: &str, start_seq: u64) -> DesiredInstance 
         profile: None,
         gated: false,
         recipe_toml: sample_recipe(name),
+        recipe_json: None,
         budget_bytes: 2 * (1u64 << 30),
         disk_bytes: 1024,
         min_tesserax: None,
@@ -65,6 +66,7 @@ pub fn sample_tune_job(run_id: &str, name: &str, pause_running: bool) -> Desired
         revision: 1,
         profile: None,
         recipe_toml: sample_recipe(name),
+        recipe_json: None,
         knobs: Some(InstanceKnobs {
             max_model_len: Some(8192),
             slots: Some(4),

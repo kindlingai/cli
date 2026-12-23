@@ -6,8 +6,9 @@ use kindling_core::proto::{
     P2pSettings, PersistedDesired, default_headroom_bytes,
 };
 use kindling_core::recipe::{
-    LIVE_WORKLOAD, effective_task, is_valid_instance_id, is_valid_model_name, is_valid_workload,
-    parse_pinned_hf_parts,
+    LIVE_WORKLOAD, MIN_TESSERAX_JSON_RECIPE, effective_task, is_valid_instance_id,
+    is_valid_model_name, is_valid_workload, model_json, parse_pinned_hf_parts, parse_recipe,
+    pick_recipe,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -142,7 +143,12 @@ pub struct LocalInstance {
     pub model_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_source: Option<String>,
+    /// Empty when the recipe is only `recipe_json`.
+    #[serde(default)]
     pub recipe_toml: String,
+    /// `model.json` text of the same recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_json: Option<String>,
     #[serde(default = "default_workload")]
     pub workload: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,6 +271,7 @@ impl LocalConfig {
                     profile: inst.profile.clone(),
                     gated: inst.gated,
                     recipe_toml: inst.recipe_toml.clone(),
+                    recipe_json: inst.recipe_json.clone(),
                     budget_bytes: inst.budget_bytes,
                     disk_bytes: inst.disk_bytes,
                     min_tesserax: inst.min_tesserax.clone(),
@@ -439,10 +446,43 @@ pub fn sanitize_model_name(raw: &str) -> String {
     }
 }
 
+/// The recipe text and profile to run `inst` on `tesserax`.
+pub fn instance_recipe<'a>(
+    inst: &'a DesiredInstance,
+    tesserax: &str,
+) -> (&'a str, Option<&'a str>) {
+    pick_recipe(
+        &inst.recipe_toml,
+        inst.recipe_json.as_deref(),
+        inst.profile.as_deref(),
+        tesserax,
+    )
+}
+
+/// Recipe text naming the weights `inst` pins, in either format.
+pub fn pinned_recipe(inst: &DesiredInstance) -> &str {
+    instance_recipe(inst, MIN_TESSERAX_JSON_RECIPE).0
+}
+
+/// Flat TOML of a recipe, for engines without JSON.
+pub fn recipe_as_toml(text: &str) -> Result<String> {
+    let table = parse_recipe(text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    toml::to_string(&table).context("the recipe is not valid TOML")
+}
+
+/// The engine's flat resolved recipe as `model.json` text.
+pub fn v2_recipe_json(recipe: &serde_json::Value, variant: &str) -> Result<String> {
+    let workload = match recipe["serve"]["task"].as_str() {
+        None | Some("generate" | "chat") => "llm",
+        Some(task) => task,
+    };
+    model_json(recipe, workload, variant).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 /// Workload of `[serve].task`. Typos error before any daemon.
-pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<String> {
+pub fn recipe_workload(recipe: &str, profile: Option<&str>) -> Result<String> {
     // shortcut: ignores host filters, `live_for` rejects mixed `live`.
-    let table: toml::Table = recipe_toml.parse().context("recipe is not valid TOML")?;
+    let table = parse_recipe(recipe).map_err(|e| anyhow::anyhow!("invalid recipe: {e}"))?;
     if let Some(name) = profile {
         let profiles = table.get("profile").and_then(|v| v.as_table());
         if !profiles.is_some_and(|p| p.contains_key(name)) {
@@ -467,7 +507,7 @@ pub fn recipe_workload(recipe_toml: &str, profile: Option<&str>) -> Result<Strin
     }
 }
 
-/// Minimal `recipe.toml` from a pinned `owner/name@<sha>`.
+/// Minimal `model.json` text from a pinned `owner/name@<sha>`.
 pub fn synthesize_hf_recipe(
     pinned_spec: &str,
     served_model_name: Option<&str>,
@@ -484,8 +524,10 @@ pub fn synthesize_hf_recipe(
         }
         None => sanitize_model_name(repo),
     };
-    let toml_str = format!(
-        "name = \"{model_name}\"\n\n[weights]\nhf = \"{pinned_spec}\"\n\n[serve]\ntask = \"generate\"\nserved_model_name = \"{model_name}\"\n"
-    );
-    Ok((model_name, toml_str))
+    let flat = serde_json::json!({
+        "name": model_name,
+        "weights": { "hf": pinned_spec },
+        "serve": { "task": "generate", "served_model_name": model_name },
+    });
+    Ok((model_name, v2_recipe_json(&flat, "default")?))
 }

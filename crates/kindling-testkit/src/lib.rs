@@ -362,6 +362,7 @@ pub fn sample_instance(
         profile: None,
         gated: false,
         recipe_toml: make_recipe(name, name, max_model_len),
+        recipe_json: None,
         budget_bytes: 2 * (1u64 << 30),
         disk_bytes: 1024 * 1024,
         min_tesserax: Some("0.4.21".to_string()),

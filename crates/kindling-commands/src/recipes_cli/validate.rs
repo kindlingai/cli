@@ -352,6 +352,13 @@ pub(super) fn expand_required(
     Ok(states)
 }
 
+/// Validates a flat recipe, or a patch with partial KV.
+pub(super) fn validate_flat(flat: &Value) -> Result<crate::recipe::ValidatedRecipe> {
+    let flat = drop_nulls(flat).context("recipe is empty")?;
+    let table = toml::Table::try_from(flat).context("recipe is not valid TOML")?;
+    validate_recipe(&toml::to_string(&table)?).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 fn drop_nulls(val: &Value) -> Option<Value> {
     match val {
         Value::Null => None,
@@ -465,9 +472,7 @@ pub(super) fn validate_v2_patch(map: &Map<String, Value>, ctx: &str) -> Result<(
         }
     }
 
-    let toml_text = v2_recipe_toml(&Value::Object(flat))
-        .with_context(|| format!("{ctx}: patch is not valid TOML"))?;
-    validate_recipe(&toml_text).map_err(|e| anyhow::anyhow!("{ctx}: {e}"))?;
+    validate_flat(&Value::Object(flat)).map_err(|e| anyhow::anyhow!("{ctx}: {e}"))?;
 
     if let Some(comps) = map.get("components")
         && !comps.is_null()

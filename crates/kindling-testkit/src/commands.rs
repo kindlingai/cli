@@ -127,6 +127,7 @@ fn sample_instance(id: &str, catalog_id: &str, served_name: Option<&str>) -> Des
         recipe_toml: format!(
             "name = \"{catalog_id}\"\n[weights]\nhf = \"kindlingai/test@0123456789abcdef0123456789abcdef01234567\"\n"
         ),
+        recipe_json: None,
         budget_bytes: 1 << 30,
         disk_bytes: 1 << 30,
         min_tesserax: None,

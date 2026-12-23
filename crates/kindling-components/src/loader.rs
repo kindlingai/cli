@@ -158,7 +158,7 @@ fn build_catalog(desired_instances: &[DesiredInstance]) -> LoaderCatalog {
         if inst.gated {
             continue;
         }
-        let Ok(validated) = validate_recipe(&inst.recipe_toml) else {
+        let Ok(validated) = validate_recipe(crate::local_state::pinned_recipe(inst)) else {
             continue;
         };
         for (repo, rev) in &validated.pinned_repos {

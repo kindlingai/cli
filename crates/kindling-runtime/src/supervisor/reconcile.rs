@@ -151,7 +151,11 @@ impl Supervisor {
                             let hf_recheck = existing.state == InstanceState::Failed
                                 && existing.reason == Some(InstanceReason::HfTokenMissing)
                                 && read_trimmed_secret(&self.paths.hf_token_file()).is_some();
-                            if existing.desired == inst && !hf_recheck {
+                            if same_spec(&existing.desired, &inst) && !hf_recheck {
+                                // A recipe added or dropped in another format keeps running.
+                                if existing.desired != inst {
+                                    existing.desired = inst.clone();
+                                }
                                 Some(existing.model_name.clone())
                             } else if differs_in_launch(&existing.desired, &inst) {
                                 let new_launch_at = inst.cluster.as_ref().and_then(|c| c.launch_at);
@@ -241,7 +245,11 @@ impl Supervisor {
                     }
 
                     // Validate everything before touching disk or spawning.
-                    let validated = match validate_recipe(&inst.recipe_toml) {
+                    let (recipe, profile) = {
+                        let (recipe, profile) = instance_recipe(&inst, &self.tesserax_version);
+                        (recipe.to_owned(), profile.map(str::to_owned))
+                    };
+                    let validated = match validate_recipe(&recipe) {
                         Ok(v) => v,
                         Err(err) => {
                             eprintln!(
@@ -281,11 +289,11 @@ impl Supervisor {
 
                     let mut live = false;
                     if let Err(err) = validate_knobs(&inst.knobs)
-                        .and_then(|()| validate_profile_choice(inst.profile.as_deref(), &validated))
+                        .and_then(|()| validate_profile_choice(profile.as_deref(), &validated))
                         .and_then(|()| {
                             live = validated.check_workload(
                                 &inst.workload,
-                                inst.profile.as_deref(),
+                                profile.as_deref(),
                                 inst.cluster.is_some(),
                             )?;
                             Ok(())
@@ -347,6 +355,17 @@ impl Supervisor {
                             Some(format!(
                                 "tesserax {} does not satisfy required {}",
                                 self.tesserax_version, min_ver
+                            ))
+                        }
+                        _ if is_json_recipe(&recipe)
+                            && !engine_at_least(
+                                &self.tesserax_version,
+                                MIN_TESSERAX_JSON_RECIPE,
+                            ) =>
+                        {
+                            Some(format!(
+                                "a JSON recipe needs tesserax {MIN_TESSERAX_JSON_RECIPE} or newer, installed {}",
+                                self.tesserax_version
                             ))
                         }
                         _ if live && !tesserax_supports_live(&self.tesserax_version) => {
@@ -438,9 +457,17 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Write validated recipe.toml atomically (needed by `fetch`, `serve`).
-                    let recipe_path = self.paths.instance_recipe_file(&inst.instance_id);
-                    if let Err(err) = write_atomic(&recipe_path, inst.recipe_toml.as_bytes(), false)
+                    // tesserax reads `recipe.toml` first: drop the other format.
+                    let instance_dir = self.paths.instance_dir(&inst.instance_id);
+                    let file_name = recipe_file_name(&recipe);
+                    let other = if is_json_recipe(&recipe) {
+                        "recipe.toml"
+                    } else {
+                        "model.json"
+                    };
+                    let _ = fs::remove_file(instance_dir.join(other));
+                    if let Err(err) =
+                        write_atomic(&instance_dir.join(file_name), recipe.as_bytes(), false)
                     {
                         let reason = if is_no_space_error(&err) {
                             InstanceReason::DiskFull
@@ -455,7 +482,7 @@ impl Supervisor {
                             &self.paths,
                             &inst.instance_id,
                             reason,
-                            &format!("failed to write recipe.toml: {err}"),
+                            &format!("failed to write {file_name}: {err}"),
                         );
                         self.insert_terminal(inst, model_name, InstanceState::Failed, reason, None)
                             .await;
@@ -506,7 +533,8 @@ impl Supervisor {
                     let initial_launch_at = inst.cluster.as_ref().and_then(|c| c.launch_at);
                     let (launch_tx, launch_rx) = watch::channel(initial_launch_at);
                     let sup = Arc::clone(self);
-                    let inst_clone = inst.clone();
+                    let mut inst_clone = inst.clone();
+                    inst_clone.profile = profile;
                     let model_clone = model_name.clone();
                     let initial_progress = FetchProgress {
                         done: self.repo_bytes(&validated.repos),

@@ -9,3 +9,5 @@ use serde_json::Value;
 use std::fs;
 
 mod jobs_test;
+#[cfg(unix)]
+mod json_job_test;

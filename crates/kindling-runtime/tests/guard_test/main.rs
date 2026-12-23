@@ -41,6 +41,7 @@ mod donate_test;
 mod live_test;
 mod loader_test;
 mod memory_test;
+mod recipe_json_test;
 
 mod donate;
 

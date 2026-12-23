@@ -7,7 +7,7 @@ use crate::local_state::{load_local_config, recipe_workload};
 use crate::machine::{P2pEnv, apply_tesserax_env};
 use crate::paths::{Paths, system_user_name, write_atomic};
 use crate::proto::InstanceKnobs;
-use crate::recipe::{LIVE_WORKLOAD, validate_recipe};
+use crate::recipe::{LIVE_WORKLOAD, MIN_TESSERAX_JSON_RECIPE, pick_recipe, validate_recipe};
 use crate::recipes_cli::{
     is_v2_target, resolve_recipe_target, resolve_v2_recipe, runtime_tesserax_version,
 };
@@ -268,7 +268,14 @@ fn in_use_repos(paths: &Paths) -> BTreeSet<String> {
     let mut used = BTreeSet::new();
     if let Ok(Some(cfg)) = load_local_config(paths) {
         for inst in &cfg.instances {
-            if let Ok(validated) = validate_recipe(&inst.recipe_toml) {
+            let pinned = pick_recipe(
+                &inst.recipe_toml,
+                inst.recipe_json.as_deref(),
+                None,
+                MIN_TESSERAX_JSON_RECIPE,
+            )
+            .0;
+            if let Ok(validated) = validate_recipe(pinned) {
                 for r in validated.repos {
                     used.insert(r);
                 }
@@ -489,17 +496,17 @@ pub async fn pull_model(
         resolve_recipe_target(trimmed, None)?
     };
     check_p2p_required(&resolved.recipe_toml, p2p.p2p, trimmed)?;
-    if recipe_workload(&resolved.recipe_toml, None)? == LIVE_WORKLOAD {
-        let ver = runtime_tesserax_version(paths, tesserax_bin).await;
-        if !tesserax_supports_live(&ver) {
-            bail!(
-                "live recipes need tesserax {MIN_TESSERAX_LIVE_VERSION} or newer but {ver} is installed; \
-                 install a newer engine with `kindling system components install tesserax`"
-            );
-        }
+    let ver = runtime_tesserax_version(paths, tesserax_bin).await;
+    if recipe_workload(&resolved.recipe_toml, None)? == LIVE_WORKLOAD
+        && !tesserax_supports_live(&ver)
+    {
+        bail!(
+            "live recipes need tesserax {MIN_TESSERAX_LIVE_VERSION} or newer but {ver} is installed; \
+             install a newer engine with `kindling system components install tesserax`"
+        );
     }
 
-    let tmp_dir = crate::recipes_cli::temp_recipe_dir(&resolved.recipe_toml)?;
+    let tmp_dir = crate::recipes_cli::temp_recipe_dir(resolved.pick(None, &ver).0)?;
     let mut cmd = Command::new(tesserax_bin);
     cmd.arg("--recipe").arg(tmp_dir.path()).arg("fetch");
     apply_tesserax_env(&mut cmd, paths, None, None, p2p);

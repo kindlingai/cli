@@ -13,7 +13,10 @@ use crate::paths::{InstallMode, Paths};
 pub use crate::proto::ControlInstanceView;
 use crate::proto::{DesiredSettings, InstanceKnobs, LinkPrompt, MachineInventory};
 use crate::proxy::collect_instance_views;
-use crate::recipe::{effective_model_name, is_valid_model_name, validate_knobs, validate_recipe};
+use crate::recipe::{
+    MIN_TESSERAX_JSON_RECIPE, effective_model_name, engine_at_least, is_json_recipe,
+    is_valid_model_name, pick_recipe, validate_knobs, validate_recipe,
+};
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -62,7 +65,12 @@ pub struct AddInstanceRequest {
     pub model_name: String,
     #[serde(default)]
     pub recipe_source: Option<String>,
-    pub recipe_toml: String,
+    /// Null or absent when the request carries only `recipe_json`.
+    #[serde(default)]
+    pub recipe_toml: Option<String>,
+    /// `model.json` text, run instead of the TOML on newer engines.
+    #[serde(default)]
+    pub recipe_json: Option<String>,
     /// Derived from the recipe's `[serve].task` when absent.
     #[serde(default)]
     pub workload: Option<String>,
@@ -457,15 +465,6 @@ async fn handle_control_request(
         };
 
         crate::machine::use_engine(ctx.supervisor.tesserax_bin(), &ctx.paths).await;
-        let validated = match validate_recipe(&add_req.recipe_toml) {
-            Ok(v) => v,
-            Err(err) => {
-                return json_response(
-                    StatusCode::BAD_REQUEST,
-                    &json!({"error": "invalid_recipe", "message": err.to_string()}),
-                );
-            }
-        };
         if let Err(err) = validate_knobs(&add_req.knobs) {
             return json_response(
                 StatusCode::BAD_REQUEST,
@@ -481,9 +480,36 @@ async fn handle_control_request(
                 &json!({"error": "invalid_profile", "message": "profile must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`"}),
             );
         }
+        let recipe_toml = add_req.recipe_toml.unwrap_or_default();
+        let (recipe, run_profile) = pick_recipe(
+            &recipe_toml,
+            add_req.recipe_json.as_deref(),
+            profile.as_deref(),
+            &ctx.tesserax_version,
+        );
+        if is_json_recipe(recipe)
+            && !engine_at_least(&ctx.tesserax_version, MIN_TESSERAX_JSON_RECIPE)
+        {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error": "unsupported_tesserax", "message": format!(
+                    "a JSON recipe needs tesserax {MIN_TESSERAX_JSON_RECIPE} or newer but {} is installed",
+                    ctx.tesserax_version
+                )}),
+            );
+        }
+        let validated = match validate_recipe(recipe) {
+            Ok(v) => v,
+            Err(err) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error": "invalid_recipe", "message": err.to_string()}),
+                );
+            }
+        };
         let workload = match add_req.workload {
             Some(w) => w,
-            None => match recipe_workload(&add_req.recipe_toml, profile.as_deref()) {
+            None => match recipe_workload(recipe, run_profile) {
                 Ok(w) => w,
                 Err(err) => {
                     return json_response(
@@ -493,7 +519,7 @@ async fn handle_control_request(
                 }
             },
         };
-        match validated.check_workload(&workload, profile.as_deref(), false) {
+        match validated.check_workload(&workload, run_profile, false) {
             Ok(true) if !tesserax_supports_live(&ctx.tesserax_version) => {
                 return json_response(
                     StatusCode::BAD_REQUEST,
@@ -571,7 +597,8 @@ async fn handle_control_request(
             workload: workload.clone(),
             profile: profile.clone(),
             gated: add_req.gated,
-            recipe_toml: add_req.recipe_toml.clone(),
+            recipe_toml: recipe_toml.clone(),
+            recipe_json: add_req.recipe_json.clone(),
             budget_bytes: add_req.budget_bytes.unwrap_or(0),
             disk_bytes: add_req.disk_bytes.unwrap_or(0),
             min_tesserax: add_req.min_tesserax.clone(),
@@ -588,7 +615,8 @@ async fn handle_control_request(
             id,
             model_name,
             recipe_source: add_req.recipe_source,
-            recipe_toml: add_req.recipe_toml,
+            recipe_toml,
+            recipe_json: add_req.recipe_json,
             workload,
             profile,
             budget_bytes: add_req.budget_bytes.unwrap_or(0),

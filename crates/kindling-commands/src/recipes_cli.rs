@@ -1,14 +1,18 @@
 use crate::components::COMPONENT_TESSERAX;
 use crate::doctor::format_bytes;
 use crate::guard::{TesseraxSizeOutput, parse_size_json, probe_size};
-use crate::local_state::{sanitize_model_name, synthesize_hf_recipe};
+use crate::local_state::{
+    recipe_as_toml, sanitize_model_name, synthesize_hf_recipe, v2_recipe_json,
+};
 use crate::machine::{
     P2pEnv, V2Chosen, V2Pick, apply_base_env, apply_tesserax_env, p2p_env_from_paths, resolve_v2,
-    v2_recipe_toml,
 };
 use crate::paths::{Paths, write_atomic};
 use crate::proto::InstanceKnobs;
-use crate::recipe::{is_valid_model_name, parse_pinned_hf_parts, validate_recipe};
+use crate::recipe::{
+    is_json_recipe, is_valid_model_name, parse_pinned_hf_parts, pick_recipe, recipe_file_name,
+    validate_recipe,
+};
 use crate::resolve_installed_tesserax_version;
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
@@ -649,14 +653,6 @@ mod validate;
 pub use folder::*;
 use validate::*;
 
-#[derive(Debug, Clone)]
-pub struct ResolvedRecipe {
-    pub model_name: String,
-    pub recipe_source: Option<String>,
-    pub recipe_toml: String,
-    pub min_tesserax: Option<String>,
-}
-
 /// Target: local TOML file, directory, or `owner/repo@<40-hex>`.
 pub fn resolve_recipe_target(
     target: &str,
@@ -669,10 +665,11 @@ pub fn resolve_recipe_target(
 
     let as_path = Path::new(trimmed);
     if as_path.is_file() {
-        let recipe_toml = fs::read_to_string(as_path)
+        let text = fs::read_to_string(as_path)
             .with_context(|| format!("failed to read recipe file {}", as_path.display()))?;
-        let validated = validate_recipe(&recipe_toml)
+        let validated = validate_recipe(&text)
             .map_err(|e| anyhow::anyhow!("invalid recipe {}: {e}", as_path.display()))?;
+        let (recipe_toml, recipe_json) = recipe_texts(text)?;
         let model_name = served_name_override
             .map(str::to_string)
             .or(validated.served_model_name)
@@ -689,6 +686,7 @@ pub fn resolve_recipe_target(
             model_name,
             recipe_source: Some(trimmed.to_string()),
             recipe_toml,
+            recipe_json,
             min_tesserax: None,
         });
     }
@@ -721,16 +719,19 @@ pub fn resolve_recipe_target(
             model_name,
             recipe_source: Some(trimmed.to_string()),
             recipe_toml,
+            recipe_json: None,
             min_tesserax: None,
         });
     }
 
     if parse_pinned_hf_parts(trimmed).is_some() {
-        let (model_name, recipe_toml) = synthesize_hf_recipe(trimmed, served_name_override)?;
+        let (model_name, json) = synthesize_hf_recipe(trimmed, served_name_override)?;
+        let (recipe_toml, recipe_json) = recipe_texts(json)?;
         return Ok(ResolvedRecipe {
             model_name,
             recipe_source: Some(trimmed.to_string()),
             recipe_toml,
+            recipe_json,
             min_tesserax: None,
         });
     }
@@ -752,9 +753,10 @@ pub fn finalize_v2_pick(
         .recipe
         .as_ref()
         .context("engine returned an empty recipe")?;
-    let recipe_toml = v2_recipe_toml(recipe)?;
-    let validated = validate_recipe(&recipe_toml)
+    let json = v2_recipe_json(recipe, &chosen.variant)?;
+    let validated = validate_recipe(&json)
         .map_err(|e| anyhow::anyhow!("invalid resolved v2 recipe `{target}`: {e}"))?;
+    let (recipe_toml, recipe_json) = recipe_texts(json)?;
     // User knobs win over the engine's pick.
     knobs.max_model_len = knobs.max_model_len.or(chosen.max_model_len);
     knobs.slots = knobs.slots.or(chosen.slots);
@@ -770,6 +772,7 @@ pub fn finalize_v2_pick(
         model_name,
         recipe_source: Some(target.to_string()),
         recipe_toml,
+        recipe_json,
         min_tesserax: Some(v2.min_tesserax_for(&chosen.variant)),
     };
     Ok((resolved, chosen))
@@ -911,14 +914,11 @@ pub async fn run_recipe_size(
         resolve_recipe_target(target, None)?
     };
     crate::models_cli::check_p2p_required(&resolved.recipe_toml, p2p.p2p, target)?;
-    fs::write(
-        staged.path().join("recipe.toml"),
-        resolved.recipe_toml.as_bytes(),
-    )?;
+    let version = runtime_tesserax_version(paths, tesserax_bin).await;
+    let (text, run_profile) = resolved.pick(profile.filter(|s| !s.trim().is_empty()), &version);
+    fs::write(staged.path().join(recipe_file_name(text)), text.as_bytes())?;
     cmd.arg("--recipe").arg(staged.path());
-    if !is_v2_target(target)
-        && let Some(p) = profile.filter(|s| !s.trim().is_empty())
-    {
+    if let Some(p) = run_profile {
         cmd.arg("--profile").arg(p);
     }
 

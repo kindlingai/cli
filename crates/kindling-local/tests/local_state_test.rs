@@ -71,11 +71,39 @@ fn toml_round_trips() {
 #[test]
 fn synthesized_recipe_validates() {
     let spec = "kindlingai/demo-model@0123456789abcdef0123456789abcdef01234567";
-    let (name, toml_str) = synthesize_hf_recipe(spec, None).unwrap();
+    let (name, json) = synthesize_hf_recipe(spec, None).unwrap();
     assert_eq!(name, "demo-model");
-    let validated = validate_recipe(&toml_str).unwrap();
+    assert!(json.trim_start().starts_with('{'));
+    let validated = validate_recipe(&json).unwrap();
     assert_eq!(validated.repos, vec!["kindlingai/demo-model".to_string()]);
     assert_eq!(validated.served_model_name.as_deref(), Some("demo-model"));
+    assert_eq!(recipe_workload(&json, None).unwrap(), "llm");
+    let toml = recipe_as_toml(&json).unwrap();
+    assert_eq!(validate_recipe(&toml).unwrap().repos, validated.repos);
+}
+
+#[test]
+fn old_toml_loads() {
+    let (dir, paths) = temp_paths("old-local");
+    let old = r#"
+[[instances]]
+id = "aaaa1111bbbb"
+model_name = "demo"
+recipe_toml = "name = \"demo\"\n[weights]\nhf = \"kindlingai/demo@0123456789abcdef0123456789abcdef01234567\"\n"
+"#;
+    fs::write(paths.local_state_file(), old).unwrap();
+    let cfg = load_local_config(&paths).unwrap().unwrap();
+    assert_eq!(cfg.instances[0].recipe_json, None);
+    let desired = cfg.to_desired_state(64 * GIB, true);
+    assert_eq!(desired.instances[0].recipe_json, None);
+    assert!(!desired.instances[0].recipe_toml.is_empty());
+
+    // JSON beside TOML, and JSON alone, survive a save.
+    let mut both = cfg;
+    both.instances[0].recipe_json = Some("{\"schema\":\"2.0.1\"}".into());
+    save_local_config(&paths, &both).unwrap();
+    assert_eq!(load_local_config(&paths).unwrap().unwrap(), both);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

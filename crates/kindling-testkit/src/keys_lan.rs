@@ -112,6 +112,7 @@ max_model_len = 8192
 slots = 2
 "#
         ),
+        recipe_json: None,
         budget_bytes: 2 * GIB,
         disk_bytes: 1024 * 1024,
         min_tesserax: Some("0.4.21".to_string()),

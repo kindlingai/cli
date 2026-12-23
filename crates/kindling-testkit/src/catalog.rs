@@ -15,6 +15,7 @@ fn sample_instance(id: &str, gated: bool, hf: &str, extra: Option<&str>) -> Desi
         recipe_toml: format!(
             "name = \"test\"\n[weights]\nhf = \"{hf}\"{extra_block}\n[serve]\ntask = \"generate\"\n"
         ),
+        recipe_json: None,
         budget_bytes: 1 << 30,
         disk_bytes: 0,
         min_tesserax: None,
@@ -64,6 +65,7 @@ pub fn magnet_instances() -> ([DesiredInstance; 3], &'static str, String, String
         recipe_toml: format!(
             "name = \"dual\"\n[weights]\nhf = \"kindlingai/dual-model@{rev1}\"\nmagnet = \"{dual_magnet}\"\n[serve]\ntask = \"generate\"\n"
         ),
+        recipe_json: None,
         budget_bytes: 1 << 30,
         disk_bytes: 0,
         min_tesserax: None,
@@ -81,6 +83,7 @@ pub fn magnet_instances() -> ([DesiredInstance; 3], &'static str, String, String
         recipe_toml: format!(
             "name = \"glm-5.3-exlr8\"\n[weights]\nmagnet = \"{p2p_only_magnet}\"\nrevision = \"abc1234\"\n[serve]\ntask = \"generate\"\n"
         ),
+        recipe_json: None,
         budget_bytes: 1 << 30,
         disk_bytes: 0,
         min_tesserax: None,
@@ -98,6 +101,7 @@ pub fn magnet_instances() -> ([DesiredInstance; 3], &'static str, String, String
         recipe_toml: format!(
             "name = \"gated\"\n[weights]\nhf = \"meta-llama/Gated@{rev2}\"\nmagnet = \"{gated_magnet}\"\n[serve]\ntask = \"generate\"\n"
         ),
+        recipe_json: None,
         budget_bytes: 1 << 30,
         disk_bytes: 0,
         min_tesserax: None,

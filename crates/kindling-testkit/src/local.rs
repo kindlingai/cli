@@ -9,6 +9,7 @@ pub fn instance(id: &str, name: &str, workload: &str) -> LocalInstance {
         model_name: name.to_string(),
         recipe_source: None,
         recipe_toml: sample_recipe(name),
+        recipe_json: None,
         workload: workload.to_string(),
         profile: None,
         budget_bytes: 0,

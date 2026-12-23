@@ -765,8 +765,8 @@ pub async fn doctor_model(paths: &Paths, bin: Option<&Path>, id: &str) -> anyhow
             .recipe
             .as_ref()
             .with_context(|| format!("engine returned an empty recipe for `{id}`"))?;
-        let recipe_toml = crate::machine::v2_recipe_toml(recipe)?;
-        crate::recipe::validate_recipe(&recipe_toml)
+        let json = crate::local_state::v2_recipe_json(recipe, &chosen.variant)?;
+        crate::recipe::validate_recipe(&json)
             .map_err(|e| anyhow::anyhow!("invalid resolved v2 recipe `{id}`: {e}"))?;
         Ok::<_, anyhow::Error>(pick)
     };

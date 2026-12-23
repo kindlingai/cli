@@ -317,6 +317,7 @@ pub async fn run_control_with(
                 mentat: supervisor.mentat_status().await,
                 download_inventory: Some(supervisor.download_inventory().await),
                 tune: supervisor.tune_report().await,
+                recipe_json: true,
             };
 
             let resp_res = client

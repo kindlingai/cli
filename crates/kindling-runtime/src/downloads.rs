@@ -59,7 +59,7 @@ pub(crate) fn in_use_revisions<'a>(
 ) -> BTreeSet<Key> {
     let mut set = BTreeSet::new();
     for inst in instances {
-        if let Ok(v) = validate_recipe(&inst.recipe_toml) {
+        if let Ok(v) = validate_recipe(crate::local_state::pinned_recipe(inst)) {
             set.extend(v.pinned_repos);
         }
     }
