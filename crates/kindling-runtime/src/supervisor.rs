@@ -26,7 +26,7 @@ use crate::proto::{
 };
 use crate::recipe::{
     MIN_TESSERAX_JSON_RECIPE, ValidatedRecipe, effective_model_name, engine_at_least,
-    is_json_recipe, is_valid_instance_id, recipe_file_name, validate_knobs,
+    is_json_recipe, is_valid_instance_id, parse_recipe, recipe_file_name, validate_knobs,
     validate_profile_choice, validate_recipe,
 };
 use crate::tune::TuneManager;

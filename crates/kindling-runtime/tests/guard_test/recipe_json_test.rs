@@ -23,6 +23,16 @@ fn json_recipe(name: &str) -> String {
     model_json(&flat, "llm", "default").unwrap()
 }
 
+/// Other JSON bytes of the recipe, maybe with `slots`.
+fn edited(json: &str, slots: Option<u64>) -> String {
+    let mut doc: serde_json::Value = serde_json::from_str(json).unwrap();
+    doc["model"]["title"] = "Another title".into();
+    if let Some(n) = slots {
+        doc["variants"][0]["serve"]["slots"] = n.into();
+    }
+    serde_json::to_string(&doc).unwrap()
+}
+
 fn instance(id: &str, toml: Option<String>, json: Option<String>) -> DesiredInstance {
     DesiredInstance {
         recipe_toml: toml.unwrap_or_default(),
@@ -130,8 +140,19 @@ async fn format_change_keeps_running() {
     );
     assert_eq!(argv(&dir).matches(" serve ").count(), 1);
 
-    // A new JSON text is a real change.
-    let mut changed = instance(id, None, Some(json_recipe("jsonm-2")));
+    // Other JSON bytes, with or without the TOML.
+    let reformatted = edited(&json_recipe("jsonm"), None);
+    let mut same = instance(id, None, Some(reformatted.clone()));
+    same.profile = None;
+    let with_toml = instance(id, Some(toml_recipe("jsonm")), Some(reformatted));
+    for next in [same, with_toml] {
+        sup.apply_desired(desired_state(8 * GIB, vec![next])).await;
+        assert_eq!(sup.statuses().await[0].state, InstanceState::Running);
+    }
+    assert_eq!(argv(&dir).matches(" serve ").count(), 1);
+
+    // Changed `slots` in the JSON alone restart it.
+    let mut changed = instance(id, None, Some(edited(&json_recipe("jsonm"), Some(3))));
     changed.profile = None;
     sup.apply_desired(desired_state(8 * GIB, vec![changed]))
         .await;

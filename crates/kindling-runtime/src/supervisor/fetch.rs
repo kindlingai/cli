@@ -558,7 +558,7 @@ pub(super) enum FetchOutcome {
 
 const MAX_FETCH_LINE_BYTES: usize = 8192;
 
-/// Equal specs, ignoring a recipe stated in one format only.
+/// Equal specs, comparing recipes in a format both state.
 pub(super) fn same_spec(old: &DesiredInstance, new: &DesiredInstance) -> bool {
     if old == new {
         return true;
@@ -568,19 +568,24 @@ pub(super) fn same_spec(old: &DesiredInstance, new: &DesiredInstance) -> bool {
     }
     let ((old_toml, old_json), (new_toml, new_json)) = (texts(old), texts(new));
     let has = |s: &str| !s.trim().is_empty();
-    // The same formats are stated: any difference is real.
-    if (has(old_toml), has(old_json)) == (has(new_toml), has(new_json)) {
+    // JSON bytes may change with Portal: compare what they say.
+    let same_recipe = if has(old_toml) && has(new_toml) {
+        old_toml == new_toml
+    } else if has(old_json) && has(new_json) {
+        matches!((parse_recipe(old_json), parse_recipe(new_json)), (Ok(a), Ok(b)) if a == b)
+    } else {
+        true
+    };
+    if !same_recipe {
         return false;
     }
-    let shared = |a: &str, b: &str| a == b || !has(a) || !has(b);
-    if !shared(old_toml, new_toml) || !shared(old_json, new_json) {
-        return false;
-    }
-    // `profile` goes with the TOML: the JSON has it applied.
     let mut probe = new.clone();
     probe.recipe_toml.clone_from(&old.recipe_toml);
     probe.recipe_json.clone_from(&old.recipe_json);
-    probe.profile.clone_from(&old.profile);
+    // `profile` goes with the TOML: the JSON has it applied.
+    if (has(old_toml), has(old_json)) != (has(new_toml), has(new_json)) {
+        probe.profile.clone_from(&old.profile);
+    }
     probe == *old
 }
 
