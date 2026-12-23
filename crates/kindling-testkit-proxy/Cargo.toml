@@ -1,6 +1,6 @@
 [package]
 name = "kindling-testkit-proxy"
-version = "0.8.4"
+version = "0.8.5"
 edition = "2024"
 description = "Fake upstreams for Kindling proxy and metrics tests"
 license = "MIT OR Apache-2.0"

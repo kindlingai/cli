@@ -1,6 +1,6 @@
 [package]
 name = "kindling-runtime"
-version = "0.8.4"
+version = "0.8.5"
 edition = "2024"
 description = "Workload scheduling, supervision and resource management for Kindling"
 license = "MIT OR Apache-2.0"
