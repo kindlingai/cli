@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.5](https://github.com/kindlingai/cli/compare/v0.8.4...v0.8.5) (2026-12-23)
+
+
+### Features
+
+* **recipes:** accept git recipe addresses ([#197](https://github.com/kindlingai/cli/issues/197)) ([d37e213](https://github.com/kindlingai/cli/commit/d37e213ea0156806cfbe82a62272608b3b2f327d))
+
 ## [0.8.4](https://github.com/kindlingai/cli/compare/v0.8.3...v0.8.4) (2026-12-23)
 
 
