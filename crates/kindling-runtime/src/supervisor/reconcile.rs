@@ -135,8 +135,6 @@ impl Supervisor {
             if self.tune_quiesced.load(Ordering::SeqCst) {
                 self.downloads.set_in_use(desired_in_use);
             } else {
-                let headroom_bytes = self.settings.read().await.headroom_bytes;
-
                 // Track served model name uniqueness among desired instances.
                 let mut seen_names: BTreeSet<String> = BTreeSet::new();
 
@@ -404,7 +402,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Check uncached fetch space before `tesserax size`. See docs/internals.md#daemon-disk-recovery.
+                    // Check uncached fetch space first. See docs/internals.md#daemon-disk-recovery.
                     if let Err(detail) = check_disk_space(
                         &self.paths,
                         &validated.repos,
@@ -440,7 +438,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Write validated recipe.toml atomically (needed by `tesserax size`, `fetch`, `serve`).
+                    // Write validated recipe.toml atomically (needed by `fetch`, `serve`).
                     let recipe_path = self.paths.instance_recipe_file(&inst.instance_id);
                     if let Err(err) = write_atomic(&recipe_path, inst.recipe_toml.as_bytes(), false)
                     {
@@ -464,80 +462,44 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Admission checks (a), (b), (c) before `fetch`.
-                    let active_budget_sum: u64 = {
-                        let map = self.instances.read().await;
-                        map.values()
-                            .filter(|m| m.is_active())
-                            .map(ManagedInstance::effective_budget_bytes)
-                            .fold(0u64, u64::saturating_add)
-                    };
-                    let instance_dir = self.paths.instance_dir(&inst.instance_id);
-                    let mentat_addr = self.mentat_control_addr().await;
-                    let numeric_override = if kindling_local::local_state::is_linked(&self.paths) {
-                        None
-                    } else {
-                        kindling_local::local_state::load_local_config(&self.paths)
-                            .ok()
-                            .flatten()
-                            .and_then(|cfg| {
-                                cfg.instances
-                                    .into_iter()
-                                    .find(|i| i.id == inst.instance_id)
-                                    .and_then(|i| i.numeric_override)
-                            })
-                    };
-                    let p2p = self.p2p_env().await;
-                    let need_bytes = match check_admission(
+                    // Admission before `fetch`. A budget of 0 is unknown.
+                    let need_bytes = (inst.budget_bytes > 0).then_some(inst.budget_bytes);
+                    if let Err(detail) = check_admission(
                         &self.tesserax_bin,
                         &self.paths,
-                        &instance_dir,
-                        &inst.workload,
-                        inst.profile.as_deref(),
-                        &inst.knobs,
-                        numeric_override,
-                        inst.cluster.as_ref(),
-                        mentat_addr.as_deref(),
-                        &self.tesserax_version,
-                        inst.budget_bytes,
-                        active_budget_sum,
-                        headroom_bytes,
-                        self.total_memory_bytes,
-                        p2p,
+                        need_bytes,
+                        self.active_models().await,
                     )
                     .await
                     {
-                        Ok(need) => need,
-                        Err(fail) => {
-                            eprintln!(
-                                "kindling: admission refused for {}: {}",
-                                inst.instance_id, fail
-                            );
-                            append_instance_refusal_log(
-                                &self.paths,
-                                &inst.instance_id,
-                                fail.reason,
-                                &fail.detail,
-                            );
-                            self.record_halted(
-                                &inst.instance_id,
-                                inst.start_seq,
-                                InstanceState::Failed,
-                                fail.reason,
-                                fail.need_bytes,
-                            )
-                            .await;
-                            self.insert_terminal(
-                                inst,
-                                model_name,
-                                InstanceState::Failed,
-                                fail.reason,
-                                fail.need_bytes,
-                            )
-                            .await;
-                            continue;
-                        }
-                    };
+                        eprintln!(
+                            "kindling: admission refused for {}: {}",
+                            inst.instance_id, detail
+                        );
+                        append_instance_refusal_log(
+                            &self.paths,
+                            &inst.instance_id,
+                            InstanceReason::NoFit,
+                            &detail,
+                        );
+                        self.record_halted(
+                            &inst.instance_id,
+                            inst.start_seq,
+                            InstanceState::Failed,
+                            InstanceReason::NoFit,
+                            need_bytes,
+                        )
+                        .await;
+                        self.insert_terminal(
+                            inst,
+                            model_name,
+                            InstanceState::Failed,
+                            InstanceReason::NoFit,
+                            need_bytes,
+                        )
+                        .await;
+                        continue;
+                    }
 
                     let started_order = self.next_start_order.fetch_add(1, Ordering::Relaxed) + 1;
                     let (stop_tx, stop_rx) = watch::channel(None);

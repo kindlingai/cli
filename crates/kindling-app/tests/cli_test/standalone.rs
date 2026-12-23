@@ -199,14 +199,13 @@ pub fn stored_profile(state_dir: &Path) {
     );
     assert!(local.contains("workload = \"embed\""), "{local}");
     assert!(
-        local.contains(&format!("budget_bytes = {}", 8u64 << 30)),
+        local.contains(&format!("memory_limit_bytes = {}", 8u64 << 30)),
         "{local}"
     );
 }
 
 pub fn profile_verbs(log: &Path) {
     for flag in [
-        "--profile fast size",
         "--profile fast fetch",
         "--profile fast serve",
         "--default-reasoning-effort high",
@@ -227,20 +226,6 @@ pub fn check_live(out: std::process::Output, state_dir: &Path, log: &Path) {
         wait_for_log_line(log, " serve"),
         "tesserax serve never started: {:?}",
         fs::read_to_string(log)
-    );
-}
-
-pub fn check_preflight(log: &Path) {
-    let argv = fs::read_to_string(log).unwrap();
-    assert!(
-        argv.lines().any(|l| l.contains("--profile fast size")),
-        "{argv}"
-    );
-    assert!(
-        !argv
-            .lines()
-            .any(|l| l.contains(" serve") || l.contains(" fetch")),
-        "tesserax serve/fetch started despite a failed preflight:\n{argv}"
     );
 }
 

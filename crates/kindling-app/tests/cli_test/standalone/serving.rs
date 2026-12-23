@@ -52,16 +52,18 @@ pub fn serve_resolved(base: &Path, repo: &Path, port: &str, new: &[(&str, &str)]
     assert_eq!(
         recipe_asks(&calls),
         [format!(
-            "--recipe {dir} --variant bit300 --slots 2 recipe --json TESSERA_MEMORY={}",
-            98u64 << 30
+            "--recipe {dir} --variant bit300 --slots 2 recipe --json"
         )]
     );
+    assert!(!calls.contains(" size"), "{calls}");
     assert!(!calls.contains(" serve"), "{calls}");
 }
 
 pub fn check_spawn(daemon_calls: &Path, state_dir: &Path) {
     let spawned = fs::read_to_string(daemon_calls).unwrap();
+    assert!(!spawned.contains(" size"), "{spawned}");
     let serve_line = spawned.lines().find(|l| l.contains(" serve ")).unwrap();
+    assert!(!serve_line.contains("TESSERA_MEMORY"), "{serve_line}");
     for knob in [
         "--max-model-len 32768",
         "--slots 2",
@@ -79,7 +81,8 @@ pub async fn check_stored(state_dir: &Path) -> String {
     let ps = wait_running(state_dir).await;
     assert_eq!(ps["instances"][0]["model_name"], "demo");
     let inst = sole_local_instance(state_dir);
-    assert_eq!(inst.budget_bytes, 98 << 30);
+    assert_eq!(inst.budget_bytes, 2 << 30);
+    assert_eq!(inst.memory_limit_bytes, None);
     assert!(inst.profile.is_none());
     let recipe: toml::Table = inst.recipe_toml.parse().unwrap();
     let serve = recipe["serve"].as_table().unwrap();
@@ -140,13 +143,12 @@ pub async fn replace_kv(
     crate::assert_success(&out, "replace kv");
     let inst = sole_local_instance(state_dir);
     assert_eq!(inst.id, id);
-    assert!(inst.budget_bytes > 0, "must not store zero budget");
     assert_eq!(inst.knobs.kv_cache_tokens, Some(1000));
     wait_running(state_dir).await;
-    // Co-located second model gets positive room rather than being starved.
+    // A second model starts beside the first.
     let (out2, calls2) = run_v2(base, new, &["serve", "demo2", "-d", "--port", port]);
     crate::assert_success(&out2, "co-located demo2");
-    assert!(!calls2.contains("TESSERA_MEMORY=0\n"), "{calls2}");
+    assert!(!calls2.contains("TESSERA_MEMORY"), "{calls2}");
     wait_running_count(state_dir, 2).await;
     crate::assert_success(&stop_cli(state_dir, &["stop", "demo2"]), "stop demo2");
     wait_running(state_dir).await;
@@ -177,15 +179,15 @@ pub async fn check_discrete_daemon(base: &Path, repo: &Path, state_dir: &Path, p
         r.asks[2],
         [format!(
             "--recipe {d2} --slots 2 recipe --json TESSERA_MEMORY={}",
-            14u64 << 30
+            20u64 << 30
         )]
     );
     for msg in &r.stderr_class {
         assert!(msg.contains("class cuda-sm_12x-32g"), "{msg}");
     }
     assert_eq!(
-        (r.demo_override, r.demo2_budget, r.running),
-        (Some(false), 14 << 30, 2)
+        (r.demo_limit, r.demo2_budget, r.running),
+        (Some(18 << 30), 20 << 30, 2)
     );
     assert!(r.oversized_daemon_err.contains("exceeds device memory"));
     assert!(r.oversized_fg_err.contains("exceeds device memory"));

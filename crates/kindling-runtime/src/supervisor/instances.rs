@@ -164,9 +164,8 @@ impl Supervisor {
         let instance_dir = self.paths.instance_dir(&id);
         let log_path = self.paths.instance_log_file(&id);
         let port_path = self.paths.instance_port_file(&id);
-        let effective_budget =
-            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
-        let engine_budget = enforces_engine_memory(&inst.workload).then_some(effective_budget);
+        let memory_limit = self.memory_limit_bytes(&id);
+        let engine_limit = memory_limit.filter(|_| enforces_engine_memory(&inst.workload));
 
         // Step 1: Fetch weights via `tesserax --recipe <dir> fetch`.
         let mut crash_times: VecDeque<Instant> = VecDeque::new();
@@ -194,7 +193,7 @@ impl Supervisor {
                     &log_path,
                     &validated,
                     inst.disk_bytes,
-                    engine_budget,
+                    engine_limit,
                     loader_store.as_deref(),
                     &mut stop_rx,
                 )
@@ -274,7 +273,7 @@ impl Supervisor {
                 instance_command(
                     &self.tesserax_bin,
                     &self.paths,
-                    engine_budget,
+                    engine_limit,
                     loader_store.as_deref(),
                     p2p_env,
                 ),
@@ -323,7 +322,7 @@ impl Supervisor {
                 apply_linux_isolation(
                     &id,
                     pid,
-                    effective_budget,
+                    memory_limit,
                     INSTANCE_OOM_SCORE_ADJ,
                     self.paths.install_mode(),
                 )
@@ -460,15 +459,13 @@ impl Supervisor {
 
         let loader_store = self.loader_store_for_instance(&inst).await;
         let p2p_env = self.p2p_env().await;
-        let effective_budget =
-            need_bytes.map_or(inst.budget_bytes, |need| inst.budget_bytes.max(need));
-        let engine_budget = enforces_engine_memory(&inst.workload).then_some(effective_budget);
+        // Clusters come from Portal. Its budgets are needs, not limits.
         let Some(mut cmd) = prepare_until_stop(
             &mut stop_rx,
             instance_command(
                 &self.tesserax_bin,
                 &self.paths,
-                engine_budget,
+                None,
                 loader_store.as_deref(),
                 p2p_env,
             ),
@@ -554,7 +551,7 @@ impl Supervisor {
             apply_linux_isolation(
                 &id,
                 pid,
-                effective_budget,
+                None,
                 INSTANCE_OOM_SCORE_ADJ,
                 self.paths.install_mode(),
             )

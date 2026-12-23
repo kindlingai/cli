@@ -32,17 +32,18 @@ pub fn enforces_engine_memory(workload: &str) -> bool {
     matches!(workload, "" | "llm" | "live")
 }
 
+/// `memory_limit_bytes` is a limit a person set, never an estimate.
 pub fn apply_tesserax_env(
     cmd: &mut Command,
     paths: &Paths,
-    budget_bytes: Option<u64>,
+    memory_limit_bytes: Option<u64>,
     loader_store: Option<&Path>,
     p2p: P2pEnv,
 ) {
     apply_base_env(cmd.as_std_mut(), paths.root());
     cmd.env("HF_HOME", paths.hf_dir());
     cmd.env("TESSERA_RECIPES", paths.recipes_dir());
-    if let Some(bytes) = budget_bytes {
+    if let Some(bytes) = memory_limit_bytes {
         cmd.env("TESSERA_MEMORY", bytes.to_string());
     } else {
         cmd.env_remove("TESSERA_MEMORY");

@@ -6,7 +6,7 @@ pub(crate) use kindling_testkit::guard::*;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 pub async fn check_capacity(sup: &Supervisor, first_id: &str, second_id: &str) {
@@ -27,32 +27,6 @@ pub async fn check_capacity(sup: &Supervisor, first_id: &str, second_id: &str) {
     );
     assert_eq!(second.state, InstanceState::Failed);
     assert_eq!(second.reason, Some(InstanceReason::NoFit));
-}
-
-pub async fn expect_failure(sup: &Supervisor, reason: InstanceReason) {
-    let statuses = sup.statuses().await;
-    assert_eq!(statuses.len(), 1);
-    assert_eq!(statuses[0].state, InstanceState::Failed);
-    assert_eq!(statuses[0].reason, Some(reason));
-}
-
-pub fn check_budget_log(paths: &Paths) {
-    assert!(
-        !paths.instance_port_file("aaaa11110001").exists(),
-        "tesserax serve must not spawn when admission fails"
-    );
-    assert!(paths.halted_file().exists());
-    let log_path = paths.instance_log_file("aaaa11110001");
-    assert!(
-        log_path.exists(),
-        "budget_exceeded refusal must create instance log"
-    );
-    let log_mode = fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(log_mode, 0o644);
-    let log_text = fs::read_to_string(&log_path).unwrap();
-    assert!(log_text.contains("budget_exceeded"), "log: {log_text}");
-    assert!(log_text.contains("need="), "log: {log_text}");
-    assert!(log_text.contains("budget="), "log: {log_text}");
 }
 
 pub async fn wait_recovery(sup: &Arc<Supervisor>, paths: &Paths) -> bool {
@@ -292,14 +266,6 @@ pub async fn check_timings(sup: &Arc<Supervisor>, paths: &Paths, health: &Path) 
         .collect();
     assert_eq!(phases, ["warming", "compiling"]);
     assert!(timings["port_s"].is_f64() && timings["ready_s"].is_f64());
-}
-
-pub fn check_free_log(paths: &Paths) {
-    let log_path = paths.instance_log_file("aaaa11110002");
-    assert!(log_path.exists(), "no_fit refusal must create instance log");
-    let log_text = fs::read_to_string(&log_path).unwrap();
-    assert!(log_text.contains("no_fit"), "log: {log_text}");
-    assert!(log_text.contains("effective_free="), "log: {log_text}");
 }
 
 pub async fn gated_refusals(sup: &Arc<Supervisor>, paths: &Paths) -> DesiredInstance {

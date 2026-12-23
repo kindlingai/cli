@@ -1,28 +1,20 @@
 use super::*;
 
 #[tokio::test]
-async fn refuses_over_budget() {
-    let (state_dir, paths) = test_paths("fake-need");
+async fn starts_when_alone() {
+    let (state_dir, paths) = test_paths("alone");
 
-    // FAKE_NEED = 5 GiB > budget_bytes (2 GiB).
-    let wrapper = need_wrapper(&state_dir, 5 * GIB);
+    // Declares 200 GiB with 5 free, and `size` is broken.
+    let (wrapper, size_ran) = broken_size(&state_dir);
     let sup = test_supervisor(&paths, wrapper, "0.6.7", 128 * GIB, 500 * GIB);
-    let mut inst = make_instance("aaaa11110001", "too-big", 1, 2 * GIB, GIB, false);
-    inst.knobs = InstanceKnobs::default();
+    let inst = make_instance("aaaa11110001", "big", 1, 200 * GIB, GIB, false);
     sup.apply_desired(desired_state(8 * GIB, vec![inst])).await;
-    expect_failure(&sup, InstanceReason::BudgetExceeded).await;
-    check_budget_log(&paths);
-    cleanup(&sup, &state_dir).await;
-}
-
-#[tokio::test]
-async fn refuses_over_free() {
-    let (state_dir, paths) = test_paths("live-free");
-    let sup = low_memory(&state_dir, &paths);
-    let inst = make_instance("aaaa11110002", "low-free", 1, 4 * GIB, GIB, false);
-    sup.apply_desired(desired_state(8 * GIB, vec![inst])).await;
-    expect_failure(&sup, InstanceReason::NoFit).await;
-    check_free_log(&paths);
+    wait_for_port_file(&paths, "aaaa11110001").await;
+    assert_eq!(sup.statuses().await[0].need_bytes, Some(200 * GIB));
+    assert!(
+        !size_ran.exists(),
+        "the daemon must not run `tesserax size`"
+    );
     cleanup(&sup, &state_dir).await;
 }
 
@@ -35,7 +27,7 @@ async fn concurrent_admit_once() {
     let id = "aaaa22220003";
     let desired = demo_state(id);
 
-    // Socket and watcher can both reach admission before size.
+    // Socket and watcher can both reach admission.
     tokio::join!(
         sup.apply_desired(desired.clone()),
         sup.apply_desired(desired)
@@ -43,7 +35,6 @@ async fn concurrent_admit_once() {
     wait_for_port_file(&paths, id).await;
     sup.stop_all().await;
     let args = fs::read_to_string(log).unwrap();
-    assert_eq!(args.matches(" size ").count(), 1);
     assert_eq!(args.matches(" serve ").count(), 1);
     let _ = fs::remove_dir_all(dir);
 }
@@ -52,12 +43,16 @@ async fn concurrent_admit_once() {
 async fn refuses_second_instance() {
     let (state_dir, paths) = test_paths("budget-sum");
 
-    // 12 GiB budgetable: first 7 fits, second fails.
-    let wrapper = need_wrapper(&state_dir, GIB);
-    let sup = test_supervisor(&paths, wrapper, "0.6.7", 20 * GIB, 500 * GIB);
+    // 5 GiB free: the first 7 starts, the second cannot.
+    let sup = low_memory(&state_dir, &paths);
     admit_pair(&sup, &paths).await;
     check_capacity(&sup, "aaaa22220001", "aaaa22220002").await;
     assert!(!paths.instance_port_file("aaaa22220002").exists());
+    let log = fs::read_to_string(paths.instance_log_file("aaaa22220002")).unwrap();
+    assert!(
+        log.contains("no_fit") && log.contains("needs 7.00 GiB but only 5.00 GiB is free"),
+        "log: {log}"
+    );
     cleanup(&sup, &state_dir).await;
 }
 

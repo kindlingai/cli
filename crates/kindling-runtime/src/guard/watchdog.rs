@@ -109,12 +109,12 @@ pub fn parse_cgroup_v2_path(proc_self_cgroup: &str) -> Option<String> {
     None
 }
 
-/// Post-spawn OOM score and cgroup cap. Returns cgroup to clean.
+/// OOM score, plus a cgroup for a limit. Returns cgroup.
 #[cfg(target_os = "linux")]
 pub(crate) fn apply_linux_isolation(
     instance_id: &str,
     pid: u32,
-    budget_bytes: u64,
+    memory_limit_bytes: Option<u64>,
     oom_score_adj: i32,
     install_mode: InstallMode,
 ) -> Option<PathBuf> {
@@ -128,7 +128,8 @@ pub(crate) fn apply_linux_isolation(
         eprintln!("kindling: warning: failed to write {oom_path}: {err}");
     }
 
-    // 2. System mode: cgroup `memory.max` = budget + 2 GiB.
+    // 2. System mode: cgroup `memory.max` = limit + 2 GiB.
+    let limit_bytes = memory_limit_bytes?;
     if install_mode != InstallMode::System {
         return None;
     }
@@ -187,7 +188,7 @@ pub(crate) fn apply_linux_isolation(
         return None;
     }
 
-    let limit = budget_bytes.saturating_add(kindling_core::guard::CGROUP_EXTRA_BYTES);
+    let limit = limit_bytes.saturating_add(kindling_core::guard::CGROUP_EXTRA_BYTES);
     if let Err(err) = fs::write(child_dir.join("memory.max"), limit.to_string()) {
         eprintln!(
             "kindling: failed to set memory.max on {}: {err}",
@@ -211,7 +212,7 @@ pub(crate) fn apply_linux_isolation(
 pub(crate) fn apply_linux_isolation(
     _instance_id: &str,
     _pid: u32,
-    _budget_bytes: u64,
+    _memory_limit_bytes: Option<u64>,
     _oom_score_adj: i32,
     _install_mode: InstallMode,
 ) -> Option<PathBuf> {

@@ -1,4 +1,6 @@
 use super::*;
+use kindling_local::local_state::{LocalConfig, LocalInstance, save_local_config};
+use kindling_testkit::local::instance;
 
 #[tokio::test]
 async fn metal_watchdog_oom() {
@@ -102,12 +104,32 @@ async fn discrete_zero_headroom() {
 }
 
 #[tokio::test]
-async fn raised_context_budget() {
-    let (state_dir, paths) = test_paths("knob-raised-serve");
-    let (sup, need_bytes, capture_path) = capture_budget(&state_dir, &paths);
-    let inst = long_context();
-    sup.apply_desired(desired_state(2 * GIB, vec![inst])).await;
-    wait_for_port_file(&paths, "dddd11110001").await;
-    check_budget(&sup, need_bytes, &capture_path).await;
-    cleanup(&sup, &state_dir).await;
+async fn only_people_limit_memory() {
+    let id = "dddd11110001";
+    let limit = Some(9 * GIB);
+    // A linked machine ignores a limit left over in local.toml.
+    for (name, memory_limit_bytes, linked, want) in [
+        ("no-limit", None, false, String::new()),
+        ("limit", limit, false, (9 * GIB).to_string()),
+        ("linked", limit, true, String::new()),
+    ] {
+        let (state_dir, paths) = test_paths(name);
+        let mut cfg = LocalConfig::default();
+        cfg.instances.push(LocalInstance {
+            budget_bytes: 14 * GIB,
+            memory_limit_bytes,
+            ..instance(id, "demo", "llm")
+        });
+        save_local_config(&paths, &cfg).unwrap();
+        if linked {
+            fs::write(paths.token_file(), "kdm_linked\n").unwrap();
+        }
+        let sup = capture_memory(&state_dir, &paths);
+        sup.apply_desired(cfg.to_desired_state(128 * GIB, true))
+            .await;
+        wait_for_port_file(&paths, id).await;
+        let served = fs::read_to_string(paths.instance_dir(id).join("serve-memory.txt")).unwrap();
+        assert_eq!(served, want, "{name}");
+        cleanup(&sup, &state_dir).await;
+    }
 }

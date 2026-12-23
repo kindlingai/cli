@@ -4,9 +4,8 @@ Rules and specs that do not map to single lines of code. Source comments point h
 
 ## daemon: disk recovery
 
-An uncached `fetch` requires `disk_bytes` plus 5 GiB free. Check before `tesserax size`
-because it downloads headers to the same filesystem. If `disk_bytes` is zero, the size
-is unknown. An `ENOSPC` error from `tesserax size` then means `DiskFull`, not `NoFit`.
+An uncached `fetch` requires `disk_bytes` plus 5 GiB free. If `disk_bytes` is zero, the size
+is unknown, and only the live check during `fetch` can stop it with `DiskFull`.
 
 Even if writing `desired.json` fails (for example, with `ENOSPC`), the daemon applies the
 desired state. Remote stops, loader teardown and `remove_weights` can free space and
@@ -32,17 +31,19 @@ downloaded revision reuses the files. Nothing here needs the model-loader, a pee
 `tesserax` reads the Hugging Face token from the local `hf_token` file; the token never leaves the
 machine.
 
-## guard: admission checks
+## guard: admission check
 
-All three run before `fetch`.
+The daemon never runs `tesserax size` and never resizes a recipe. Before `fetch`:
 
-- (a) active budgets + new budget + effective headroom <= total device memory.
-- (b) `need` from `tesserax size` <= budget. When a numeric knob is explicitly overridden
-  (`max_model_len`, `slots`, `kv_cache_tokens`) and `need` exceeds the budget, admission instead
-  checks that `need` still fits total device capacity and live free memory, rather than refusing
-  with `BudgetExceeded`.
-- (c) `need` plus headroom fits live free memory, as `tesserax size` does
-  (`tessera/frontend/command/src/size.rs`).
+- Nothing else is active: start the model.
+- Another model is active: refuse with `NoFit` when the declared need (`budget_bytes`) is larger
+  than free memory. The message has both numbers. A need of 0 is unknown and starts.
+
+The watchdog is the safety net: it reads real memory and stops the newest model when it runs low.
+
+A hard limit comes from a person, with `--budget-gb`. It is stored as `memory_limit_bytes` in
+`local.toml` and becomes `TESSERA_MEMORY` and, on a Linux system install, `memory.max` (limit plus
+2 GiB). A Portal budget is a declared need, so a linked machine sets neither.
 
 ### Live free memory
 
@@ -52,18 +53,13 @@ All three run before `fetch`.
 | Shared host memory, Metal | `device_free`, else `host_available` |
 | Discrete GPU | `device_free`, else `device_memory` |
 
-Check (c) differs by backend:
+Two cases do not use that reading alone:
 
+- Another model is still fetching or loading. Its memory is not taken yet, so free memory is at
+  most the device memory less the declared needs of all active models.
 - Metal: `tesserax machine` clamps `device_free_gb` to `host_available_gb`. That omits reclaimable
-  macOS file cache and purgeable pages. `tesserax size` reports Metal's unclamped `device.free`
-  (`recommendedMaxWorkingSetSize - currentAllocatedSize`), which already excludes macOS's OS
-  headroom. So subtract the budgets of already active instances from it, and require only the
-  headroom beyond macOS's built-in reserve.
-- CUDA/ROCm: strict `need + headroom <= effective free`.
-
-On Metal, check (c) reads free memory from `size`. Until `machine` stops clamping that
-reading to host availability, `admission_room` uses device capacity less active budgets
-as a substitute. Switch to the probe once it reports unclamped free memory.
+  macOS file cache and purgeable pages. Device memory less the declared needs stands in for it.
+  Switch to the probe once it reports unclamped free memory.
 
 ### Effective headroom
 
@@ -160,15 +156,11 @@ through a local-directory origin. Opt-in corpus check, for a checkout or a gener
 ## v2 daemon requests
 
 Daemon and foreground `serve` both resolve v2 recipes on unified-memory and discrete-GPU
-machines. When admission leaves the entire device unconstrained (no other active instances,
-zero effective headroom and no tighter `--budget-gb`), `TESSERA_MEMORY` is unset so the engine
-uses its own live free memory and keeps its true machine class. Otherwise, `resolve_v2`
-sets `TESSERA_MEMORY=<bytes>` to cap selection room without altering hardware class.
+machines. `TESSERA_MEMORY` is set for the pick only with `--budget-gb`, at the lower of the budget
+and live free memory. It caps selection room without altering hardware class.
 
-Foreground selection caps explicit `--budget-gb` against live free memory while keeping
-installed capacity. Discrete-GPU admission also checks `ple`/`host_need` from `tesserax size`
-against available host RAM.
+Foreground `serve`, `run` and `bench` run `tesserax size` to print a warning. A large or failed
+estimate never stops a start.
 
-One engine call supplies the recipe, knobs and budget to store. Engine-selected defaults keep
-`numeric_override = Some(false)` so explicit `--budget-gb` ceilings stay enforced. When
-clients cannot write the daemon's recipe cache, they resolve recipes into their own cache.
+One engine call supplies the recipe, knobs and declared need to store. When clients cannot write
+the daemon's recipe cache, they resolve recipes into their own cache.

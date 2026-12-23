@@ -50,7 +50,7 @@ pub(super) async fn cmd_run_model(
             p2p,
         )
         .await?;
-        let (resolved, chosen, _, _) = finalize_v2_pick(&model, &target, &pick, &mut knobs)?;
+        let (resolved, chosen) = finalize_v2_pick(&model, &target, &pick, &mut knobs)?;
         announce_v2(&model, &pick, &chosen);
         resolved
     } else {
@@ -83,7 +83,7 @@ pub(super) async fn cmd_run_model(
     }
 
     let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
-    preflight_fit(
+    warn_fit(
         &tesserax_bin,
         &paths,
         tmp_dir.path(),
@@ -93,7 +93,7 @@ pub(super) async fn cmd_run_model(
         &model,
         p2p,
     )
-    .await?;
+    .await;
 
     let model_name = resolved.model_name;
     let mut cmd = TokioCommand::new(&tesserax_bin);
@@ -420,14 +420,15 @@ pub(super) async fn cmd_serve(
         paths.ensure_layout()?;
     }
 
-    // 0 means auto across daemon and foreground serve.
+    // 0 turns the limit off for daemon and foreground serve.
     let budget_gb = budget_gb.filter(|&g| g > 0);
+    let memory_limit_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
     let p2p = crate::machine::p2p_env_from_paths(&paths, no_p2p, p2p_seed);
 
     // Validation needs the engine first: it names the allowed keys.
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     crate::machine::use_engine(&tesserax_bin, &paths).await;
-    let (resolved, resolved_budget, numeric_override) = if is_v2_target(&model) {
+    let (resolved, need_bytes) = if is_v2_target(&model) {
         if profile.is_some() {
             bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
         }
@@ -440,17 +441,7 @@ pub(super) async fn cmd_serve(
         )
         .await?;
         let ask = (variant.as_deref(), budget_gb);
-        resolve_v2_serve(
-            &tesserax_bin,
-            &paths,
-            &model,
-            target,
-            detach,
-            ask,
-            &mut knobs,
-            p2p,
-        )
-        .await?
+        resolve_v2_serve(&tesserax_bin, &paths, &model, target, ask, &mut knobs, p2p).await?
     } else {
         if variant.is_some() {
             bail!("--variant applies to v2 recipes only, and `{model}` is not one");
@@ -461,11 +452,7 @@ pub(super) async fn cmd_serve(
             validate_budget_gb(&probe, Some(g))?;
         }
         let resolved = resolve_recipe_target(&model, knobs.served_model_name.as_deref())?;
-        (
-            resolved,
-            budget_gb.map(|g| g.saturating_mul(GIB)),
-            budget_gb.map(|_| false),
-        )
+        (resolved, memory_limit_bytes)
     };
     check_p2p_required(&resolved.recipe_toml, p2p.p2p, &model)?;
     require_live_engine(
@@ -478,7 +465,6 @@ pub(super) async fn cmd_serve(
 
     let workload = recipe_workload(&resolved.recipe_toml, profile.as_deref())?;
     if detach {
-        let budget_bytes = resolved_budget;
         if daemon_up || is_socket_reachable(&sock).await {
             let created = client_add_instance(
                 &sock,
@@ -489,12 +475,12 @@ pub(super) async fn cmd_serve(
                     recipe_toml: resolved.recipe_toml.clone(),
                     workload: Some(workload),
                     profile,
-                    budget_bytes,
+                    budget_bytes: need_bytes,
+                    memory_limit_bytes,
                     disk_bytes: None,
                     gated: false,
                     min_tesserax: resolved.min_tesserax.clone(),
                     knobs,
-                    numeric_override,
                     bind: Some(host.clone()),
                     port: Some(port),
                     p2p: no_p2p.then_some(false),
@@ -538,13 +524,13 @@ pub(super) async fn cmd_serve(
             recipe_toml: resolved.recipe_toml.clone(),
             workload,
             profile,
-            budget_bytes: budget_bytes.unwrap_or(0),
+            budget_bytes: need_bytes.unwrap_or(0),
+            memory_limit_bytes,
             disk_bytes: 0,
             gated: false,
             min_tesserax: resolved.min_tesserax.clone(),
             start_seq: 1,
             knobs,
-            numeric_override,
         });
         save_local_config(&paths, &cfg)?;
 
@@ -562,20 +548,19 @@ pub(super) async fn cmd_serve(
 
     // Foreground serve works linked or unlinked, without auth.
     let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
-    let budget_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
 
-    // `serve` fetches weights immediately, so check the fit first.
-    preflight_fit(
+    // `serve` fetches weights immediately, so warn first.
+    warn_fit(
         &tesserax_bin,
         &paths,
         tmp_dir.path(),
         profile.as_deref(),
         &knobs,
-        budget_bytes,
+        memory_limit_bytes,
         &model,
         p2p,
     )
-    .await?;
+    .await;
 
     let mut cmd = TokioCommand::new(&tesserax_bin);
     cmd.arg("--recipe").arg(tmp_dir.path());
@@ -588,8 +573,8 @@ pub(super) async fn cmd_serve(
         .arg("--port")
         .arg(port.to_string());
     append_knob_flags(&mut cmd, &knobs);
-    let engine_budget = budget_bytes.filter(|_| enforces_engine_memory(&workload));
-    apply_tesserax_env(&mut cmd, &paths, engine_budget, None, p2p);
+    let engine_limit = memory_limit_bytes.filter(|_| enforces_engine_memory(&workload));
+    apply_tesserax_env(&mut cmd, &paths, engine_limit, None, p2p);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::inherit());
     cmd.stderr(Stdio::inherit());

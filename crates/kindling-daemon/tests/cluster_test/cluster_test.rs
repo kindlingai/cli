@@ -100,7 +100,7 @@ async fn ws_control_wakes() {
 #[tokio::test]
 async fn heartbeat_during_apply() {
     let (state_dir, paths) = control_paths("slow-apply", "kdm_slow_apply_token\n");
-    delay_size(&paths);
+    delay_machine(&paths);
     let (portal_port, reported, portal_task) = serve_heartbeat().await;
     let (stop_tx, stop_rx) = watch::channel(false);
     let (sup, sync_task, _upd_rx) = start_sync(&paths, fake_tesserax_bin(), portal_port, stop_rx);

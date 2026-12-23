@@ -1,11 +1,11 @@
 use crate::donate::DonateManager;
 use crate::downloads::{DownloadInventory, DownloadManager, in_use_revisions, revisions_cached};
 use crate::guard::{
-    DiskReader, FetchTotals, INSTANCE_OOM_SCORE_ADJ, MIN_TESSERAX_LIVE_VERSION, StatvfsDiskReader,
-    WEIGHTS_SCAN_INTERVAL, append_cluster_flags, append_knob_flags, append_recipe_args,
-    apply_linux_isolation, check_admission, check_disk_space, check_live_disk_space,
-    cleanup_linux_cgroup, dir_size_bytes, is_no_space_error, process_remove_weights,
-    scan_weights_dir, tesserax_supports_live, use_mentat_cluster,
+    ActiveModels, DiskReader, FetchTotals, INSTANCE_OOM_SCORE_ADJ, MIN_TESSERAX_LIVE_VERSION,
+    StatvfsDiskReader, WEIGHTS_SCAN_INTERVAL, append_cluster_flags, append_knob_flags,
+    append_recipe_args, apply_linux_isolation, check_admission, check_disk_space,
+    check_live_disk_space, cleanup_linux_cgroup, dir_size_bytes, is_no_space_error,
+    process_remove_weights, scan_weights_dir, tesserax_supports_live, use_mentat_cluster,
 };
 use crate::loader::LoaderManager;
 #[cfg(windows)]
@@ -149,10 +149,9 @@ impl ManagedInstance {
         )
     }
 
-    fn effective_budget_bytes(&self) -> u64 {
-        self.need_bytes.map_or(self.desired.budget_bytes, |need| {
-            self.desired.budget_bytes.max(need)
-        })
+    /// The declared need, or the engine's reported use if higher.
+    fn declared_bytes(&self) -> u64 {
+        self.desired.budget_bytes.max(self.resident_bytes)
     }
 }
 
@@ -466,8 +465,42 @@ impl Supervisor {
         let map = self.instances.read().await;
         map.values()
             .filter(|m| m.is_active())
-            .map(ManagedInstance::effective_budget_bytes)
+            .map(ManagedInstance::declared_bytes)
             .fold(0u64, u64::saturating_add)
+    }
+
+    /// `None`: nothing else runs.
+    async fn active_models(&self) -> Option<ActiveModels> {
+        let map = self.instances.read().await;
+        map.values()
+            .filter(|m| m.is_active())
+            .map(|m| ActiveModels {
+                declared_bytes: m.declared_bytes(),
+                starting: m.state != InstanceState::Running,
+            })
+            .reduce(|a, b| ActiveModels {
+                declared_bytes: a.declared_bytes.saturating_add(b.declared_bytes),
+                starting: a.starting || b.starting,
+            })
+    }
+
+    /// The person's `--budget-gb`. Portal budgets are estimates, never limits.
+    fn memory_limit_bytes(&self, instance_id: &str) -> Option<u64> {
+        if kindling_local::local_state::is_linked(&self.paths) {
+            return None;
+        }
+        match kindling_local::local_state::load_local_config(&self.paths) {
+            Ok(cfg) => {
+                cfg?.instances
+                    .into_iter()
+                    .find(|i| i.id == instance_id)?
+                    .memory_limit_bytes
+            }
+            Err(err) => {
+                eprintln!("kindling: starting {instance_id} without its memory limit: {err:#}");
+                None
+            }
+        }
     }
 
     pub async fn blocks_donate(&self) -> bool {
@@ -650,7 +683,7 @@ impl Supervisor {
 pub(crate) async fn instance_command(
     bin: &Path,
     paths: &Paths,
-    budget_bytes: Option<u64>,
+    memory_limit_bytes: Option<u64>,
     loader_store: Option<&Path>,
     p2p: P2pEnv,
 ) -> Command {
@@ -661,7 +694,7 @@ pub(crate) async fn instance_command(
         match require_loader_owner(bin, paths.root()).await {
             Ok(verified_bin) => {
                 let mut cmd = Command::new(verified_bin);
-                apply_tesserax_env(&mut cmd, paths, budget_bytes, Some(store), p2p);
+                apply_tesserax_env(&mut cmd, paths, memory_limit_bytes, Some(store), p2p);
                 cmd.env("MODEL_LOADER", crate::loader::LOADER_LOCAL_ADDR);
                 cmd.env("MODEL_LOADER_LOCAL_OWNER", session.owner_id());
                 cmd.env("MODEL_LOADER_LOCAL_TOKEN", session.token);
@@ -676,7 +709,7 @@ pub(crate) async fn instance_command(
     #[cfg(windows)]
     let loader_store = None;
     let mut cmd = Command::new(bin);
-    apply_tesserax_env(&mut cmd, paths, budget_bytes, loader_store, p2p);
+    apply_tesserax_env(&mut cmd, paths, memory_limit_bytes, loader_store, p2p);
     cmd
 }
 

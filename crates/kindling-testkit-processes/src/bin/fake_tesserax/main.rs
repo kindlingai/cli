@@ -85,7 +85,7 @@ fn main() {
         ),
         "machine" => cmd_machine(),
         "recipe" => cmd_recipe(recipe_dir.as_deref(), variant.as_deref(), &args[i + 1..]),
-        "size" => cmd_size(recipe_dir.as_deref()),
+        "size" => cmd_size(),
         "fetch" => cmd_fetch(recipe_dir.as_deref()),
         "tune" => {
             let tune_args = &args[i + 1..];
@@ -110,6 +110,14 @@ fn main() {
 }
 
 fn cmd_machine() {
+    // Sleeps once, after the file named in the marker exists.
+    if let Some(marker) = std::env::var_os("HF_HOME")
+        .map(|d| PathBuf::from(d).join("fake-machine-delay"))
+        .filter(|m| fs::read_to_string(m).is_ok_and(|f| PathBuf::from(f).exists()))
+        && fs::remove_file(marker).is_ok()
+    {
+        std::thread::sleep(Duration::from_secs(4));
+    }
     if let Ok(raw) = std::env::var("FAKE_MACHINE")
         && !raw.trim().is_empty()
     {
@@ -286,27 +294,15 @@ fn cmd_fetch(recipe_dir: Option<&std::path::Path>) {
     }
 }
 
-fn cmd_size(recipe_dir: Option<&std::path::Path>) {
+fn cmd_size() {
     if std::env::var("FAKE_SIZE_FAIL").as_deref() == Ok("1") {
         eprintln!("fake: size failed");
         std::process::exit(1);
-    }
-    // Tests slow `size` with a marker file.
-    if let Some(ms) = recipe_dir
-        .and_then(|d| fs::read_to_string(d.join("fake-size-delay-ms")).ok())
-        .and_then(|s| s.trim().parse().ok())
-    {
-        std::thread::sleep(Duration::from_millis(ms));
     }
     let need: u64 = std::env::var("FAKE_NEED")
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(1024 * 1024 * 1024);
-    // `FAKE_NEED_FROM_MEMORY`: need exactly the budget the daemon gives.
-    let need = match std::env::var("FAKE_NEED_FROM_MEMORY") {
-        Ok(_) => std::env::var("TESSERA_MEMORY").map_or(need, |m| m.parse().unwrap_or(need)),
-        Err(_) => need,
-    };
     let machine: Option<serde_json::Value> = std::env::var("FAKE_MACHINE")
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok());

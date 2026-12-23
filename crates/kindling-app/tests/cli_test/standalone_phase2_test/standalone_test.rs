@@ -106,31 +106,36 @@ fn detached_live_realtime() {
 }
 
 #[test]
-fn foreground_checks_fit() {
+fn foreground_only_warns() {
     let (base, state_dir) = standalone_paths("preflight");
-    let log = base.join("argv.log");
     let recipe_file = base.join("big.toml");
     fs::write(&recipe_file, profiled_recipe("big-model")).unwrap();
-    let serve = |need, extra: &[&str]| serve_command(&recipe_file, &state_dir, &log, need, extra);
 
-    // 200 GiB need, 100 free: refused before serve/fetch.
-    let out = serve(200, &[]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(stderr.contains("needs 200.00 GiB"), "{stderr}");
-    // Over an explicit budget even though the device has room.
-    let out = serve(10, &["--budget-gb", "4"]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(stderr.contains("4.00 GiB budget"), "{stderr}");
-    check_preflight(&log);
-
-    // A fitting recipe then starts `serve` with that profile.
-    let _child = ChildGuard(serve(10, &["--budget-gb", "16"]).spawn().unwrap());
-    assert!(
-        wait_for_log_line(&log, "--profile fast serve"),
-        "serve never started"
-    );
+    // 100 GiB is free. Every case serves, whatever the estimate.
+    let budget = ["--budget-gb", "4"];
+    for (name, need, extra, size_fail, want) in [
+        ("over-free", 200, &[][..], "0", "needs about 200.00 GiB"),
+        ("over-budget", 10, &budget[..], "0", "4.00 GiB budget"),
+        ("broken", 10, &[][..], "1", "could not estimate memory"),
+        ("fits", 10, &[][..], "0", ""),
+    ] {
+        let log = base.join(format!("{name}.log"));
+        let err = base.join(format!("{name}.err"));
+        let _child = ChildGuard(
+            serve_command(&recipe_file, &state_dir, &log, need, extra)
+                .env("FAKE_SIZE_FAIL", size_fail)
+                .stderr(fs::File::create(&err).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(
+            wait_for_log_line(&log, "--profile fast serve"),
+            "{name}: serve never started"
+        );
+        let stderr = fs::read_to_string(&err).unwrap();
+        assert!(stderr.contains(want), "{name}: {stderr}");
+        assert_eq!(stderr.contains("warning:"), !want.is_empty(), "{stderr}");
+    }
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -184,8 +189,7 @@ async fn v2_daemon_serve() {
     let new = [("FAKE_VERSION", "0.8.5")];
     serve_refusals(&base, &new);
     let daemon_calls = base.join("daemon-calls.log");
-    // `size` needs the whole budget. Admission requires leftover headroom.
-    let mut daemon = start_daemon(&state_dir, &daemon_calls, &[("FAKE_NEED_FROM_MEMORY", "1")]);
+    let mut daemon = start_daemon(&state_dir, &daemon_calls, &[]);
     wait_socket(&state_dir, is_socket_reachable).await;
     serve_resolved(&base, &repo, &port, &new);
     let id = check_stored(&state_dir).await;
