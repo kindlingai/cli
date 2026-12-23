@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "kindling"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "kindling-app",
  "kindling-commands",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-app"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-commands"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-components"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-daemon"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-local"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-runtime"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-testkit"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-testkit-processes"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "kindling-testkit-proxy"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "bytes",
  "futures-util",

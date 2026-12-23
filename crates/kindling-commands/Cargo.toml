@@ -1,6 +1,6 @@
 [package]
 name = "kindling-commands"
-version = "0.8.3"
+version = "0.8.4"
 edition = "2024"
 description = "Local control, diagnostics and maintenance commands for Kindling"
 license = "MIT OR Apache-2.0"

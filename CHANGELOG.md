@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.4](https://github.com/kindlingai/cli/compare/v0.8.3...v0.8.4) (2026-12-23)
+
+
+### Features
+
+* **runtime:** start models without a memory estimate ([#195](https://github.com/kindlingai/cli/issues/195)) ([4422a61](https://github.com/kindlingai/cli/commit/4422a61ff91ede52361341b8fca09e65fd5585d9))
+
 ## [0.8.3](https://github.com/kindlingai/cli/compare/v0.8.2...v0.8.3) (2026-12-21)
 
 

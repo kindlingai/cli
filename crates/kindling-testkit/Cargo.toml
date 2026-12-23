@@ -1,6 +1,6 @@
 [package]
 name = "kindling-testkit"
-version = "0.8.3"
+version = "0.8.4"
 edition = "2024"
 description = "Shared helpers for Kindling integration tests"
 license = "MIT OR Apache-2.0"
