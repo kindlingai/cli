@@ -33,7 +33,7 @@ async fn lists_v2_models() {
     )
     .await
     .unwrap();
-    assert_eq!(target.served_name, "kimi-k3.1-pro");
+    assert_eq!(target.served_name.as_deref(), Some("kimi-k3.1-pro"));
     assert!(target.recipe.ends_with("kimi-k3.1-pro"));
 
     let old_err = v2_target(

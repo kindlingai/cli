@@ -296,7 +296,7 @@ pub(super) enum RecipeCommands {
     },
     /// Estimate memory requirements and hardware fit using `tesserax size`.
     Size {
-        /// Recipe ID or local recipe TOML/directory path.
+        /// Recipe ID, TOML/directory path, or `git+<url>#<ref>[:<folder>]`.
         target: String,
         /// Optional recipe profile name.
         #[arg(long)]
@@ -342,7 +342,7 @@ pub(super) enum ModelCommands {
     },
     /// Pre-fetch model weights using `tesserax fetch`.
     Pull {
-        /// Hugging Face repo (`owner/name[@rev]`), recipe ID, or local recipe path.
+        /// HF `owner/name[@rev]`, recipe ID or path, or `git+<url>#<ref>[:<folder>]`.
         target: String,
         /// v2 recipe variant (default: the engine picks).
         #[arg(long)]

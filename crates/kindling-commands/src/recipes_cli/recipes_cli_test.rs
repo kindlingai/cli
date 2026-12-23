@@ -72,8 +72,19 @@ async fn recipes_v2_mock() {
     let local_v2 = v2_target(&paths, &dir_str, (None, None, None), "0.8.5")
         .await
         .unwrap();
-    assert_eq!(local_v2.served_name, "demo");
+    assert_eq!(local_v2.served_name.as_deref(), Some("demo"));
     assert!(Path::new(&local_v2.recipe).join("model.json").is_file());
+
+    let git = "git+https://example.com/r#main:tiny";
+    assert!(is_v2_target(git) && !is_bare_id(git));
+    let got = v2_target(&paths, git, (None, None, None), "0.8.5")
+        .await
+        .unwrap();
+    assert!(got.recipe == git && got.served_name.is_none());
+    for (repo, git_ref) in [(Some("a/b"), None), (None, Some("main"))] {
+        let err = v2_target(&paths, git, (None, repo, git_ref), "0.8.5").await;
+        assert!(err.unwrap_err().to_string().contains("drop --repo"));
+    }
 
     // Local file and pinned HF targets resolve without index.json.
     let local = base.join("local.toml");
@@ -279,13 +290,29 @@ fn v2_checks_and_ids() {
     .unwrap();
     let bad_target = V2Target {
         recipe: "bad".into(),
-        served_name: "bad".into(),
+        served_name: Some("bad".into()),
         min_tesserax: "0.8.4".into(),
         variant_min_tesserax: BTreeMap::new(),
         _staged: None,
     };
     let mut knobs = InstanceKnobs::default();
     assert!(finalize_v2_pick("bad", &bad_target, &pick, &mut knobs).is_err());
+
+    // The resolved recipe names a git address.
+    let git = V2Target {
+        served_name: None,
+        ..bad_target
+    };
+    let mut named = pick.clone();
+    for (serve, want) in [
+        (serde_json::json!({}), "tiny"),
+        (serde_json::json!({"served_model_name": "pretty"}), "pretty"),
+    ] {
+        named.chosen.as_mut().unwrap().recipe =
+            Some(serde_json::json!({"name": "tiny", "weights": {"hf": hf}, "serve": serve}));
+        let (resolved, _) = finalize_v2_pick("git+x", &git, &named, &mut knobs).unwrap();
+        assert_eq!(resolved.model_name, want);
+    }
 
     // temp_recipe_dir cleans up automatically when dropped (RAII, no leak).
     let tmp = temp_recipe_dir("name = \"raii\"\n").unwrap();

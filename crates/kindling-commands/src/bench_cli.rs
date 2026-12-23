@@ -47,7 +47,7 @@ pub const DEFAULT_PYTHON_BIN: &str = "python3";
 
 #[derive(Debug, Clone, Args)]
 pub struct BenchCliArgs {
-    /// Recipe ID, recipe TOML/directory, or pinned HF `owner/name@<sha>`.
+    /// Recipe ID, TOML/directory, `git+<url>#<ref>[:<folder>]`, or HF `owner/name@<sha>`.
     #[arg(conflicts_with = "url")]
     pub target: Option<String>,
     /// Target an already-running OpenAI-compatible endpoint (e.g. `http://127.0.0.1:8080/v1`) without spawning tesserax.

@@ -176,6 +176,11 @@ pub async fn resolve_v2(
     apply_tesserax_env(&mut cmd, paths, room_cap_bytes, None, p2p);
     // Clients use their cache if daemon recipe cache is unwritable.
     cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
+    // The engine runs the user's git to fetch the recipe.
+    let git = recipe.starts_with("git+");
+    if git && let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", path);
+    }
     let output = cmd
         .output()
         .await
@@ -185,6 +190,10 @@ pub async fn resolve_v2(
             "tesserax could not resolve {recipe}: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
+    }
+    // The engine names the commit it read on stderr.
+    if git {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
     }
     serde_json::from_slice(&output.stdout).context("failed to parse tesserax recipe JSON")
 }

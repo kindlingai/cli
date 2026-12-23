@@ -390,9 +390,14 @@ fn local_v2_dir(target: &str) -> Option<PathBuf> {
         .then(|| p.to_path_buf())
 }
 
-/// True for bare model IDs or local `<dir>/model.json` folders.
+/// A git recipe address, which the engine fetches itself.
+fn is_git_recipe(target: &str) -> bool {
+    target.trim().starts_with("git+")
+}
+
+/// True for model IDs, `git+` addresses or local `model.json` folders.
 pub fn is_v2_target(target: &str) -> bool {
-    local_v2_dir(target).is_some() || is_bare_id(target)
+    is_git_recipe(target) || local_v2_dir(target).is_some() || is_bare_id(target)
 }
 
 /// Bare catalog ID: safe slug, not a local recipe.
@@ -446,7 +451,8 @@ async fn v2_recipe_arg(
 #[derive(Debug, Clone)]
 pub struct V2Target {
     pub recipe: String,
-    pub served_name: String,
+    /// `None` takes the name from the resolved recipe.
+    pub served_name: Option<String>,
     pub min_tesserax: String,
     pub variant_min_tesserax: BTreeMap<String, String>,
     _staged: Option<std::sync::Arc<StagedDir>>,
@@ -461,7 +467,7 @@ impl V2Target {
     }
 }
 
-/// Resolves bare model ID or local `<dir>/model.json` folder.
+/// Resolves a model ID, `git+` address or local `model.json` folder.
 pub async fn v2_target(
     paths: &Paths,
     target: &str,
@@ -469,6 +475,23 @@ pub async fn v2_target(
     version: &str,
 ) -> Result<V2Target> {
     let target = target.trim();
+    if is_git_recipe(target) {
+        if repo.is_some() || git_ref.is_some() {
+            bail!(
+                "`{target}` names its own repository: drop --repo and --ref, \
+                 and put the commit, tag or branch after `#`"
+            );
+        }
+        // The engine checks the version gates in the fetched files.
+        check_v2_version(target, &serde_json::Value::Null, version, None)?;
+        return Ok(V2Target {
+            recipe: target.to_string(),
+            served_name: None,
+            min_tesserax: MIN_TESSERAX_V2.to_string(),
+            variant_min_tesserax: BTreeMap::new(),
+            _staged: None,
+        });
+    }
     if let Some(dir) = local_v2_dir(target) {
         let model_file = dir.join("model.json");
         let raw = fs::read_to_string(&model_file)
@@ -492,7 +515,7 @@ pub async fn v2_target(
         .to_string();
         return Ok(V2Target {
             recipe: abs.display().to_string(),
-            served_name,
+            served_name: Some(served_name),
             min_tesserax,
             variant_min_tesserax,
             _staged: None,
@@ -516,7 +539,7 @@ pub async fn v2_target(
     .to_string();
     Ok(V2Target {
         recipe,
-        served_name,
+        served_name: Some(served_name),
         min_tesserax,
         variant_min_tesserax,
         _staged: staged,
@@ -730,7 +753,7 @@ pub fn finalize_v2_pick(
         .as_ref()
         .context("engine returned an empty recipe")?;
     let recipe_toml = v2_recipe_toml(recipe)?;
-    validate_recipe(&recipe_toml)
+    let validated = validate_recipe(&recipe_toml)
         .map_err(|e| anyhow::anyhow!("invalid resolved v2 recipe `{target}`: {e}"))?;
     // User knobs win over the engine's pick.
     knobs.max_model_len = knobs.max_model_len.or(chosen.max_model_len);
@@ -739,7 +762,10 @@ pub fn finalize_v2_pick(
     let model_name = knobs
         .served_model_name
         .clone()
-        .unwrap_or_else(|| v2.served_name.clone());
+        .or_else(|| v2.served_name.clone())
+        .or(validated.served_model_name)
+        .or(validated.name)
+        .with_context(|| format!("recipe `{target}` has no name"))?;
     let resolved = ResolvedRecipe {
         model_name,
         recipe_source: Some(target.to_string()),
