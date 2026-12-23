@@ -82,7 +82,7 @@ fn free_memory_beside_models() {
     assert_eq!((free(&gpu, 1, true), free(&gpu, 30, true)), (22, 0));
     assert_eq!((free(&mac, 10, false), free(&mac, 10, true)), (14, 14));
 
-    // Only `--budget-gb` caps a pick, at min(live free, budget).
+    // `--budget-gb` caps a pick at min(live free, budget).
     let low_free = rtx_3090_probe(8);
     assert_eq!(v2_room(&low_free, Some(16)), Some(8 * GIB));
     assert_eq!(v2_room(&gpu, Some(12)), Some(12 * GIB));

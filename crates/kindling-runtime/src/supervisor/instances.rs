@@ -459,7 +459,7 @@ impl Supervisor {
 
         let loader_store = self.loader_store_for_instance(&inst).await;
         let p2p_env = self.p2p_env().await;
-        // Portal makes clusters, so no person set a limit.
+        // Clusters come from Portal. Its budgets are needs, not limits.
         let Some(mut cmd) = prepare_until_stop(
             &mut stop_rx,
             instance_command(

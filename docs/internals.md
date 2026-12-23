@@ -41,7 +41,7 @@ The daemon never runs `tesserax size` and never resizes a recipe. Before `fetch`
 
 The watchdog is the safety net: it reads real memory and stops the newest model when it runs low.
 
-Only a person sets a hard limit, with `--budget-gb`. It is stored as `memory_limit_bytes` in
+A hard limit comes from a person, with `--budget-gb`. It is stored as `memory_limit_bytes` in
 `local.toml` and becomes `TESSERA_MEMORY` and, on a Linux system install, `memory.max` (limit plus
 2 GiB). A Portal budget is a declared need, so a linked machine sets neither.
 
@@ -57,7 +57,7 @@ Two cases do not use that reading alone:
 
 - Another model is still fetching or loading. Its memory is not taken yet, so free memory is at
   most the device memory less the declared needs of all active models.
-- Metal: `tesserax machine` clamps `device_free_gb` to `host_available_gb`, which omits reclaimable
+- Metal: `tesserax machine` clamps `device_free_gb` to `host_available_gb`. That omits reclaimable
   macOS file cache and purgeable pages. Device memory less the declared needs stands in for it.
   Switch to the probe once it reports unclamped free memory.
 

@@ -420,7 +420,7 @@ pub(super) async fn cmd_serve(
         paths.ensure_layout()?;
     }
 
-    // 0 means no limit across daemon and foreground serve.
+    // 0 turns the limit off for daemon and foreground serve.
     let budget_gb = budget_gb.filter(|&g| g > 0);
     let memory_limit_bytes = budget_gb.map(|g| g.saturating_mul(GIB));
     let p2p = crate::machine::p2p_env_from_paths(&paths, no_p2p, p2p_seed);

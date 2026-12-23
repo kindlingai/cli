@@ -31,7 +31,7 @@ fn toml_round_trips() {
     assert!(!desired.settings.auto_update);
     assert_eq!(desired.instances.len(), 2);
 
-    // inst1 declares no need, so gets none. It preserves min_tesserax.
+    // inst1's need stays unknown (0). It preserves min_tesserax.
     assert_eq!(desired.instances[0].instance_id, "aaaa1111bbbb");
     assert_eq!(desired.instances[0].budget_bytes, 0);
     assert_eq!(desired.instances[0].min_tesserax.as_deref(), Some("0.8.13"));

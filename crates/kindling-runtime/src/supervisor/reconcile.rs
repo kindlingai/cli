@@ -462,7 +462,7 @@ impl Supervisor {
                         continue;
                     }
 
-                    // Admission before `fetch`. A budget of 0 declares no need.
+                    // Admission before `fetch`. A budget of 0 is unknown.
                     let need_bytes = (inst.budget_bytes > 0).then_some(inst.budget_bytes);
                     if let Err(detail) = check_admission(
                         &self.tesserax_bin,
