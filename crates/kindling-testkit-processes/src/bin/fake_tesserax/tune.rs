@@ -269,7 +269,14 @@ pub(super) async fn cmd_tune(recipe_dir: Option<&std::path::Path>, args: &[Strin
         std::process::exit(130);
     }
 
-    let overlay_toml = "[lower]\nshape = [\n  [\"gemm_q4:bm\", 64],\n]\n";
+    // The extension names the format, as in the engine.
+    let json_out = output_path
+        .as_ref()
+        .is_some_and(|p| p.extension().is_some_and(|e| e == "json"));
+    let overlay_toml = match json_out {
+        true => "{\"lower\":{\"shape\":[[\"gemm_q4:bm\",64]]}}",
+        false => "[lower]\nshape = [\n  [\"gemm_q4:bm\", 64],\n]\n",
+    };
     if let Some(ref out_path) = output_path {
         if let Some(parent) = out_path.parent() {
             let _ = fs::create_dir_all(parent);

@@ -296,7 +296,7 @@ pub(super) enum RecipeCommands {
     },
     /// Estimate memory requirements and hardware fit using `tesserax size`.
     Size {
-        /// Recipe ID, TOML/directory path, or `git+<url>#<ref>[:<folder>]`.
+        /// Recipe ID, recipe file or directory, or `git+<url>#<ref>[:<folder>]`.
         target: String,
         /// Optional recipe profile name.
         #[arg(long)]
@@ -320,9 +320,9 @@ pub(super) enum RecipeCommands {
         #[arg(long)]
         tesserax: Option<PathBuf>,
     },
-    /// Validate a recipe TOML file or directory against the allowlist.
+    /// Validate a recipe file or directory against the allowlist.
     Check {
-        /// Path to recipe.toml or a recipe directory.
+        /// Path to recipe.toml, a one-variant model.json, or a recipe directory.
         path: PathBuf,
     },
     /// Benchmark with Realmark (alias for `kindling bench`).

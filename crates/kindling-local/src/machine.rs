@@ -5,7 +5,7 @@ pub use kindling_core::machine::{
     MachineProbe, P2pEnv, V2Chosen, V2Pick, apply_base_env, apply_gpu_env_passthrough,
     detect_backend_from_fs, detect_backend_native, disk_free_bytes, disk_space_bytes,
     fallback_native_probe, gb_to_bytes, get_hostname, host_available_bytes, is_supported_backend,
-    is_supported_gpu_backend, notes_text, parse_machine_json, require_loader_owner, v2_recipe_toml,
+    is_supported_gpu_backend, notes_text, parse_machine_json, require_loader_owner,
 };
 use kindling_core::surface::{EngineSurface, MIN_SURFACE_SCHEMA};
 use std::path::{Path, PathBuf};

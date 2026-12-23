@@ -48,6 +48,8 @@ async fn socket_serves_commands() {
     let profiled = |profile: &str| {
         let mut req = add(Some("dddd1111eeee"), "prof-model");
         req.recipe_toml
+            .as_mut()
+            .unwrap()
             .push_str("\n[profile.fast.serve]\ntask = \"embed\"\n");
         req.profile = Some(profile.into());
         req.budget_bytes = Some(4 * GIB);
@@ -96,6 +98,45 @@ async fn socket_serves_commands() {
         !sock.exists(),
         "control.sock must be cleaned up on shutdown"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn json_recipe_requests() {
+    let (dir, paths) = temp_paths("json-recipe");
+    let (sock, shutdown_tx, server) = start_control(&dir, &paths).await;
+    let toml = sample_recipe("json-llm");
+    let flat = serde_json::to_value(crate::recipe::parse_recipe(&toml).unwrap()).unwrap();
+    let json = crate::recipe::model_json(&flat, "llm", "default").unwrap();
+    let request = |toml: Option<&str>| -> AddInstanceRequest {
+        serde_json::from_value(
+            json!({"id": "jjjj1111kkkk", "model_name": "json-llm", "recipe_toml": toml, "recipe_json": json}),
+        )
+        .unwrap()
+    };
+
+    // Null TOML is valid, but old engines refuse JSON alone.
+    let err = client_add_instance(&sock, &request(None))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("0.8.20"), "{err}");
+    assert!(load_local_config(&paths).unwrap().is_none());
+
+    client_add_instance(&sock, &request(Some(&toml)))
+        .await
+        .unwrap();
+    let inst = load_local_config(&paths)
+        .unwrap()
+        .unwrap()
+        .instances
+        .remove(0);
+    assert_eq!(
+        (inst.recipe_toml.as_str(), inst.recipe_json.as_deref()),
+        (toml.as_str(), Some(json.as_str()))
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = server.await;
     let _ = fs::remove_dir_all(&dir);
 }
 

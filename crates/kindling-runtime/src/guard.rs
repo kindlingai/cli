@@ -502,7 +502,7 @@ pub fn scan_weights_dir(paths: &Paths) -> BTreeMap<String, u64> {
 fn collect_desired_repos(desired_instances: &[DesiredInstance]) -> BTreeSet<String> {
     let mut repos = BTreeSet::new();
     for inst in desired_instances {
-        if let Ok(validated) = validate_recipe(&inst.recipe_toml) {
+        if let Ok(validated) = validate_recipe(crate::local_state::pinned_recipe(inst)) {
             for r in validated.repos {
                 repos.insert(r);
             }

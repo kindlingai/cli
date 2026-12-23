@@ -414,8 +414,7 @@ pub(super) fn check_v2_recipe(path: &Path) -> Result<crate::recipe::ValidatedRec
         apply_v2_sections(&mut flat, base);
         apply_v2_sections(&mut flat, variant);
         for (label, eff) in expand_required(&doc, vname, flat)? {
-            let toml_text = v2_recipe_toml(&serde_json::Value::Object(eff))?;
-            let validated = validate_recipe(&toml_text)
+            let validated = validate_flat(&serde_json::Value::Object(eff))
                 .map_err(|e| anyhow::anyhow!("variant `{label}`: {e}"))?;
             if let Some(acc) = combined.as_mut() {
                 for r in validated.repos {
@@ -828,10 +827,13 @@ impl AsRef<Path> for TempRecipeDir {
     }
 }
 
-/// Writes `recipe_toml` into a private temporary directory removed on drop.
-pub fn temp_recipe_dir(recipe_toml: &str) -> Result<TempRecipeDir> {
+/// Stages `recipe` in a private temporary directory, removed on drop.
+pub fn temp_recipe_dir(recipe: &str) -> Result<TempRecipeDir> {
     let staged = StagedDir::create("run")?;
-    fs::write(staged.path().join("recipe.toml"), recipe_toml.as_bytes())?;
+    fs::write(
+        staged.path().join(recipe_file_name(recipe)),
+        recipe.as_bytes(),
+    )?;
     Ok(TempRecipeDir(staged))
 }
 
@@ -902,4 +904,39 @@ pub async fn resolve_v2_serve(
     let need = (chosen.need_bytes.filter(|&n| n > 0))
         .or(budget_gb.map(|g| g.saturating_mul(crate::proto::GIB)));
     Ok((resolved, need))
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedRecipe {
+    pub model_name: String,
+    pub recipe_source: Option<String>,
+    /// Flat TOML, for engines older than `MIN_TESSERAX_JSON_RECIPE`.
+    pub recipe_toml: String,
+    /// `model.json` text, when the recipe has one.
+    pub recipe_json: Option<String>,
+    pub min_tesserax: Option<String>,
+}
+
+impl ResolvedRecipe {
+    /// The recipe text and profile to stage for `tesserax`.
+    pub fn pick<'a>(
+        &'a self,
+        profile: Option<&'a str>,
+        tesserax: &str,
+    ) -> (&'a str, Option<&'a str>) {
+        pick_recipe(
+            &self.recipe_toml,
+            self.recipe_json.as_deref(),
+            profile,
+            tesserax,
+        )
+    }
+}
+
+/// TOML and JSON texts of a recipe in either format.
+pub(super) fn recipe_texts(text: String) -> Result<(String, Option<String>)> {
+    match is_json_recipe(&text) {
+        true => Ok((recipe_as_toml(&text)?, Some(text))),
+        false => Ok((text, None)),
+    }
 }

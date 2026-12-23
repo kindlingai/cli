@@ -127,7 +127,7 @@ fn collect_instance_candidates(
 
     if let Some(persisted) = load_persisted_desired(paths) {
         for inst in &persisted.desired.instances {
-            let model_name = match validate_recipe(&inst.recipe_toml) {
+            let model_name = match validate_recipe(crate::local_state::pinned_recipe(inst)) {
                 Ok(validated) => effective_model_name(inst, &validated),
                 Err(_) => inst
                     .knobs

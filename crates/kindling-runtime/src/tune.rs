@@ -6,7 +6,10 @@ use crate::metrics::now_epoch_ms;
 use crate::osproc::{kill_pid, terminate_pid};
 use crate::paths::{read_trimmed_secret, write_atomic};
 use crate::proto::{DesiredTuneJob, TuneReport};
-use crate::recipe::{validate_knobs, validate_profile_choice, validate_recipe};
+use crate::recipe::{
+    MIN_TESSERAX_JSON_RECIPE, engine_at_least, is_json_recipe, pick_recipe, recipe_file_name,
+    validate_knobs, validate_profile_choice, validate_recipe,
+};
 use crate::supervisor::{Supervisor, TuneQuiesceGuard, open_truncated_log};
 use crate::ws::{ensure_rustls_provider, pong_timeout, send_ping};
 use futures_util::{SinkExt, StreamExt};

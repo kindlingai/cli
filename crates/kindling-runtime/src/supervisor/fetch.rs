@@ -558,6 +558,32 @@ pub(super) enum FetchOutcome {
 
 const MAX_FETCH_LINE_BYTES: usize = 8192;
 
+/// Equal specs, ignoring a recipe stated in one format only.
+pub(super) fn same_spec(old: &DesiredInstance, new: &DesiredInstance) -> bool {
+    if old == new {
+        return true;
+    }
+    fn texts(i: &DesiredInstance) -> (&str, &str) {
+        (&i.recipe_toml, i.recipe_json.as_deref().unwrap_or_default())
+    }
+    let ((old_toml, old_json), (new_toml, new_json)) = (texts(old), texts(new));
+    let has = |s: &str| !s.trim().is_empty();
+    // The same formats are stated: any difference is real.
+    if (has(old_toml), has(old_json)) == (has(new_toml), has(new_json)) {
+        return false;
+    }
+    let shared = |a: &str, b: &str| a == b || !has(a) || !has(b);
+    if !shared(old_toml, new_toml) || !shared(old_json, new_json) {
+        return false;
+    }
+    // `profile` goes with the TOML: the JSON has it applied.
+    let mut probe = new.clone();
+    probe.recipe_toml.clone_from(&old.recipe_toml);
+    probe.recipe_json.clone_from(&old.recipe_json);
+    probe.profile.clone_from(&old.profile);
+    probe == *old
+}
+
 pub(super) fn differs_in_launch(old: &DesiredInstance, new: &DesiredInstance) -> bool {
     if old.start_seq != new.start_seq {
         return false;

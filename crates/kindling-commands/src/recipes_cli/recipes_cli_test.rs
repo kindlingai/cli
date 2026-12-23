@@ -312,7 +312,18 @@ fn v2_checks_and_ids() {
             Some(serde_json::json!({"name": "tiny", "weights": {"hf": hf}, "serve": serve}));
         let (resolved, _) = finalize_v2_pick("git+x", &git, &named, &mut knobs).unwrap();
         assert_eq!(resolved.model_name, want);
+        // Engines from 0.8.20 stage JSON, older ones TOML.
+        let json = resolved.recipe_json.as_deref().unwrap();
+        assert_eq!(resolved.pick(None, "0.8.20").0, json);
+        assert_eq!(resolved.pick(None, "0.8.19").0, resolved.recipe_toml);
     }
+    let one = base.join("one.json");
+    let recipe = named.chosen.as_ref().unwrap().recipe.as_ref().unwrap();
+    fs::write(&one, v2_recipe_json(recipe, "default").unwrap()).unwrap();
+    assert!(check_recipe_path(&one).is_ok());
+    let resolved = resolve_recipe_target(one.to_str().unwrap(), None).unwrap();
+    let staged = temp_recipe_dir(resolved.pick(None, "0.8.20").0).unwrap();
+    assert!(staged.path().join("model.json").is_file());
 
     // temp_recipe_dir cleans up automatically when dropped (RAII, no leak).
     let tmp = temp_recipe_dir("name = \"raii\"\n").unwrap();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::recipe::recipe_file_name;
 /// Runs `kindling [recipes] bench`, returning the exit code.
 pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
     let validated = validate_args(&args)?;
@@ -71,7 +72,9 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                      install a newer engine with `kindling system components install tesserax`"
                 );
             }
-            let recipe_sha = sha256_hex(resolved.recipe_toml.as_bytes());
+            let (recipe, run_profile) = resolved.pick(args.profile.as_deref(), &runtime_ver);
+            let run_profile = run_profile.map(str::to_owned);
+            let recipe_sha = sha256_hex(recipe.as_bytes());
             tesserax_ver_str = Some(resolve_installed_tesserax_version(
                 &paths,
                 Some(&tesserax_bin),
@@ -87,15 +90,12 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
 
             let recipe_dir = scratch.path().join("recipe");
             fs::create_dir_all(&recipe_dir)?;
-            fs::write(
-                recipe_dir.join("recipe.toml"),
-                resolved.recipe_toml.as_bytes(),
-            )?;
+            fs::write(recipe_dir.join(recipe_file_name(recipe)), recipe.as_bytes())?;
             warn_fit(
                 &tesserax_bin,
                 &paths,
                 &recipe_dir,
-                args.profile.as_deref(),
+                run_profile.as_deref(),
                 &knobs,
                 None,
                 &target,
@@ -120,7 +120,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
 
             let mut cmd = TokioCommand::new(&tesserax_bin);
             cmd.arg("--recipe").arg(&recipe_dir);
-            if let Some(ref p) = args.profile {
+            if let Some(ref p) = run_profile {
                 cmd.arg("--profile").arg(p);
             }
             cmd.arg("serve")

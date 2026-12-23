@@ -128,6 +128,7 @@ pub fn make_instance(
         profile: None,
         gated: false,
         recipe_toml,
+        recipe_json: None,
         budget_bytes: 4 * GIB,
         disk_bytes: 1024 * 1024,
         min_tesserax: Some("0.6.0".to_string()),

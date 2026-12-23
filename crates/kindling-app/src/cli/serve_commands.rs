@@ -20,6 +20,7 @@ pub(super) async fn cmd_run_model(
     let p2p = crate::machine::p2p_env_from_paths(&paths, no_p2p, p2p_seed);
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     crate::machine::use_engine(&tesserax_bin, &paths).await;
+    let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
     let profile = profile.filter(|p| !p.trim().is_empty());
     let variant = variant.filter(|v| !v.trim().is_empty());
 
@@ -32,7 +33,6 @@ pub(super) async fn cmd_run_model(
         if profile.is_some() {
             bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
         }
-        let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
         let target = v2_target(
             &paths,
             &model,
@@ -82,12 +82,14 @@ pub(super) async fn cmd_run_model(
         );
     }
 
-    let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
+    let (text, run_profile) = resolved.pick(profile.as_deref(), &version);
+    let tmp_dir = temp_recipe_dir(text)?;
+    let run_profile = run_profile.map(str::to_owned);
     warn_fit(
         &tesserax_bin,
         &paths,
         tmp_dir.path(),
-        profile.as_deref(),
+        run_profile.as_deref(),
         &knobs,
         None,
         &model,
@@ -98,7 +100,7 @@ pub(super) async fn cmd_run_model(
     let model_name = resolved.model_name;
     let mut cmd = TokioCommand::new(&tesserax_bin);
     cmd.arg("--recipe").arg(tmp_dir.path());
-    if let Some(ref p) = profile {
+    if let Some(ref p) = run_profile {
         cmd.arg("--profile").arg(p);
     }
     cmd.arg("serve")
@@ -428,11 +430,11 @@ pub(super) async fn cmd_serve(
     // Validation needs the engine first: it names the allowed keys.
     let tesserax_bin = ensure_tesserax_bin(&paths, tesserax.as_deref()).await?;
     crate::machine::use_engine(&tesserax_bin, &paths).await;
+    let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
     let (resolved, need_bytes) = if is_v2_target(&model) {
         if profile.is_some() {
             bail!("`{model}` is a v2 recipe: choose weights with --variant, not --profile");
         }
-        let version = runtime_tesserax_version(&paths, &tesserax_bin).await;
         let target = v2_target(
             &paths,
             &model,
@@ -472,7 +474,8 @@ pub(super) async fn cmd_serve(
                     id: None,
                     model_name: resolved.model_name.clone(),
                     recipe_source: resolved.recipe_source.clone(),
-                    recipe_toml: resolved.recipe_toml.clone(),
+                    recipe_toml: Some(resolved.recipe_toml.clone()),
+                    recipe_json: resolved.recipe_json.clone(),
                     workload: Some(workload),
                     profile,
                     budget_bytes: need_bytes,
@@ -522,6 +525,7 @@ pub(super) async fn cmd_serve(
             model_name: resolved.model_name.clone(),
             recipe_source: resolved.recipe_source.clone(),
             recipe_toml: resolved.recipe_toml.clone(),
+            recipe_json: resolved.recipe_json.clone(),
             workload,
             profile,
             budget_bytes: need_bytes.unwrap_or(0),
@@ -547,14 +551,15 @@ pub(super) async fn cmd_serve(
     }
 
     // Foreground serve works linked or unlinked, without auth.
-    let tmp_dir = temp_recipe_dir(&resolved.recipe_toml)?;
+    let (text, run_profile) = resolved.pick(profile.as_deref(), &version);
+    let tmp_dir = temp_recipe_dir(text)?;
 
     // `serve` fetches weights immediately, so warn first.
     warn_fit(
         &tesserax_bin,
         &paths,
         tmp_dir.path(),
-        profile.as_deref(),
+        run_profile,
         &knobs,
         memory_limit_bytes,
         &model,
@@ -564,7 +569,7 @@ pub(super) async fn cmd_serve(
 
     let mut cmd = TokioCommand::new(&tesserax_bin);
     cmd.arg("--recipe").arg(tmp_dir.path());
-    if let Some(ref p) = profile {
+    if let Some(p) = run_profile {
         cmd.arg("--profile").arg(p);
     }
     cmd.arg("serve")

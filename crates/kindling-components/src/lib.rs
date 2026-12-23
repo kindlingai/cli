@@ -6,7 +6,7 @@ pub mod osproc;
 pub mod ws;
 
 use kindling_core::{proto, recipe};
-use kindling_local::{machine, paths};
+use kindling_local::{local_state, machine, paths};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

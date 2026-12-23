@@ -410,6 +410,7 @@ pub fn seed_instance(paths: &Paths) -> (PathBuf, LocalConfig) {
         model_name: "alpha-local".to_string(),
         recipe_source: Some("alpha-1x-rtx5090".to_string()),
         recipe_toml: sample_recipe("alpha-local"),
+        recipe_json: None,
         workload: "llm".to_string(),
         profile: None,
         budget_bytes: 0,

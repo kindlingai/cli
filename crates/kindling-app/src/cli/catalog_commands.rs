@@ -109,12 +109,16 @@ pub(super) async fn cmd_recipes(action: RecipeCommands) -> Result<()> {
                 let toml_text = fs::read_to_string(&target)
                     .with_context(|| format!("failed to read {}", target.display()))?;
                 if json_out {
-                    let parsed: Option<toml::Value> = toml::from_str(&toml_text).ok();
+                    let parsed = parse_recipe(&toml_text).ok();
+                    let key = match is_json_recipe(&toml_text) {
+                        true => "recipe_json",
+                        false => "recipe_toml",
+                    };
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({
                             "path": target,
-                            "recipe_toml": toml_text,
+                            key: toml_text,
                             "parsed": parsed,
                         }))?
                     );

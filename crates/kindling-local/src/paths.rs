@@ -268,10 +268,6 @@ impl Paths {
         self.tune_dir().join(run_id)
     }
 
-    pub fn tune_recipe_file(&self, run_id: &str) -> PathBuf {
-        self.tune_run_dir(run_id).join("recipe.toml")
-    }
-
     pub fn tune_overlay_file(&self, run_id: &str) -> PathBuf {
         self.tune_run_dir(run_id).join("overlay.toml")
     }

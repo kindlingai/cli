@@ -25,7 +25,10 @@ pub struct AdoptLocalInstance {
     pub catalog_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_source: Option<String>,
+    #[serde(default)]
     pub recipe_toml: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_json: Option<String>,
     pub workload: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
@@ -43,6 +46,7 @@ impl From<&LocalInstance> for AdoptLocalInstance {
             catalog_id: inst.recipe_source.clone(),
             recipe_source: inst.recipe_source.clone(),
             recipe_toml: inst.recipe_toml.clone(),
+            recipe_json: inst.recipe_json.clone(),
             workload: inst.workload.clone(),
             profile: inst.profile.clone(),
             budget_bytes: inst.budget_bytes,

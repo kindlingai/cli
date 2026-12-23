@@ -75,7 +75,8 @@ use crate::proto::{
 };
 use crate::proxy::{IdleTracker, daemon_proxy_context, run_proxy, with_donate};
 use crate::recipe::{
-    LIVE_WORKLOAD, is_valid_model_name, parse_knobs, validate_knobs, validate_recipe,
+    LIVE_WORKLOAD, is_json_recipe, is_valid_model_name, parse_knobs, parse_recipe, validate_knobs,
+    validate_recipe,
 };
 use crate::recipes_cli::{
     ListFilters, announce_v2, check_recipe_path, fetch_index_v2, fetch_recipe_folder,

@@ -13,7 +13,7 @@ It supervises local inference processes, exposes an OpenAI-compatible HTTP proxy
 | `kindling status` (`ps`) | Show daemon status and active model instances. |
 | `kindling stop [target\|--all]` | Stop one or all running model instances. |
 | `kindling logs [target] [-n N] [-f]` | Show or follow daemon and model instance logs. |
-| `kindling recipes check <path>` | Validate a recipe TOML file or directory against the daemon allowlist. |
+| `kindling recipes check <path>` | Validate a recipe file (TOML or `model.json`) or directory against the daemon allowlist. |
 | `kindling models hf-token set` | Store a Hugging Face token (masked interactive prompt or piped stdin) at mode `0600`. |
 | `kindling models pull <target>` | Pre-fetch model weights (`--no-p2p` disables peer-to-peer downloads; `--p2p-seed` opts in to seeding). |
 | `kindling auth login` | Sign in to your Kindling account. Use `--device` for a device code. |

@@ -99,6 +99,22 @@ instance.
 With that empty selection, `model-loader` serves only on-demand requests. Otherwise
 it eagerly mirrors every repository in `catalog.toml`.
 
+## recipe: formats
+
+Desired state carries a recipe as `recipe_toml`, `recipe_json` (one-variant `model.json` text, with a TOML
+`[profile]` already applied) or both. The daemon, which sends `recipe_json: true` in `/sync`, takes
+the text and profile from `kindling_core::recipe::pick_recipe` for the installed tesserax: JSON from
+0.8.20 on, which keeps a stated KV size, TOML before. The JSON-only instance on an older engine
+fails as `unsupported_tesserax`. The chosen text goes to `<instance dir>/model.json` or `recipe.toml`,
+and the other file is removed, because tesserax reads `recipe.toml` first. `--profile` is passed for TOML only.
+
+A running instance never restarts because a recipe moved between formats (`same_spec` in
+`supervisor/fetch.rs`): a format stated on one side only does not differ from the other. A changed text
+in a format both sides state, or a changed `start_seq`, restarts it. Tune jobs pick the same way,
+ask `tesserax tune` for `overlay.json` when the job has `recipe_json`, and post its text as
+`overlay_json`. Local instances (`local.toml`, the control socket, link adoption) keep both texts, so an
+engine rollback still has the TOML.
+
 ## recipe: serve values
 
 A shared recipe may set `[serve].key` only if the key is in Tessera's `REMOTE_ALLOW` or

@@ -57,7 +57,7 @@ pub(super) struct LaunchArgs {
 pub(super) enum Commands {
     /// Run interactively/one-shot, or start daemon (service mode, no model).
     Run {
-        /// Recipe ID, TOML/directory, `git+<url>#<ref>[:<folder>]`, or HF `owner/name@<sha>`.
+        /// Recipe ID, recipe file or directory, `git+<url>#<ref>[:<folder>]`, or HF `owner/name@<sha>`.
         model: Option<String>,
         /// Optional one-shot prompt (omit for interactive chat or foreground serving).
         prompt: Option<String>,
@@ -86,7 +86,7 @@ pub(super) enum Commands {
     },
     /// Serve an OpenAI-compatible HTTP API, foreground or detached via daemon.
     Serve {
-        /// Recipe ID, TOML/directory, `git+<url>#<ref>[:<folder>]`, or HF `owner/name@<sha>`.
+        /// Recipe ID, recipe file or directory, `git+<url>#<ref>[:<folder>]`, or HF `owner/name@<sha>`.
         model: String,
         /// Run detached via the local daemon (`local.toml`/`control.sock`).
         #[arg(short = 'd', long = "detach")]

@@ -118,7 +118,7 @@ impl TuneManager {
 
     async fn run_job(
         self: Arc<Self>,
-        job: DesiredTuneJob,
+        mut job: DesiredTuneJob,
         cancel_tx: watch::Sender<bool>,
         mut cancel_rx: watch::Receiver<bool>,
     ) {
@@ -164,10 +164,31 @@ impl TuneManager {
             return;
         }
 
-        let validated = match validate_recipe(&job.recipe_toml) {
+        let version = self.supervisor.tesserax_version();
+        let (recipe, profile) = {
+            let (recipe, profile) = pick_recipe(
+                &job.recipe_toml,
+                job.recipe_json.as_deref(),
+                job.profile.as_deref(),
+                version,
+            );
+            (recipe.to_owned(), profile.map(str::to_owned))
+        };
+        job.profile = profile;
+        let json_job = is_json_recipe(&recipe);
+        if json_job && !engine_at_least(version, MIN_TESSERAX_JSON_RECIPE) {
+            let msg = format!(
+                "a JSON recipe needs tesserax {MIN_TESSERAX_JSON_RECIPE} or newer, installed {version}"
+            );
+            eprintln!("kindling: tune {run_id}: {msg}");
+            self.report_early_failure(&run_id, finish_url.as_deref(), &token, started_at, msg)
+                .await;
+            return;
+        }
+        let validated = match validate_recipe(&recipe) {
             Ok(v) => v,
             Err(err) => {
-                let msg = format!("invalid recipe_toml: {err}");
+                let msg = format!("invalid recipe: {err}");
                 eprintln!("kindling: tune {run_id}: {msg}");
                 self.report_early_failure(&run_id, finish_url.as_deref(), &token, started_at, msg)
                     .await;
@@ -193,13 +214,16 @@ impl TuneManager {
         }
 
         let tune_dir = paths.tune_run_dir(&run_id);
-        let recipe_path = paths.tune_recipe_file(&run_id);
-        let overlay_path = paths.tune_overlay_file(&run_id);
+        let recipe_path = tune_dir.join(recipe_file_name(&recipe));
+        // The engine writes the format the extension names.
+        let overlay_path = paths
+            .tune_overlay_file(&run_id)
+            .with_extension(if json_job { "json" } else { "toml" });
         let journal_path = paths.tune_journal_file(&run_id);
         let log_path = paths.tune_log_file(&run_id);
 
-        if let Err(err) = write_atomic(&recipe_path, job.recipe_toml.as_bytes(), false) {
-            let msg = format!("failed to write tune recipe.toml: {err}");
+        if let Err(err) = write_atomic(&recipe_path, recipe.as_bytes(), false) {
+            let msg = format!("failed to write tune recipe: {err}");
             eprintln!("kindling: tune {run_id}: {msg}");
             self.report_early_failure(&run_id, finish_url.as_deref(), &token, started_at, msg)
                 .await;
@@ -499,8 +523,17 @@ impl TuneManager {
         let payload = if is_cancelled {
             cancelled_payload(started_at, &collector)
         } else if exit_status.is_some_and(|s| s.success()) {
-            let overlay_toml =
-                read_non_empty_file(&overlay_path).or_else(|| collector.saved_text.clone());
+            let saved = read_non_empty_file(&overlay_path).or_else(|| collector.saved_text.clone());
+            // JSON jobs post the text unchanged, and Portal reads both.
+            let (overlay_toml, overlay_json) = match json_job {
+                true => (
+                    None,
+                    saved
+                        .map(Value::String)
+                        .or_else(|| collector.overlay_json.clone()),
+                ),
+                false => (saved, collector.overlay_json.clone()),
+            };
             FinishPayload {
                 status: "completed".to_string(),
                 verdict: collector.verdict.clone(),
@@ -515,7 +548,7 @@ impl TuneManager {
                 schema_hash: collector.schema_hash.clone(),
                 chip: collector.chip.clone(),
                 overlay_toml,
-                overlay_json: collector.overlay_json.clone(),
+                overlay_json,
                 duration_s,
                 error_message: None,
             }
