@@ -1,9 +1,13 @@
 use super::*;
-pub fn delay_size(paths: &Paths) {
-    // The fake engine sleeps in `size`, inside admission.
-    let inst_dir = paths.instance_dir("slow00000001");
-    fs::create_dir_all(&inst_dir).unwrap();
-    fs::write(inst_dir.join("fake-size-delay-ms"), "4000").unwrap();
+pub fn delay_machine(paths: &Paths) {
+    // `machine` sleeps once: in admission of the second model.
+    let recipe = paths.instance_recipe_file("slow00000002");
+    fs::create_dir_all(paths.hf_dir()).unwrap();
+    fs::write(
+        paths.hf_dir().join("fake-machine-delay"),
+        recipe.to_str().unwrap(),
+    )
+    .unwrap();
 }
 
 pub async fn serve_heartbeat() -> (u16, Arc<Mutex<Vec<u64>>>, tokio::task::JoinHandle<()>) {
@@ -23,7 +27,10 @@ pub async fn serve_heartbeat() -> (u16, Arc<Mutex<Vec<u64>>>, tokio::task::JoinH
                         reported.lock().await.push(parsed.applied_generation);
                         // Like the portal: resend until reported applied.
                         let desired = (parsed.applied_generation == 0).then(|| DesiredState {
-                            instances: vec![make_instance("slow00000001", "slow-model", 1, None)],
+                            instances: vec![
+                                make_instance("slow00000001", "first-model", 1, None),
+                                make_instance("slow00000002", "slow-model", 1, None),
+                            ],
                             ..Default::default()
                         });
                         let resp = SyncResponse {

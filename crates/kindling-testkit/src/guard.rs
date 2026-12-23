@@ -2,7 +2,7 @@ use crate::{fake_tesserax_bin, temp_state_dir};
 use kindling_core::machine::parse_machine_json;
 use kindling_core::metrics::MetricsStore;
 use kindling_core::proto::{
-    DesiredInstance, DesiredSettings, DesiredState, InstanceKnobs, default_headroom_bytes,
+    DesiredInstance, DesiredSettings, DesiredState, default_headroom_bytes,
 };
 use kindling_local::paths::{InstallMode, Paths};
 use kindling_runtime::guard::{DiskReader, GIB, MemoryReader, run_watchdog_with_interval};
@@ -229,12 +229,9 @@ pub fn start_watchdog(
 }
 
 pub fn low_memory(state_dir: &Path, paths: &Paths) -> Arc<Supervisor> {
-    // need 2 + headroom 8 exceeds 5 GiB free.
-    let need_str = (2 * GIB).to_string();
     let wrapper = fake_tesserax_wrapper(
         state_dir,
         &[
-            ("FAKE_NEED", &need_str),
             ("FAKE_DEVICE_FREE_GB", "5.0"),
             ("FAKE_HOST_AVAILABLE_GB", "5.0"),
         ],
@@ -354,16 +351,16 @@ pub async fn load_warming(state_dir: &Path, paths: &Paths) -> (Arc<Supervisor>, 
     (sup, health)
 }
 
-pub fn full_disk(state_dir: &Path) -> (PathBuf, PathBuf) {
-    // Fake tesserax logs `size` calls and fails with ENOSPC.
+pub fn broken_size(state_dir: &Path) -> (PathBuf, PathBuf) {
+    // 5 GiB free. Logs `size` calls and fails them.
     let size_ran = state_dir.join("size-ran");
-    let wrapper = state_dir.join("enospc-tesserax");
+    let wrapper = state_dir.join("broken-size-tesserax");
     let script = format!(
         "#!/bin/sh\n\
+export FAKE_DEVICE_FREE_GB=5.0 FAKE_HOST_AVAILABLE_GB=5.0\n\
 for arg in \"$@\"; do\n\
   if [ \"$arg\" = \"size\" ]; then\n\
     touch \"{}\"\n\
-    echo \"error: No space left on device (os error 28)\" >&2\n\
     exit 1\n\
   fi\n\
 done\n\

@@ -1,6 +1,6 @@
 mod cluster;
 use crate::cluster::control::{
-    check_disconnect, check_poke, delay_size, serve_control, serve_heartbeat, wait_applied,
+    check_disconnect, check_poke, delay_machine, serve_control, serve_heartbeat, wait_applied,
 };
 use crate::cluster::routing::{
     check_attribution, check_foreign, check_forwarded, check_models, check_no_cors,

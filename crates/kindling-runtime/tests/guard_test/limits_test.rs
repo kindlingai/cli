@@ -1,10 +1,9 @@
 use kindling_core::machine::parse_machine_json;
 use kindling_core::proto::default_headroom_bytes;
 use kindling_runtime::guard::{
-    GIB, LiveFetchSample, METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES, TesseraxSizeDevice,
-    TesseraxSizeOutput, effective_free_bytes, effective_headroom_bytes, fits_live_free,
-    is_valid_weight_repo, live_free_fits, parse_cgroup_v2_path, parse_fetch_progress_line,
-    watchdog_threshold_bytes,
+    GIB, LiveFetchSample, METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES, effective_free_bytes,
+    effective_headroom_bytes, is_valid_weight_repo, parse_cgroup_v2_path,
+    parse_fetch_progress_line, watchdog_threshold_bytes,
 };
 
 #[test]
@@ -16,8 +15,6 @@ fn free_memory() {
     )
     .unwrap();
     assert_eq!(effective_free_bytes(&cuda_shared), 60 * GIB);
-    assert!(live_free_fits(50 * GIB, 8 * GIB, &cuda_shared));
-    assert!(!live_free_fits(55 * GIB, 8 * GIB, &cuda_shared));
 
     // Metal with null device_free_gb falls back to host_available_bytes.
     let metal_null = parse_machine_json(
@@ -102,24 +99,6 @@ fn metal_reserve() {
     )
     .unwrap();
     assert_eq!(effective_headroom_bytes(4 * GIB, &mac_16gb), 0);
-    let mac_16gb_size = TesseraxSizeOutput {
-        need: 11_132_104_192, // 10.37 GiB
-        ple: 0,
-        host_need: 0,
-        fits: true,
-        headroom: 350_000_000,
-        device: TesseraxSizeDevice {
-            backend: "metal".to_string(),
-            integrated: true,
-            total: 11_489_037_517,
-            free: Some(11_489_037_517),
-        },
-        host: Default::default(),
-    };
-    let (fits_16, _, eff_hr_16) =
-        fits_live_free(mac_16gb_size.need, 4 * GIB, 0, &mac_16gb_size, &mac_16gb);
-    assert!(fits_16);
-    assert_eq!(eff_hr_16, 0);
 }
 
 #[test]

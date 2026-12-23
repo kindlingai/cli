@@ -110,7 +110,7 @@ pub fn run_foreground_v2(base: &Path, repo: &Path) -> Vec<(String, String, Strin
 pub struct DiscreteReport {
     pub asks: [Vec<String>; 3],
     pub stderr_class: [String; 2],
-    pub demo_override: Option<bool>,
+    pub demo_limit: Option<u64>,
     pub demo2_budget: u64,
     pub running: usize,
     pub oversized_daemon_err: String,
@@ -135,10 +135,7 @@ pub async fn run_discrete_daemon(
     let _daemon = start_daemon(
         state_dir,
         &base.join("discrete-daemon.log"),
-        &[
-            ("FAKE_MACHINE", discrete.as_str()),
-            ("FAKE_NEED_FROM_MEMORY", "1"),
-        ],
+        &[("FAKE_MACHINE", discrete.as_str())],
     );
     wait_socket(state_dir, is_socket_reachable).await;
 
@@ -150,16 +147,16 @@ pub async fn run_discrete_daemon(
     assert!(!ofg.status.success());
     let oversized_fg_err = String::from_utf8_lossy(&ofg.stderr).into_owned();
 
-    // Foreground preflight rejects discrete PLE exceeding host RAM.
+    // Discrete PLE exceeding host RAM warns and still serves.
     let ple_env = [
         ("FAKE_VERSION", "0.8.5"),
         ("FAKE_MACHINE", discrete.as_str()),
         ("FAKE_SIZE_PLE", "75161927680"),
     ];
-    let (ple_out, ple_calls) = run_v2(base, &ple_env, &["serve", "demo", "--port", port]);
-    assert!(!ple_out.status.success());
-    assert!(!ple_calls.contains(" serve"), "{ple_calls}");
+    let (ple_out, ple_calls) = run_v2(base, &ple_env, &["run", "demo", "hi"]);
     let ple_fg_err = String::from_utf8_lossy(&ple_out.stderr).into_owned();
+    assert!(ple_out.status.success(), "{ple_fg_err}");
+    assert!(ple_calls.contains(" serve"), "{ple_calls}");
 
     // Unconstrained first serve keeps class without TESSERA_MEMORY.
     let (o1, c1) = run_v2(base, &env, &["serve", "demo", "-d", "--port", port]);
@@ -170,7 +167,7 @@ pub async fn run_discrete_daemon(
     );
     wait_running_count(state_dir, 1).await;
 
-    // Budgeted serve keeps class via TESSERA_MEMORY and clears numeric_override.
+    // Budgeted serve keeps class via TESSERA_MEMORY and stores the limit.
     let s2 = [
         "serve",
         "demo",
@@ -190,9 +187,9 @@ pub async fn run_discrete_daemon(
     );
     let stderr1 = String::from_utf8_lossy(&o2.stderr).into_owned();
     wait_running_count(state_dir, 1).await;
-    let demo_override = sole_local_instance(state_dir).numeric_override;
+    let demo_limit = sole_local_instance(state_dir).memory_limit_bytes;
 
-    // Second model clamps --budget-gb 20 to remaining 14 GiB.
+    // Another model does not shrink the second one's --budget-gb.
     let s3 = [
         "serve",
         "demo2",
@@ -268,7 +265,7 @@ pub async fn run_discrete_daemon(
     DiscreteReport {
         asks: [asks(&c1), asks(&c2), asks(&c3)],
         stderr_class: [stderr1, stderr2],
-        demo_override,
+        demo_limit,
         demo2_budget,
         running,
         oversized_daemon_err,
@@ -466,18 +463,17 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
     );
     request_daemon_stop(&np_state);
     let np_d_calls = fs::read_to_string(&np_log).unwrap_or_default();
-    for sub in [" recipe --json", " size"] {
-        let line = np_d_calls
-            .lines()
-            .find(|l| l.contains(sub))
-            .unwrap_or_else(|| panic!("missing {sub} in {np_d_calls}"));
-        assert!(line.contains("TESSERA_NO_P2P=1"), "{line}");
-    }
+    let line = np_d_calls
+        .lines()
+        .find(|l| l.contains(" recipe --json"))
+        .unwrap_or_else(|| panic!("missing recipe in {np_d_calls}"));
+    assert!(line.contains("TESSERA_NO_P2P=1"), "{line}");
 
-    // Zero need with failed measurement never persists zero budget.
+    // No declared need and a broken `tesserax size` still serve.
     let zero_state = base.join("zero-state");
+    let zero_port = pick_free_port().to_string();
     let zero_out = Command::new(kindling_bin())
-        .args(["serve", "demo", "-d", "--state-dir"])
+        .args(["serve", "demo", "-d", "--port", &zero_port, "--state-dir"])
         .arg(&zero_state)
         .env("KINDLING_TESSERAX_BIN", fake_tesserax_bin())
         .env("KINDLING_RECIPES_REPO", base.join("repo"))
@@ -486,8 +482,13 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
         .env("FAKE_SIZE_FAIL", "1")
         .output()
         .unwrap();
-    assert!(!zero_out.status.success());
-    assert!(!zero_state.join("local.toml").exists());
+    assert!(
+        zero_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&zero_out.stderr)
+    );
+    assert_eq!(sole_local_instance(&zero_state).budget_bytes, 0);
+    request_daemon_stop(&zero_state);
 
     // Zero available room rejects --budget-gb before persisting config.
     let no_room_state = base.join("noroom-state");
@@ -579,21 +580,12 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
     assert!(off_dir.join("model.json").is_file());
     assert!(off_dir.join("overlays.json").is_file());
 
-    // `bench` enforces preflight_fit before serving v2 recipes.
+    // `bench` only warns about a big estimate.
     let big = [new[0], ("FAKE_NEED", "214748364800")];
-    let (bout, bcalls) = run_v2(
-        base,
-        &big,
-        &["bench", "demo", "--variant", "bit300", "--probe-only"],
-    );
-    assert!(!bout.status.success());
-    assert!(!bcalls.contains(" serve"), "{bcalls}");
-
-    // `bench` preserves chosen variant in report JSON.
     let mock_rm = crate::bench::write_mock_realmark(base);
     let (bok, _) = run_v2(
         base,
-        new,
+        &big,
         &[
             "bench",
             "demo",
@@ -610,6 +602,7 @@ pub fn run_parity_checks(base: &Path, new: &[(&str, &str)]) {
         "{}",
         String::from_utf8_lossy(&bok.stderr)
     );
+    assert!(String::from_utf8_lossy(&bok.stderr).contains("needs about 200.00 GiB"));
     let report: Value = serde_json::from_slice(&bok.stdout).unwrap();
     assert_eq!(report["target"]["variant"], "bit300");
 }

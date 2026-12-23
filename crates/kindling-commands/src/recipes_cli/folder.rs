@@ -792,34 +792,6 @@ fn run_git_with_env(args: &[&str], cwd: Option<&Path>, env: &[(&str, &str)]) -> 
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Measures a flattened v2 recipe's need via `tesserax size`.
-async fn measure_v2_need(
-    tesserax_bin: &Path,
-    paths: &Paths,
-    recipe_toml: &str,
-    knobs: &InstanceKnobs,
-    p2p: P2pEnv,
-) -> Option<u64> {
-    let staged = StagedDir::create("measure").ok()?;
-    fs::write(staged.path().join("recipe.toml"), recipe_toml.as_bytes()).ok()?;
-    probe_size(
-        tesserax_bin,
-        paths,
-        staged.path(),
-        None,
-        knobs,
-        None,
-        None,
-        "",
-        None,
-        p2p,
-    )
-    .await
-    .ok()
-    .map(|s| s.need)
-    .filter(|&n| n > 0)
-}
-
 /// True when `workload` serves `/v1/chat/completions` in engine surface.
 pub fn supports_chat(workload: &str) -> bool {
     let routes = &kindling_core::surface::EngineSurface::current().routes;
@@ -891,45 +863,29 @@ pub fn validate_budget_gb(
     Ok(())
 }
 
-/// Resolves v2 `model` for daemon or foreground serve.
-#[allow(clippy::too_many_arguments)]
+/// Resolves v2 `model` for serve, with its declared need.
 pub async fn resolve_v2_serve(
     tesserax_bin: &Path,
     paths: &Paths,
     model: &str,
     target: V2Target,
-    detach: bool,
     (variant, budget_gb): (Option<&str>, Option<u64>),
     knobs: &mut InstanceKnobs,
     p2p: P2pEnv,
-) -> Result<(ResolvedRecipe, Option<u64>, Option<bool>)> {
-    let model_name = knobs
-        .served_model_name
-        .clone()
-        .unwrap_or_else(|| target.served_name.clone());
-    let (room, daemon_cap) = if detach || budget_gb.is_some() {
+) -> Result<(ResolvedRecipe, Option<u64>)> {
+    let room = if budget_gb.is_some() {
         let probe = crate::machine::probe_machine(tesserax_bin, paths).await?;
         validate_budget_gb(&probe, budget_gb)?;
-        if detach {
-            let mut others = crate::local_state::local_config_or_default(paths)?;
-            others
-                .instances
-                .retain(|i| !i.model_name.eq_ignore_ascii_case(&model_name));
-            let (limit, cap) = crate::guard::v2_daemon_room(&probe, &others, budget_gb);
-            (limit, Some(cap))
-        } else {
-            (crate::guard::v2_foreground_room(&probe, budget_gb), None)
-        }
+        crate::guard::v2_room(&probe, budget_gb)
     } else {
-        (None, None)
+        None
     };
-    if daemon_cap == Some(0) || room == Some(0) {
+    if room == Some(0) {
         bail!(
             "`{model}` does not fit: 0 B of free device memory is available; \
              stop another model or free memory before serving"
         );
     }
-    let user_sized = knobs.max_model_len.is_some() || knobs.kv_cache_tokens.is_some();
     let pick = resolve_v2(
         tesserax_bin,
         paths,
@@ -940,37 +896,10 @@ pub async fn resolve_v2_serve(
         p2p,
     )
     .await?;
-    let (resolved, chosen, chosen_need, user_numeric) =
-        finalize_v2_pick(model, &target, &pick, knobs)?;
+    let (resolved, chosen) = finalize_v2_pick(model, &target, &pick, knobs)?;
     crate::models_cli::check_p2p_required(&resolved.recipe_toml, p2p.p2p, model)?;
     announce_v2(model, &pick, &chosen);
-    let (stored_budget, numeric_override) = match budget_gb {
-        Some(g) => {
-            let cap = g.saturating_mul(crate::proto::GIB);
-            let effective = daemon_cap.map_or(cap, |room_cap| cap.min(room_cap));
-            if effective == 0 {
-                bail!("`{model}` does not fit: effective memory budget is 0 B");
-            }
-            (Some(effective), Some(false))
-        }
-        None if detach => {
-            let measured =
-                measure_v2_need(tesserax_bin, paths, &resolved.recipe_toml, knobs, p2p).await;
-            let base_need = if user_sized {
-                measured.unwrap_or(chosen_need)
-            } else {
-                measured.unwrap_or(0).max(chosen_need)
-            };
-            if base_need == 0 {
-                bail!(
-                    "could not determine positive memory requirement for `{model}`; \
-                     pass `--budget-gb` or verify `tesserax size`"
-                );
-            }
-            let budget = crate::guard::budget_with_slack(base_need, daemon_cap)?;
-            (Some(budget), Some(user_numeric))
-        }
-        None => ((chosen_need > 0).then_some(chosen_need), Some(user_numeric)),
-    };
-    Ok((resolved, stored_budget, numeric_override))
+    let need = (chosen.need_bytes.filter(|&n| n > 0))
+        .or(budget_gb.map(|g| g.saturating_mul(crate::proto::GIB)));
+    Ok((resolved, need))
 }

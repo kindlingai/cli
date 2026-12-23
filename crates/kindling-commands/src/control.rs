@@ -70,6 +70,8 @@ pub struct AddInstanceRequest {
     pub profile: Option<String>,
     #[serde(default)]
     pub budget_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
     #[serde(default)]
     pub disk_bytes: Option<u64>,
     #[serde(default)]
@@ -78,8 +80,6 @@ pub struct AddInstanceRequest {
     pub min_tesserax: Option<String>,
     #[serde(default)]
     pub knobs: InstanceKnobs,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub numeric_override: Option<bool>,
     #[serde(default)]
     pub bind: Option<String>,
     #[serde(default)]
@@ -592,12 +592,12 @@ async fn handle_control_request(
             workload,
             profile,
             budget_bytes: add_req.budget_bytes.unwrap_or(0),
+            memory_limit_bytes: add_req.memory_limit_bytes,
             disk_bytes: add_req.disk_bytes.unwrap_or(0),
             gated: add_req.gated,
             min_tesserax: add_req.min_tesserax,
             start_seq: 1,
             knobs: add_req.knobs,
-            numeric_override: add_req.numeric_override,
         });
 
         if let Err(err) = save_local_config(&ctx.paths, &cfg) {

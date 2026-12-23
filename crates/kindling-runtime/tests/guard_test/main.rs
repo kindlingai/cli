@@ -13,25 +13,22 @@ use crate::donate::{
     enable_gate, gate_rest, gate_resume, mock_site, running_loader, spawn_mock_site,
     start_encoding, temp_paths, test_loader,
 };
-use crate::guard::live::{
-    check_live_need, check_unsupported, clustered_live, known_disk, reject_mismatch, unknown_disk,
-};
+use crate::guard::live::{check_live_need, check_unsupported, clustered_live, reject_mismatch};
 use crate::guard::memory::{
-    admit_discrete, admit_metal, apply_refusals, capture_budget, check_budget, check_full,
-    check_idle, check_logs, cuda_supervisor, initial_supervisor, large_fetch, long_context,
-    mac_supervisor, metal_supervisor, small_fetch, wait_eviction, wait_total,
+    admit_discrete, admit_metal, apply_refusals, capture_memory, check_full, check_idle,
+    check_logs, cuda_supervisor, initial_supervisor, large_fetch, mac_supervisor, metal_supervisor,
+    small_fetch, wait_eviction, wait_total,
 };
 use crate::guard::{
-    MockMemoryReader, admit_pair, apply_live, check_budget_log, check_capacity, check_compile,
-    check_eviction, check_free_log, check_halted, check_timings, check_warming, check_weights,
-    cleanup, crash_once, delete_weights, demo_state, desired_state, expect_failure,
-    fake_tesserax_wrapper, full_disk, gated_refusals, keep_progress, live_instance, load_warming,
-    low_memory, make_instance, need_wrapper, retry_cached, retry_newer, seed_weights, start_pair,
-    start_watchdog, stop_watchdog, test_paths, test_supervisor, trigger_watchdog,
-    wait_for_port_file, wait_recovery,
+    MockMemoryReader, admit_pair, apply_live, broken_size, check_capacity, check_compile,
+    check_eviction, check_halted, check_timings, check_warming, check_weights, cleanup, crash_once,
+    delete_weights, demo_state, desired_state, fake_tesserax_wrapper, gated_refusals,
+    keep_progress, live_instance, load_warming, low_memory, make_instance, need_wrapper,
+    retry_cached, retry_newer, seed_weights, start_pair, start_watchdog, stop_watchdog, test_paths,
+    test_supervisor, trigger_watchdog, wait_for_port_file, wait_recovery,
 };
 use kindling_core::machine::is_supported_backend;
-use kindling_core::proto::{InstanceKnobs, InstanceReason, InstanceState};
+use kindling_core::proto::InstanceState;
 use kindling_local::paths::write_atomic;
 use kindling_runtime::guard::GIB;
 use reqwest::Client;

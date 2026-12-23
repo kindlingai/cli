@@ -79,9 +79,9 @@ use crate::recipe::{
 };
 use crate::recipes_cli::{
     ListFilters, announce_v2, check_recipe_path, fetch_index_v2, fetch_recipe_folder,
-    finalize_v2_pick, find_v2_model, is_bare_id, is_v2_target, list_v2, preflight_fit,
-    resolve_recipe_target, resolve_v2_serve, run_recipe_size, runtime_tesserax_version,
-    supports_chat, temp_recipe_dir, v2_status, v2_target, validate_budget_gb, workload_routes,
+    finalize_v2_pick, find_v2_model, is_bare_id, is_v2_target, list_v2, resolve_recipe_target,
+    resolve_v2_serve, run_recipe_size, runtime_tesserax_version, supports_chat, temp_recipe_dir,
+    v2_status, v2_target, validate_budget_gb, warn_fit, workload_routes,
 };
 use crate::supervisor::{Supervisor, open_truncated_log, terminate_child};
 use crate::sync::run_control_with;

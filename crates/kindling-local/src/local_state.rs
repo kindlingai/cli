@@ -147,8 +147,12 @@ pub struct LocalInstance {
     pub workload: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Declared need, for admission beside other models. 0: unknown.
     #[serde(default)]
     pub budget_bytes: u64,
+    /// Hard cap a person set with `--budget-gb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
     #[serde(default)]
     pub disk_bytes: u64,
     #[serde(default)]
@@ -159,9 +163,6 @@ pub struct LocalInstance {
     pub start_seq: u64,
     #[serde(default)]
     pub knobs: InstanceKnobs,
-    /// Explicit numeric knob override provenance (`None` = legacy).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub numeric_override: Option<bool>,
 }
 
 /// Generates a random 12-character lowercase alphanumeric instance ID matching
@@ -240,26 +241,6 @@ impl LocalConfig {
             p2p: self.settings.p2p,
         };
 
-        // Zero budgets get a fit beside explicitly budgeted instances.
-        let explicit_sum: u64 = self
-            .instances
-            .iter()
-            .filter(|i| i.budget_bytes > 0)
-            .fold(0u64, |acc, i| acc.saturating_add(i.budget_bytes));
-        let auto_count = self
-            .instances
-            .iter()
-            .filter(|i| i.budget_bytes == 0)
-            .count() as u64;
-        let auto_budget = if auto_count > 0 && device_memory_bytes > 0 {
-            device_memory_bytes
-                .saturating_sub(headroom_bytes)
-                .saturating_sub(explicit_sum)
-                / auto_count
-        } else {
-            0
-        };
-
         let instances = self
             .instances
             .iter()
@@ -268,11 +249,6 @@ impl LocalConfig {
                 if knobs.served_model_name.is_none() && is_valid_model_name(&inst.model_name) {
                     knobs.served_model_name = Some(inst.model_name.clone());
                 }
-                let budget_bytes = if inst.budget_bytes > 0 {
-                    inst.budget_bytes
-                } else {
-                    auto_budget
-                };
                 DesiredInstance {
                     instance_id: inst.id.clone(),
                     start_seq: inst.start_seq.max(1),
@@ -289,7 +265,7 @@ impl LocalConfig {
                     profile: inst.profile.clone(),
                     gated: inst.gated,
                     recipe_toml: inst.recipe_toml.clone(),
-                    budget_bytes,
+                    budget_bytes: inst.budget_bytes,
                     disk_bytes: inst.disk_bytes,
                     min_tesserax: inst.min_tesserax.clone(),
                     knobs,

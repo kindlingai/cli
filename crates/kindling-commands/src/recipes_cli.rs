@@ -717,13 +717,13 @@ pub fn resolve_recipe_target(
     );
 }
 
-/// Flattens an engine v2 pick, preserving user knob provenance.
+/// Flattens an engine v2 pick. User knobs win.
 pub fn finalize_v2_pick(
     target: &str,
     v2: &V2Target,
     pick: &V2Pick,
     knobs: &mut InstanceKnobs,
-) -> Result<(ResolvedRecipe, V2Chosen, u64, bool)> {
+) -> Result<(ResolvedRecipe, V2Chosen)> {
     let chosen = pick.choice(target)?.clone();
     let recipe = chosen
         .recipe
@@ -732,9 +732,6 @@ pub fn finalize_v2_pick(
     let recipe_toml = v2_recipe_toml(recipe)?;
     validate_recipe(&recipe_toml)
         .map_err(|e| anyhow::anyhow!("invalid resolved v2 recipe `{target}`: {e}"))?;
-    let user_sized = knobs.max_model_len.is_some() || knobs.kv_cache_tokens.is_some();
-    let user_numeric = user_sized || knobs.slots.is_some();
-    let need = chosen.need_bytes.unwrap_or(0);
     // User knobs win over the engine's pick.
     knobs.max_model_len = knobs.max_model_len.or(chosen.max_model_len);
     knobs.slots = knobs.slots.or(chosen.slots);
@@ -749,7 +746,7 @@ pub fn finalize_v2_pick(
         recipe_toml,
         min_tesserax: Some(v2.min_tesserax_for(&chosen.variant)),
     };
-    Ok((resolved, chosen, need, user_numeric))
+    Ok((resolved, chosen))
 }
 
 /// Resolves a v2 target into a flat recipe.
@@ -773,55 +770,58 @@ pub(crate) async fn resolve_v2_recipe(
         p2p,
     )
     .await?;
-    let (resolved, chosen, _, _) = finalize_v2_pick(target, &v2, &pick, knobs)?;
-    Ok((resolved, chosen))
+    finalize_v2_pick(target, &v2, &pick, knobs)
 }
 
-/// Refuses to fetch weights until recipe and overrides fit.
+/// Warns when the estimate looks too big. Never refuses.
 #[allow(clippy::too_many_arguments)]
-pub async fn preflight_fit(
+pub async fn warn_fit(
     tesserax_bin: &Path,
     paths: &Paths,
     recipe_dir: &Path,
     profile: Option<&str>,
     knobs: &InstanceKnobs,
-    budget_bytes: Option<u64>,
+    memory_limit_bytes: Option<u64>,
     target: &str,
     p2p: P2pEnv,
-) -> Result<()> {
-    let out = probe_size(
+) {
+    let out = match probe_size(
         tesserax_bin,
         paths,
         recipe_dir,
         profile,
         knobs,
-        None,
-        None,
-        "",
-        budget_bytes,
+        memory_limit_bytes,
         p2p,
     )
     .await
-    .with_context(|| format!("cannot verify memory fit for `{target}` before serving"))?;
-    let over_budget = budget_bytes.is_some_and(|b| out.need > b);
+    {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!("warning: could not estimate memory for `{target}`: {err:#}");
+            return;
+        }
+    };
+    let over_budget = memory_limit_bytes.is_some_and(|b| out.need > b);
     let host_need = out.host_required_bytes();
     let host_short = (!out.device.integrated && host_need > 0)
         .then_some(out.host.available)
         .flatten()
         .filter(|&avail| host_need > avail);
     if out.fits && !over_budget && host_short.is_none() {
-        return Ok(());
+        return;
     }
     if let Some(avail) = host_short {
-        bail!(
-            "`{target}` needs {} of host RAM (PLE) but only {} of {} is available; \
-             no weights were downloaded.",
+        eprintln!(
+            "warning: `{target}` needs about {} of host RAM (PLE) but only {} of {} is available; \
+             starting anyway.",
             format_bytes(host_need),
             format_bytes(avail),
             format_bytes(out.host.total),
         );
+        return;
     }
-    let limit = match budget_bytes {
+    let limit = match memory_limit_bytes {
         Some(b) if over_budget => format!("the {} budget", format_bytes(b)),
         _ => format!(
             "{} of {} {} memory",
@@ -830,10 +830,9 @@ pub async fn preflight_fit(
             out.device.backend
         ),
     };
-    bail!(
-        "`{target}` needs {} but only {limit} is available; no weights were downloaded. \
-         Run `kindling recipes size {target}` for details, or pick another --variant, --profile, \
-         smaller knobs, or a recipe for this hardware.",
+    eprintln!(
+        "warning: `{target}` needs about {} but only {limit} is available; starting anyway. \
+         If it runs out of memory, pick another --variant, --profile or smaller knobs.",
         format_bytes(out.need)
     );
 }

@@ -1,12 +1,8 @@
 use crate::donate::DonateManager;
 use crate::loader::loader_model_name;
-use crate::machine::{
-    MachineProbe, P2pEnv, apply_tesserax_env, enforces_engine_memory, probe_machine,
-};
+use crate::machine::{MachineProbe, P2pEnv, apply_tesserax_env, probe_machine};
 use crate::paths::{InstallMode, Paths};
-use crate::proto::{
-    ClusterSpec, DesiredInstance, InstanceKnobs, InstanceReason, MentatClusterSpec,
-};
+use crate::proto::{ClusterSpec, DesiredInstance, InstanceKnobs, MentatClusterSpec};
 use crate::recipe::validate_recipe;
 use crate::supervisor::Supervisor;
 use anyhow::{Context, Result};
@@ -25,7 +21,8 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 const DISK_HEADROOM_BYTES: u64 = 5 * GIB;
-const SIZE_PROBE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Short: it only feeds a warning before a start.
+const SIZE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const INSTANCE_OOM_SCORE_ADJ: i32 = 800;
 pub(crate) const DONATE_OOM_SCORE_ADJ: i32 = 900;
 pub const METAL_WATCHDOG_EMERGENCY_FLOOR_BYTES: u64 = 512 * (1u64 << 20);
@@ -84,21 +81,6 @@ pub struct LiveFetchSample {
     pub done: Option<u64>,
     pub total: u64,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AdmissionFailure {
-    pub reason: InstanceReason,
-    pub detail: String,
-    pub need_bytes: Option<u64>,
-}
-
-impl std::fmt::Display for AdmissionFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
-    }
-}
-
-impl std::error::Error for AdmissionFailure {}
 
 /// Appends daemon-managed knob flags to `tesserax size`/`serve`.
 pub fn append_knob_flags(cmd: &mut Command, knobs: &InstanceKnobs) {
@@ -195,30 +177,22 @@ pub fn parse_size_json(stdout: &str) -> Result<TesseraxSizeOutput> {
     serde_json::from_str(line).context("failed to parse tesserax size JSON")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn probe_size(
     tesserax_bin: &Path,
     paths: &Paths,
-    instance_dir: &Path,
+    recipe_dir: &Path,
     profile: Option<&str>,
     knobs: &InstanceKnobs,
-    cluster: Option<&ClusterSpec>,
-    mentat_control_addr: Option<&str>,
-    tesserax_version: &str,
-    budget_bytes: Option<u64>,
+    memory_limit_bytes: Option<u64>,
     p2p: P2pEnv,
 ) -> Result<TesseraxSizeOutput> {
     let mut cmd = Command::new(tesserax_bin);
-    append_recipe_args(&mut cmd, instance_dir, profile);
+    append_recipe_args(&mut cmd, recipe_dir, profile);
     cmd.arg("size");
     append_knob_flags(&mut cmd, knobs);
-    if let Some(c) = cluster {
-        append_cluster_flags(&mut cmd, c, mentat_control_addr, tesserax_version);
-    }
-    apply_tesserax_env(&mut cmd, paths, budget_bytes, None, p2p);
+    apply_tesserax_env(&mut cmd, paths, memory_limit_bytes, None, p2p);
     cmd.env("TESSERA_RECIPES", paths.client_recipes_dir());
 
-    // A hung engine must not hold the reconcile lock.
     cmd.kill_on_drop(true);
     let output = tokio::time::timeout(SIZE_PROBE_TIMEOUT, cmd.output())
         .await
@@ -242,68 +216,8 @@ pub async fn probe_size(
     parse_size_json(&stdout)
 }
 
-/// (a) active + new budget + headroom <= device memory.
-fn budget_fits(
-    active_budget_sum: u64,
-    budget_bytes: u64,
-    headroom_bytes: u64,
-    total_bytes: u64,
-) -> bool {
-    active_budget_sum
-        .saturating_add(budget_bytes)
-        .saturating_add(headroom_bytes)
-        <= total_bytes
-}
-
-/// Maximum need for new instances passing checks (a) and (c).
-fn admission_room(probe: &MachineProbe, headroom_bytes: u64, active_budget_sum: u64) -> u64 {
-    // (a): beside the active budgets on the whole device.
-    let left = (probe.inventory.device_memory_bytes).saturating_sub(active_budget_sum);
-    let free = match probe.inventory.backend == "metal" {
-        // shortcut: Use device capacity until `machine` stops clamping Metal memory.
-        true => left,
-        false => effective_free_bytes(probe).min(left),
-    };
-    free.saturating_sub(effective_headroom_bytes(headroom_bytes, probe))
-}
-
-/// Room limit for daemon v2 picks, plus the admission cap.
-pub fn v2_daemon_room(
-    probe: &MachineProbe,
-    others: &kindling_local::local_state::LocalConfig,
-    budget_gb: Option<u64>,
-) -> (Option<u64>, u64) {
-    let inv = &probe.inventory;
-    let desired = others.to_desired_state(inv.device_memory_bytes, inv.shares_host_memory);
-    let active: u64 = desired.instances.iter().map(|i| i.budget_bytes).sum();
-    let base_room = admission_room(probe, desired.settings.headroom_bytes, active);
-    let room = budget_gb.map_or(base_room, |g| base_room.min(g.saturating_mul(GIB)));
-    let eff_headroom = effective_headroom_bytes(desired.settings.headroom_bytes, probe);
-    let capped = budget_gb.is_some_and(|g| g.saturating_mul(GIB) < inv.device_memory_bytes);
-    // Unconstrained machines let the engine read live free memory directly.
-    let constrained = active > 0 || eff_headroom > 0 || capped;
-    let limit = (constrained && room < inv.device_memory_bytes).then_some(room);
-    (limit, base_room)
-}
-
-const BUDGET_SLACK_MIN_BYTES: u64 = 256 * (1u64 << 20);
-const BUDGET_SLACK_DIVISOR: u64 = 20;
-
-/// Adds tolerance to an auto-derived v2 budget, capped by room.
-pub fn budget_with_slack(need: u64, cap: Option<u64>) -> Result<u64> {
-    if need == 0 {
-        anyhow::bail!("cannot determine positive memory requirement");
-    }
-    if cap == Some(0) {
-        anyhow::bail!("insufficient free device memory (0 B available)");
-    }
-    let slack = (need / BUDGET_SLACK_DIVISOR).max(BUDGET_SLACK_MIN_BYTES);
-    let padded = need.saturating_add(slack);
-    Ok(cap.map_or(padded, |c| padded.min(c)))
-}
-
-/// Foreground v2 room: min(live free, budget), keeping capacity.
-pub fn v2_foreground_room(probe: &MachineProbe, budget_gb: Option<u64>) -> Option<u64> {
+/// Room under `--budget-gb`: min(live free, budget). Otherwise `None`.
+pub fn v2_room(probe: &MachineProbe, budget_gb: Option<u64>) -> Option<u64> {
     let cap = budget_gb?.saturating_mul(GIB);
     let installed = probe.inventory.device_memory_bytes;
     let room = if probe.inventory.backend == "metal" {
@@ -323,162 +237,26 @@ pub fn v2_foreground_room(probe: &MachineProbe, budget_gb: Option<u64>) -> Optio
     (installed == 0 || room < installed).then_some(room)
 }
 
-/// Admission check (c): `need + headroom_bytes <= effective_free_bytes(probe)`.
-pub fn live_free_fits(need: u64, headroom_bytes: u64, probe: &MachineProbe) -> bool {
-    need.saturating_add(headroom_bytes) <= effective_free_bytes(probe)
+/// Models that a new one shares the machine with.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ActiveModels {
+    pub declared_bytes: u64,
+    /// One is fetching or loading: free memory misses its need.
+    pub starting: bool,
 }
 
-/// Metal-aware (c), as tessera's `frontend/command/src/size.rs`.
-pub fn fits_live_free(
-    need: u64,
-    headroom_bytes: u64,
-    active_budget_sum: u64,
-    size_out: &TesseraxSizeOutput,
-    probe: &MachineProbe,
-) -> (bool, u64, u64) {
-    let eff_headroom = effective_headroom_bytes(headroom_bytes, probe);
-    let eff_free = if probe.inventory.backend == "metal" {
-        // `machine` clamps free to host, omitting reclaimable cache.
-        let metal_free = size_out
-            .device
-            .free
-            .unwrap_or(probe.inventory.device_memory_bytes);
-        // `size` free already excludes OS headroom. Subtract active budgets.
-        metal_free.saturating_sub(active_budget_sum)
+fn free_beside(active: ActiveModels, probe: &MachineProbe) -> u64 {
+    let left = (probe.inventory.device_memory_bytes).saturating_sub(active.declared_bytes);
+    if probe.inventory.backend == "metal" {
+        // shortcut: declared needs, until `machine` stops clamping Metal memory.
+        return left;
+    }
+    let free = effective_free_bytes(probe);
+    if active.starting {
+        free.min(left)
     } else {
-        // CUDA/ROCm: strict `need + headroom <= free`.
-        effective_free_bytes(probe)
-    };
-    let fits = need.saturating_add(eff_headroom) <= eff_free;
-    (fits, eff_free, eff_headroom)
-}
-
-/// True when the user explicitly overrides a numeric sizing knob.
-fn has_numeric_knob_override(knobs: &InstanceKnobs, numeric_override: Option<bool>) -> bool {
-    match numeric_override {
-        Some(explicit) => explicit,
-        None => {
-            knobs.max_model_len.is_some()
-                || knobs.slots.is_some()
-                || knobs.kv_cache_tokens.is_some()
-        }
+        free
     }
-}
-
-/// (b), (c). docs/internals.md#guard-admission-checks
-#[allow(clippy::too_many_arguments)]
-fn evaluate_size_admission(
-    knobs: &InstanceKnobs,
-    numeric_override: Option<bool>,
-    budget_bytes: u64,
-    active_budget_sum: u64,
-    headroom_bytes: u64,
-    total_bytes: u64,
-    size_out: &TesseraxSizeOutput,
-    fresh_probe: &MachineProbe,
-) -> std::result::Result<Option<u64>, AdmissionFailure> {
-    let eff_headroom = effective_headroom_bytes(headroom_bytes, fresh_probe);
-
-    if size_out.need > budget_bytes {
-        // Explicit numeric knobs may exceed budget if capacity fits.
-        if has_numeric_knob_override(knobs, numeric_override) {
-            if !budget_fits(active_budget_sum, size_out.need, eff_headroom, total_bytes) {
-                let detail = format!(
-                    "rule(b) knob-adjusted need exceeds total capacity: backend={} need={} budget={} active={} headroom={} effective_headroom={} total={} device_free={:?} size_device_free={:?} host_available={}",
-                    fresh_probe.inventory.backend,
-                    size_out.need,
-                    budget_bytes,
-                    active_budget_sum,
-                    headroom_bytes,
-                    eff_headroom,
-                    total_bytes,
-                    fresh_probe.device_free_bytes,
-                    size_out.device.free,
-                    fresh_probe.host_available_bytes,
-                );
-                return Err(AdmissionFailure {
-                    reason: InstanceReason::NoFit,
-                    detail,
-                    need_bytes: Some(size_out.need),
-                });
-            }
-        } else {
-            let detail = format!(
-                "rule(b) need exceeds budget: backend={} need={} budget={} active={} headroom={} effective_headroom={} total={} device_free={:?} size_device_free={:?} host_available={}",
-                fresh_probe.inventory.backend,
-                size_out.need,
-                budget_bytes,
-                active_budget_sum,
-                headroom_bytes,
-                eff_headroom,
-                total_bytes,
-                fresh_probe.device_free_bytes,
-                size_out.device.free,
-                fresh_probe.host_available_bytes,
-            );
-            return Err(AdmissionFailure {
-                reason: InstanceReason::BudgetExceeded,
-                detail,
-                need_bytes: Some(size_out.need),
-            });
-        }
-    }
-
-    let (fits, eff_free, eff_headroom) = fits_live_free(
-        size_out.need,
-        headroom_bytes,
-        active_budget_sum,
-        size_out,
-        fresh_probe,
-    );
-    if !fits {
-        let detail = format!(
-            "rule(c) live free failed: backend={} need={} budget={} active={} headroom={} effective_headroom={} effective_free={} total={} device_free={:?} size_device_free={:?} host_available={}",
-            fresh_probe.inventory.backend,
-            size_out.need,
-            budget_bytes,
-            active_budget_sum,
-            headroom_bytes,
-            eff_headroom,
-            eff_free,
-            total_bytes,
-            fresh_probe.device_free_bytes,
-            size_out.device.free,
-            fresh_probe.host_available_bytes,
-        );
-        return Err(AdmissionFailure {
-            reason: InstanceReason::NoFit,
-            detail,
-            need_bytes: Some(size_out.need),
-        });
-    }
-
-    // Discrete GPUs hold PLE/offloaded tables in host RAM separately.
-    let host_need = size_out.host_required_bytes();
-    if !fresh_probe.inventory.shares_host_memory && host_need > 0 {
-        let host_avail = match size_out.host.available {
-            Some(avail) => fresh_probe.host_available_bytes.min(avail),
-            None => fresh_probe.host_available_bytes,
-        };
-        if host_need > host_avail {
-            let detail = format!(
-                "rule(c) host memory failed: backend={} host_need={} ple={} host_available={} size_host_available={:?} host_total={}",
-                fresh_probe.inventory.backend,
-                host_need,
-                size_out.ple,
-                fresh_probe.host_available_bytes,
-                size_out.host.available,
-                fresh_probe.inventory.host_memory_bytes,
-            );
-            return Err(AdmissionFailure {
-                reason: InstanceReason::NoFit,
-                detail,
-                need_bytes: Some(size_out.need),
-            });
-        }
-    }
-
-    Ok(Some(size_out.need))
 }
 
 /// Detects errors indicating a full target filesystem (`ENOSPC`).
@@ -512,7 +290,7 @@ fn is_no_space_io(err: &std::io::Error) -> bool {
 }
 
 /// Minimum free space across daemon state and separate weights cache.
-fn min_target_disk_free(paths: &Paths, disk_reader: &dyn DiskReader) -> u64 {
+fn min_disk_free(paths: &Paths, disk_reader: &dyn DiskReader) -> u64 {
     let root_free = disk_reader.disk_free_bytes(paths.root());
     let recipes_dir = paths.recipes_dir();
     if recipes_dir != paths.root().join("recipes") && recipes_dir.exists() {
@@ -522,95 +300,29 @@ fn min_target_disk_free(paths: &Paths, disk_reader: &dyn DiskReader) -> u64 {
     }
 }
 
-/// Runs checks (a)-(c) before `fetch`. Both results carry need_bytes.
-#[allow(clippy::too_many_arguments)]
+/// Refuses before `fetch`, with both numbers. docs/internals.md#guard-admission-check
 pub(crate) async fn check_admission(
     tesserax_bin: &Path,
     paths: &Paths,
-    instance_dir: &Path,
-    workload: &str,
-    profile: Option<&str>,
-    knobs: &InstanceKnobs,
-    numeric_override: Option<bool>,
-    cluster: Option<&ClusterSpec>,
-    mentat_control_addr: Option<&str>,
-    tesserax_version: &str,
-    budget_bytes: u64,
-    active_budget_sum: u64,
-    headroom_bytes: u64,
-    total_bytes: u64,
-    p2p: P2pEnv,
-) -> std::result::Result<Option<u64>, AdmissionFailure> {
-    let fresh_probe = probe_machine(tesserax_bin, paths).await.map_err(|err| {
-        let detail = format!("tesserax machine probe failed: {err}");
-        AdmissionFailure {
-            reason: InstanceReason::NoFit,
-            detail,
-            need_bytes: None,
-        }
-    })?;
-
-    let eff_headroom = effective_headroom_bytes(headroom_bytes, &fresh_probe);
-    if !budget_fits(active_budget_sum, budget_bytes, eff_headroom, total_bytes) {
-        let detail = format!(
-            "rule(a) budget sum failed: backend={} active={} budget={} headroom={} effective_headroom={} total={} host_total={} device_free={:?} host_available={}",
-            fresh_probe.inventory.backend,
-            active_budget_sum,
-            budget_bytes,
-            headroom_bytes,
-            eff_headroom,
-            total_bytes,
-            fresh_probe.inventory.host_memory_bytes,
-            fresh_probe.device_free_bytes,
-            fresh_probe.host_available_bytes,
-        );
-        return Err(AdmissionFailure {
-            reason: InstanceReason::NoFit,
-            detail,
-            need_bytes: None,
-        });
+    need_bytes: Option<u64>,
+    active: Option<ActiveModels>,
+) -> std::result::Result<(), String> {
+    let (Some(need), Some(active)) = (need_bytes, active) else {
+        return Ok(());
+    };
+    let probe = probe_machine(tesserax_bin, paths)
+        .await
+        .map_err(|err| format!("cannot read free memory beside the running models: {err:#}"))?;
+    let free = free_beside(active, &probe);
+    if need <= free {
+        return Ok(());
     }
-
-    let size_out = probe_size(
-        tesserax_bin,
-        paths,
-        instance_dir,
-        profile,
-        knobs,
-        cluster,
-        mentat_control_addr,
-        tesserax_version,
-        enforces_engine_memory(workload).then_some(budget_bytes),
-        p2p,
-    )
-    .await
-    .map_err(|err| {
-        let reason = if is_no_space_error(&err) {
-            InstanceReason::DiskFull
-        } else {
-            InstanceReason::NoFit
-        };
-        let detail = format!(
-            "rule(b) tesserax size failed: backend={} budget={} err={err}",
-            fresh_probe.inventory.backend, budget_bytes
-        );
-        AdmissionFailure {
-            reason,
-            detail,
-            need_bytes: None,
-        }
-    })?;
-
-    evaluate_size_admission(
-        knobs,
-        numeric_override,
-        budget_bytes,
-        active_budget_sum,
-        headroom_bytes,
-        total_bytes,
-        &size_out,
-        &fresh_probe,
-    )
+    let gib = |bytes: u64| bytes as f64 / GIB as f64;
+    Err(format!(
+        "needs {:.2} GiB but only {:.2} GiB is free beside the models already running",
+        gib(need),
+        gib(free)
+    ))
 }
 
 /// True if every repo is already cached and non-empty.
@@ -644,7 +356,7 @@ pub(crate) fn check_disk_space(
     if all_repos_cached(paths, repos) {
         return Ok(());
     }
-    let free = min_target_disk_free(paths, disk_reader);
+    let free = min_disk_free(paths, disk_reader);
     let required = disk_bytes.saturating_add(DISK_HEADROOM_BYTES);
     if free < required {
         return Err(format!(
@@ -660,7 +372,7 @@ pub(crate) fn check_live_disk_space(
     remaining_bytes: u64,
     disk_reader: &dyn DiskReader,
 ) -> std::result::Result<(), String> {
-    let free = min_target_disk_free(paths, disk_reader);
+    let free = min_disk_free(paths, disk_reader);
     let required = remaining_bytes.saturating_add(DISK_HEADROOM_BYTES);
     if free < required {
         return Err(format!(

@@ -31,9 +31,9 @@ fn toml_round_trips() {
     assert!(!desired.settings.auto_update);
     assert_eq!(desired.instances.len(), 2);
 
-    // inst1 auto budget is 40 GiB (64-4-20) and preserves min_tesserax.
+    // inst1 declares no need, so gets none. It preserves min_tesserax.
     assert_eq!(desired.instances[0].instance_id, "aaaa1111bbbb");
-    assert_eq!(desired.instances[0].budget_bytes, 40 * GIB);
+    assert_eq!(desired.instances[0].budget_bytes, 0);
     assert_eq!(desired.instances[0].min_tesserax.as_deref(), Some("0.8.13"));
     assert_eq!(
         desired.instances[0].knobs.served_model_name.as_deref(),

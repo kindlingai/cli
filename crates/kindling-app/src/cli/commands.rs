@@ -105,7 +105,7 @@ pub(super) enum Commands {
         variant: Option<String>,
         #[command(flatten)]
         runtime: RuntimeArgs,
-        /// Memory budget GiB (0 = auto). Portal-linked `-d` rejects it.
+        /// Hard memory limit GiB (0 = none). Portal-linked `-d` rejects.
         #[arg(long)]
         budget_gb: Option<u64>,
         /// Override recipes repository.

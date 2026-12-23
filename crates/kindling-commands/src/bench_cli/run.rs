@@ -91,7 +91,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 recipe_dir.join("recipe.toml"),
                 resolved.recipe_toml.as_bytes(),
             )?;
-            preflight_fit(
+            warn_fit(
                 &tesserax_bin,
                 &paths,
                 &recipe_dir,
@@ -101,7 +101,7 @@ pub async fn run_bench(args: BenchCliArgs) -> Result<i32> {
                 &target,
                 p2p,
             )
-            .await?;
+            .await;
 
             let bind_port = pick_ephemeral_port("127.0.0.1")?;
             let server_root_url = format!("http://127.0.0.1:{bind_port}");

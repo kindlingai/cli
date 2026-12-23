@@ -178,8 +178,7 @@ pub fn serve_command(
         .env("FAKE_DUMP_ENV", log)
         .env("FAKE_NEED", (need_gib << 30).to_string())
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::null());
     cmd
 }
 

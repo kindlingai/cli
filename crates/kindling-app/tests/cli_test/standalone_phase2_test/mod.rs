@@ -11,12 +11,12 @@ use crate::standalone::serving::{
     wait_socket,
 };
 use crate::standalone::{
-    ChildGuard, MOCK_INDEX_V2, check_alpha, check_live, check_pinned, check_preflight,
-    check_v2_index, daemon_status, daemon_token, linked_serve, live_recipe, profile_verbs,
-    profiled_recipe, reject_linked, request_daemon_stop, run_cli, run_once, serve_alpha,
-    serve_command, serve_live, serve_profile, show_recipe, size_recipe, standalone_paths,
-    start_legacy, start_mock_recipes_http, start_standalone, stop_alpha, stop_daemon,
-    stopped_status, stored_profile, v2_repo, wait_alpha, wait_for_log_line,
+    ChildGuard, MOCK_INDEX_V2, check_alpha, check_live, check_pinned, check_v2_index,
+    daemon_status, daemon_token, linked_serve, live_recipe, profile_verbs, profiled_recipe,
+    reject_linked, request_daemon_stop, run_cli, run_once, serve_alpha, serve_command, serve_live,
+    serve_profile, show_recipe, size_recipe, standalone_paths, start_legacy,
+    start_mock_recipes_http, start_standalone, stop_alpha, stop_daemon, stopped_status,
+    stored_profile, v2_repo, wait_alpha, wait_for_log_line,
 };
 use kindling_commands::control::is_socket_reachable;
 use kindling_testkit::{fake_tesserax_bin, pick_free_port, temp_state_dir};

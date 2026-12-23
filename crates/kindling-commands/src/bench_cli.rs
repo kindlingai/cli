@@ -13,7 +13,7 @@ use crate::paths::{Paths, write_atomic};
 use crate::proto::{InstanceKnobs, MachineInventory};
 use crate::recipe::{LIVE_WORKLOAD, parse_knobs};
 use crate::recipes_cli::{
-    is_v2_target, preflight_fit, resolve_recipe_target, resolve_v2_recipe, runtime_tesserax_version,
+    is_v2_target, resolve_recipe_target, resolve_v2_recipe, runtime_tesserax_version, warn_fit,
 };
 use crate::supervisor::terminate_child;
 use crate::update::release_keyring;

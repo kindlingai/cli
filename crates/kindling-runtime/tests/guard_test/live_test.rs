@@ -35,15 +35,3 @@ async fn load_progress_health() {
     check_timings(&sup, &paths, &health).await;
     cleanup(&sup, &state_dir).await;
 }
-
-#[cfg(unix)]
-#[tokio::test]
-async fn precheck_size_enospc() {
-    let (state_dir, paths) = test_paths("size-enospc");
-    let (wrapper, size_ran) = full_disk(&state_dir);
-
-    known_disk(&paths, &wrapper, &size_ran).await;
-
-    unknown_disk(&paths, wrapper, &size_ran).await;
-    let _ = fs::remove_dir_all(&state_dir);
-}

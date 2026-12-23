@@ -12,12 +12,12 @@ pub fn instance(id: &str, name: &str, workload: &str) -> LocalInstance {
         workload: workload.to_string(),
         profile: None,
         budget_bytes: 0,
+        memory_limit_bytes: None,
         disk_bytes: 0,
         gated: false,
         min_tesserax: None,
         start_seq: 1,
         knobs: InstanceKnobs::default(),
-        numeric_override: None,
     }
 }
 

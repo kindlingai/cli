@@ -125,29 +125,3 @@ pub fn check_logs(paths: &Paths) {
         );
     }
 }
-
-pub async fn check_budget(sup: &Arc<Supervisor>, need_bytes: u64, capture_path: &std::path::Path) {
-    let statuses = sup.statuses().await;
-    assert_eq!(statuses.len(), 1);
-    assert!(
-        matches!(
-            statuses[0].state,
-            InstanceState::Loading | InstanceState::Running
-        ),
-        "knob-raised instance should be admitted and running, got {:?}",
-        statuses[0]
-    );
-    assert_eq!(statuses[0].need_bytes, Some(need_bytes));
-    assert_eq!(
-        sup.active_budget_sum().await,
-        need_bytes,
-        "effective active budget must reflect admitted need >= budget_bytes"
-    );
-
-    let captured = fs::read_to_string(capture_path).expect("serve should record TESSERA_MEMORY");
-    assert_eq!(
-        captured.trim(),
-        need_bytes.to_string(),
-        "tesserax serve must receive TESSERA_MEMORY = budget_bytes.max(need)"
-    );
-}

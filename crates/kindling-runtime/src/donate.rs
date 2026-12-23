@@ -538,7 +538,7 @@ impl DonateManager {
             apply_linux_isolation(
                 "donate-exlr8enc",
                 pid,
-                DONATE_BUDGET,
+                Some(DONATE_BUDGET),
                 DONATE_OOM_SCORE_ADJ,
                 self.paths.install_mode(),
             )

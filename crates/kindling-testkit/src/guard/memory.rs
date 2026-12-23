@@ -8,17 +8,7 @@ pub fn metal_supervisor(
     let metal_machine = r#"{"os":"macos","arch":"aarch64","device":"Apple M5","backend":"metal","device_arch":"applegpu_g17g","driver":"","shares_host_memory":true,"device_memory_gb":11.8,"device_free_gb":2.6,"host_memory_gb":16.0,"host_available_gb":2.6}"#;
     let probe = parse_machine_json(metal_machine, "mac.lan".into()).unwrap();
     let device_mem = probe.inventory.device_memory_bytes;
-    let need_str = (5 * GIB).to_string();
-    let metal_free_str = device_mem.to_string();
-    let wrapper = fake_tesserax_wrapper(
-        state_dir,
-        &[
-            ("FAKE_MACHINE", metal_machine),
-            ("FAKE_NEED", &need_str),
-            ("FAKE_SIZE_BACKEND", "metal"),
-            ("FAKE_SIZE_DEVICE_FREE", &metal_free_str),
-        ],
-    );
+    let wrapper = fake_tesserax_wrapper(state_dir, &[("FAKE_MACHINE", metal_machine)]);
 
     let sup = test_supervisor(paths, wrapper, "0.6.7", device_mem, 500 * GIB);
     (sup, probe, device_mem)
@@ -66,19 +56,9 @@ pub fn small_fetch(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor
 }
 
 pub fn mac_supervisor(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor> {
-    // 32 GB M2 Max: `machine` clamps to 5.9, `size` 25.
+    // 32 GB M2 Max: `machine` clamps free memory to 5.9.
     let metal_machine = r#"{"os":"macos","arch":"aarch64","device":"Apple M2 Max","backend":"metal","device_arch":"applegpu_g14s","driver":"","shares_host_memory":true,"device_memory_gb":25.0,"device_free_gb":5.9,"host_memory_gb":32.0,"host_available_gb":5.9}"#;
-    let need_str = 11_132_104_192u64.to_string(); // 10.37 GiB
-    let metal_free_str = (25 * GIB).to_string();
-    let wrapper = fake_tesserax_wrapper(
-        state_dir,
-        &[
-            ("FAKE_MACHINE", metal_machine),
-            ("FAKE_NEED", &need_str),
-            ("FAKE_SIZE_BACKEND", "metal"),
-            ("FAKE_SIZE_DEVICE_FREE", &metal_free_str),
-        ],
-    );
+    let wrapper = fake_tesserax_wrapper(state_dir, &[("FAKE_MACHINE", metal_machine)]);
 
     test_supervisor(paths, wrapper, "0.6.7", 25 * GIB, 500 * GIB)
 }
@@ -130,63 +110,37 @@ pub fn cuda_supervisor(
     let cuda_machine = r#"{"os":"linux","arch":"x86_64","device":"RTX 3090","backend":"cuda","device_arch":"sm_86","driver":"550.54","shares_host_memory":false,"device_memory_gb":24.0,"device_free_gb":23.7,"host_memory_gb":64.0,"host_available_gb":40.0}"#;
     let probe = parse_machine_json(cuda_machine, "titan".into()).unwrap();
     let device_mem = probe.inventory.device_memory_bytes;
-    let need_str = (23 * GIB).to_string();
-    let wrapper = fake_tesserax_wrapper(
-        state_dir,
-        &[("FAKE_MACHINE", cuda_machine), ("FAKE_NEED", &need_str)],
-    );
+    let wrapper = fake_tesserax_wrapper(state_dir, &[("FAKE_MACHINE", cuda_machine)]);
 
     let sup = test_supervisor(paths, wrapper, "0.6.9", device_mem, 500 * GIB);
     (sup, probe, device_mem)
 }
 
-pub fn capture_budget(
-    state_dir: &std::path::Path,
-    paths: &Paths,
-) -> (Arc<Supervisor>, u64, PathBuf) {
-    // 24 GiB, budget 14, raised max_model_len: need 18 GiB.
-    let need_bytes = 18 * GIB;
-    let capture_path = state_dir.join("serve-tessera-memory.txt");
-    let bin = fake_tesserax_bin();
+/// Writes the `TESSERA_MEMORY` that `serve` gets to `<instance>/serve-memory.txt`.
+pub fn capture_memory(state_dir: &std::path::Path, paths: &Paths) -> Arc<Supervisor> {
     let wrapper = state_dir.join("fake-tesserax-capture.sh");
     let script = format!(
         "#!/bin/sh\n\
-export FAKE_BACKEND='cuda'\n\
-export FAKE_SHARES_HOST_MEMORY='0'\n\
-export FAKE_DEVICE_MEMORY_GB='24.0'\n\
-export FAKE_DEVICE_FREE_GB='22.0'\n\
-export FAKE_HOST_MEMORY_GB='64.0'\n\
-export FAKE_HOST_AVAILABLE_GB='48.0'\n\
-export FAKE_NEED='{need_bytes}'\n\
-for arg in \"$@\"; do\n\
-  if [ \"$arg\" = \"serve\" ]; then\n\
-    printf '%s' \"$TESSERA_MEMORY\" > '{}'\n\
-  fi\n\
-done\n\
+if [ \"$3\" = serve ]; then printf '%s' \"$TESSERA_MEMORY\" > \"$2/serve-memory.txt\"; fi\n\
 exec '{}' \"$@\"\n",
-        capture_path.display(),
-        bin.display(),
+        fake_tesserax_bin().display(),
     );
     fs::write(&wrapper, script).unwrap();
-    let mut perms = fs::metadata(&wrapper).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&wrapper, perms).unwrap();
-
-    let sup = test_supervisor(paths, wrapper, "0.6.11", 24 * GIB, 500 * GIB);
-    (sup, need_bytes, capture_path)
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    test_supervisor(paths, wrapper, "0.6.11", 128 * GIB, 500 * GIB)
 }
 
 pub async fn admit_metal(sup: &Arc<Supervisor>, paths: &Paths) {
-    // Reserve 7: effective 1. 11 fits (a), (c). 14 NoFit.
+    // 25 GiB device: 15 does not fit beside 11.
     let first = make_instance("aaaa99990001", "qwen4-mac", 1, 11 * GIB, GIB, false);
-    let second = make_instance("aaaa99990002", "second-mac", 1, 14 * GIB, GIB, false);
+    let second = make_instance("aaaa99990002", "second-mac", 1, 15 * GIB, GIB, false);
     sup.apply_desired(desired_state(8 * GIB, vec![first, second]))
         .await;
     wait_for_port_file(paths, "aaaa99990001").await;
 }
 
 pub async fn admit_discrete(sup: &Arc<Supervisor>, paths: &Paths, device_mem: u64) {
-    // 23 GiB fits at headroom 0. Second 2 GiB: NoFit.
+    // 2 GiB does not fit beside 23 still loading.
     let big = make_instance("cccc11110001", "qwen4-23g", 1, 23 * GIB, GIB, false);
     let overflow = make_instance("cccc11110002", "overflow-2g", 1, 2 * GIB, GIB, false);
     sup.apply_desired(desired_state(
@@ -197,16 +151,4 @@ pub async fn admit_discrete(sup: &Arc<Supervisor>, paths: &Paths, device_mem: u6
     wait_for_port_file(paths, "cccc11110001").await;
     // Wait well past 3 watchdog samples at 0 available.
     tokio::time::sleep(Duration::from_millis(200)).await;
-}
-
-pub fn long_context() -> DesiredInstance {
-    let mut inst = make_instance("dddd11110001", "qwen-long-ctx", 1, 14 * GIB, GIB, false);
-    inst.knobs = InstanceKnobs {
-        max_model_len: Some(32768),
-        slots: None,
-        served_model_name: None,
-        kv_cache_tokens: None,
-        default_reasoning_effort: None,
-    };
-    inst
 }
