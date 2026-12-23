@@ -1,6 +1,6 @@
 [package]
 name = "kindling-local"
-version = "0.8.5"
+version = "0.8.6"
 edition = "2024"
 description = "Local paths, state, install origin and pause rules for Kindling"
 license = "MIT OR Apache-2.0"

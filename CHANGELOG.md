@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.6](https://github.com/kindlingai/cli/compare/v0.8.5...v0.8.6) (2026-12-23)
+
+
+### Features
+
+* **recipes:** read and store recipes as JSON ([#199](https://github.com/kindlingai/cli/issues/199)) ([eebe85c](https://github.com/kindlingai/cli/commit/eebe85c9ecbf653079cd81ca2a4c7d85544ed5f3))
+
 ## [0.8.5](https://github.com/kindlingai/cli/compare/v0.8.4...v0.8.5) (2026-12-23)
 
 
