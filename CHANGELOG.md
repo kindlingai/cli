@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.7](https://github.com/kindlingai/cli/compare/v0.8.6...v0.8.7) (2027-01-01)
+
+
+### Bug Fixes
+
+* **recipes:** bump kindling-common to v0.1.6 for moe=tp&lt;n&gt;+&lt;m&gt; ([#201](https://github.com/kindlingai/cli/issues/201)) ([bacc0f6](https://github.com/kindlingai/cli/commit/bacc0f64a13b87ac632fa1a6b16076aa2a238aff))
+
 ## [0.8.6](https://github.com/kindlingai/cli/compare/v0.8.5...v0.8.6) (2026-12-23)
 
 
