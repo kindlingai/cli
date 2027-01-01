@@ -12,11 +12,11 @@ members = [
 ]
 
 [workspace.dependencies]
-kindling-core = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.5" }
-kindling-donate = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.5" }
-kindling-proxy = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.5" }
-kindling-release = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.5" }
-kindling-tunnel = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.5" }
+kindling-core = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.6" }
+kindling-donate = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.6" }
+kindling-proxy = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.6" }
+kindling-release = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.6" }
+kindling-tunnel = { git = "https://github.com/kindlingai/kindling-common", tag = "v0.1.6" }
 
 [package]
 name = "kindling"
